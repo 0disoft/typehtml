@@ -17,34 +17,40 @@ export function redactCapturedHtml(html: string, fields: readonly string[] = [])
   const names = redactionNames(fields);
   const sensitive = new Set(names);
   let incompleteTag = false;
-  const document = parse(html, { sourceCodeLocationInfo: true, onParseError: (error) => { if (error.code === 'eof-in-tag') incompleteTag = true; } });
-  if (incompleteTag) throw new TypeError('capture HTML contains an incomplete tag that cannot be safely redacted');
+  const parseDocument = (scriptingEnabled: boolean) => parse(html, {
+    scriptingEnabled, sourceCodeLocationInfo: true,
+    onParseError: (error) => { if (error.code === 'eof-in-tag') incompleteTag = true; },
+  });
   const elements: Element[] = [];
   const visit = (node: Node) => {
     if ('tagName' in node) elements.push(node);
     if ('childNodes' in node) for (const child of node.childNodes) visit(child);
     if ('content' in node && node.tagName === 'template') visit(node.content);
   };
-  visit(document);
+  visit(parseDocument(true));
+  // The scripting-enabled parser treats the controls inside noscript as raw text.
+  if (elements.some((element) => element.tagName === 'noscript')) visit(parseDocument(false));
+  if (incompleteTag) throw new TypeError('capture HTML contains an incomplete tag that cannot be safely redacted');
   const attribute = (element: Element, name: string) => element.attrs.find((attr) => attr.name === name)?.value;
   const lists = new Set<string>();
   for (const element of elements) if (element.tagName === 'input' && (sensitive.has(attribute(element, 'name') ?? '') || attribute(element, 'type')?.toLowerCase() === 'password')) {
     const list = attribute(element, 'list'); if (list !== undefined) lists.add(list);
   }
   const patches: Patch[] = [];
-  const handled = new Set<Element>();
+  const handled = new Set<number>();
   let controls = 0;
   const redactElement = (element: Element, contents: boolean) => {
-    if (handled.has(element)) return;
-    handled.add(element);
     const location = element.sourceCodeLocation;
     if (location?.startTag === undefined) throw new TypeError('sensitive capture control has no source location');
+    const start = location.startTag.startOffset;
+    if (handled.has(start)) return;
+    handled.add(start);
     const sensitiveAttribute = (name: string) => name === 'value' || element.tagName === 'option' && name === 'label';
     if (element.attrs.some((attr) => sensitiveAttribute(attr.name))) {
       // Native option labels can contain the same private data as values/text. Regeneration
       // also removes duplicate raw value/label attributes which the parser already discarded.
       const attributes = element.attrs.map((attr) => ` ${attr.prefix ? `${attr.prefix}:` : ''}${attr.name}="${escapeHtml(sensitiveAttribute(attr.name) ? marker : attr.value)}"`).join('');
-      patches.push({ start: location.startTag.startOffset, end: location.startTag.endOffset, text: `<${element.tagName}${attributes}>` });
+      patches.push({ start, end: location.startTag.endOffset, text: `<${element.tagName}${attributes}>` });
     }
     if (contents) patches.push({ start: location.startTag.endOffset, end: location.endTag?.startOffset ?? location.endOffset, text: marker });
     controls++;

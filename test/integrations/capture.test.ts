@@ -76,6 +76,26 @@ describe('selected framework HTML capture bridges', () => {
       expect(JSON.parse(metadata).documents[0].sourceKind).toBe('redacted-snapshot');
     } finally { await rm(root, { recursive: true, force: true }); }
   });
+
+  test('writes masked noscript fallback controls once alongside ordinary controls', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'typehtml-noscript-capture-'));
+    try {
+      const ordinary = '<input name="_bc_csrf" value="regular-token">';
+      const fallback = '<noscript><form id="edit"><input type="hidden" name="_bc_request" value="fallback-token"><input type="password" value="sample-password"><textarea name="note">sample-note</textarea></form></noscript>';
+      const result = await collectAstroHtml({ ...common, redactFields: ['note'], render: () => ordinary + fallback });
+      const directory = join(root, 'snapshots');
+      await writeRenderedCollection(result, { root, directory, inputs: [{ kind: 'form-projection', path: 'form-check.json' }] });
+
+      const artifact = await readFile(join(directory, 'initial.html'), 'utf8');
+      expect(artifact).toContain('<noscript><form id="edit">');
+      for (const value of ['regular-token', 'fallback-token', 'sample-password', 'sample-note']) {
+        expect(artifact).not.toContain(value);
+      }
+      expect(artifact.match(/\[REDACTED\]/g)).toHaveLength(4);
+      expect(result.redaction.controls).toBe(4);
+      expect(redactCapturedHtml(artifact, ['note'])).toMatchObject({ html: artifact, controls: 4 });
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
 });
 
 describe('control value redaction', () => {
