@@ -8,8 +8,9 @@ import type { FormReadLimits } from '../runtime/wire.ts';
 import type { FormField } from '../form/fields.ts';
 import type { InputDigest, InputDigestSink } from './behavior.ts';
 import { compareMultipartFileLimit, compareRichDeclarations, type AddFormChange, type CountEvidence } from './form-diff-rich.ts';
+import { createTransportReplay, replayLimits, type ReplayForm, type ReplayLimit, type ReplayTarget, type TransportWitness } from './form-diff-replay.ts';
 
-type ComparisonProfile = 'v1' | 'v2' | 'v3';
+type ComparisonProfile = 'v1' | 'v2' | 'v3' | 'v4';
 type Effect = 'breaking' | 'compatible' | 'unknown';
 type Change = Readonly<{ path: string; effect: Effect; message: string }>;
 type DecodedShape = 'changed' | 'unchanged' | 'unknown';
@@ -18,7 +19,7 @@ type DeclaredForm = Readonly<{
   source: InputDigest & { behaviorSha256: string };
   format: string; id: string; path: string; fields: ReadonlyMap<string, Field>; limits: Required<FormReadLimits>;
   requestKey: boolean; multipart?: WireFormDefinition['multipart']; collections?: WireFormDefinition['collections'];
-  uploads?: WireFormDefinition['uploads']; output?: unknown; rich?: DefinedWireForm;
+  uploads?: WireFormDefinition['uploads']; output?: unknown; rich?: DefinedWireForm; form: ReplayForm;
 }>;
 
 async function readDeclaredForm(path: string, onInput?: InputDigestSink, snapshots?: ContractSnapshotCache): Promise<DeclaredForm> {
@@ -29,7 +30,7 @@ async function readDeclaredForm(path: string, onInput?: InputDigestSink, snapsho
     const { form } = formFromSnapshot(snapshot);
     const required = new Set(form.input.schema.required);
     const fields = new Map(Object.entries(form.input.schema.properties).map(([name, rule]) => [name, { rule, required: required.has(name) }]));
-    return { format, id: form.id, path: form.path, fields, limits: form.limits, requestKey: form.definition.protocol !== undefined, output: form.output,
+    return { format, id: form.id, path: form.path, fields, limits: form.limits, requestKey: form.definition.protocol !== undefined, output: form.output, form,
       source: { path: selected, sha256: snapshot.sourceSha256, behaviorSha256: form.behaviorSha256 } };
   }
   if (format === WIRE_FORM_FORMAT) {
@@ -38,7 +39,7 @@ async function readDeclaredForm(path: string, onInput?: InputDigestSink, snapsho
     const fields = new Map(Object.entries(form.prepared.fixedDeclarations).map(([name, { required, ...rule }]) => [name, {
       rule, required: required === true || rule.type === 'array' && (rule.minItems ?? 0) > 0,
     }]));
-    return { format, id: form.id, path: form.path, fields, limits, requestKey: protocol !== undefined, multipart, collections, uploads, rich: form,
+    return { format, id: form.id, path: form.path, fields, limits, requestKey: protocol !== undefined, multipart, collections, uploads, rich: form, form,
       source: { path: selected, sha256: snapshot.sourceSha256, behaviorSha256: form.behaviorSha256 } };
   }
   throw new TypeError(`expected ${FORM_FORMAT} or ${WIRE_FORM_FORMAT} manifest`);
@@ -94,12 +95,25 @@ function addComparisons(before: DeclaredForm, after: DeclaredForm, version: Comp
   if (before.requestKey !== after.requestKey) add('/protocol/requestKey', 'breaking', 'The declared request-key protocol changed.');
   if ((before.multipart === undefined) !== (after.multipart === undefined)) {
     add('/multipart', 'breaking', 'The form requires a different content type.');
+  } else if (version === 'v4' && before.multipart !== undefined && after.multipart !== undefined) {
+    for (const key of Object.keys(before.multipart).sort() as (keyof NonNullable<DeclaredForm['multipart']>)[]) {
+      const previous = before.multipart[key]!;
+      const next = after.multipart[key]!;
+      if (previous < next) add(`/multipart/${key}`, 'compatible', 'The multipart limit was raised.');
+      if (previous > next) add(`/multipart/${key}`, 'unknown', 'The multipart limit was reduced. No replay has established a rejection.');
+    }
   } else if (!equal(before.multipart, after.multipart)) {
     if (version === 'v3' && before.rich !== undefined && after.rich !== undefined) compareMultipartFileLimit(before.rich, after.rich, add, equal);
     else add('/multipart', 'unknown', 'Multipart limits changed. Review existing uploads.');
   }
   for (const key of Object.keys(before.limits).sort() as (keyof FormReadLimits)[]) {
-    if (before.limits[key] > after.limits[key]) add(`/limits/${key}`, 'breaking', 'The limit was reduced.');
+    if (before.limits[key] === after.limits[key]) continue;
+    if (version === 'v4' && before.multipart !== undefined && after.multipart !== undefined && (key === 'maxBytes' || key === 'readTimeoutMs')) {
+      add(`/limits/${key}`, 'compatible', 'The multipart reader uses its own setting for this limit.');
+    } else if (before.limits[key] > after.limits[key]) {
+      add(`/limits/${key}`, version === 'v4' ? 'unknown' : 'breaking',
+        version === 'v4' ? 'The transport limit was reduced. No replay has established a rejection.' : 'The limit was reduced.');
+    }
     else if (before.limits[key] < after.limits[key]) add(`/limits/${key}`, 'compatible', 'The limit was raised for existing submissions.');
   }
   if (before.format !== after.format) {
@@ -127,17 +141,20 @@ function addComparisons(before: DeclaredForm, after: DeclaredForm, version: Comp
         }
       }
     }
-    if (version === 'v3' && before.rich !== undefined && after.rich !== undefined) {
-      compareRichDeclarations(before.rich, after.rich, add, equal, pointer);
+    if ((version === 'v3' || version === 'v4') && before.rich !== undefined && after.rich !== undefined) {
+      compareRichDeclarations(before.rich, after.rich, add, equal, pointer, version === 'v3');
     } else {
       if (!equal(before.collections, after.collections)) add('/collections', 'unknown', 'Collection declarations changed.', 'unknown');
       if (!equal(before.uploads, after.uploads)) add('/uploads', 'unknown', 'File field declarations changed.', 'unknown');
     }
     if (!equal(before.output, after.output)) add('/output', 'unknown', 'The declared public output changed.');
   }
-  const status: Effect = changes.some(({ effect }) => effect === 'breaking') ? 'breaking'
-    : changes.some(({ effect }) => effect === 'unknown') ? 'unknown' : 'compatible';
-  return { status, changes, shapes, evidence };
+  return { status: changeStatus(changes), changes, shapes, evidence };
+}
+
+function changeStatus(changes: readonly Change[]): Effect {
+  return changes.some(({ effect }) => effect === 'breaking') ? 'breaking' :
+    changes.some(({ effect }) => effect === 'unknown') ? 'unknown' : 'compatible';
 }
 
 function formatDiffV1(status: Effect, changes: Change[]) {
@@ -163,21 +180,66 @@ function formatDiffV3(status: Effect, changes: Change[], shapes: DecodedShape[],
 type FormDiffV1 = ReturnType<typeof formatDiffV1>;
 type FormDiffV2 = ReturnType<typeof formatDiffV2>;
 type FormDiffV3 = ReturnType<typeof formatDiffV3>;
+type FormDiffV4 = Awaited<ReturnType<typeof compareV4>>;
+
+async function compareV4(before: DeclaredForm, after: DeclaredForm, { changes, shapes, evidence }: ReturnType<typeof addComparisons>) {
+  const witnesses = new Map<number, TransportWitness>();
+  let replay: ReturnType<typeof createTransportReplay> | undefined;
+  for (const [index, change] of changes.entries()) {
+    if (change.effect !== 'unknown' || shapes[index] !== 'unchanged' || before.format !== after.format) continue;
+    const { path } = change;
+    const counts = evidence[index];
+    const targets: ReplayTarget[] = [];
+    if (counts !== undefined) {
+      const countPath = /^\/(collections|uploads)\/([^/]+)\/(items|files)$/.exec(path);
+      if (countPath !== null) {
+        const kind = countPath[1] === 'collections' ? 'collection' : 'upload';
+        const name = countPath[2]!.replaceAll('~1', '/').replaceAll('~0', '~');
+        if (counts.after.min > counts.before.min) targets.push({ kind, name, count: counts.before.min, narrowing: 'lower' });
+        if (counts.after.max < counts.before.max) targets.push({ kind, name,
+          count: Math.max(counts.before.min, counts.after.max + 1), narrowing: 'upper' });
+      }
+    } else if (Object.hasOwn(replayLimits, path)) {
+      const [, domain, key] = path.split('/');
+      const threshold = domain === 'multipart' ? after.multipart?.[key as keyof NonNullable<DeclaredForm['multipart']>]
+        : after.limits[key as keyof FormReadLimits];
+      if (threshold !== undefined) targets.push({ kind: 'limit', path: path as ReplayLimit, threshold });
+    }
+    for (const target of targets) {
+      replay ??= createTransportReplay(before.form, after.form);
+      const witness = await replay(target);
+      if (witness === undefined) continue;
+      witnesses.set(index, witness);
+      changes[index] = { path, effect: 'breaking', message: 'Identical request bytes were accepted by the previous transport and rejected by the new transport.' };
+      if (counts !== undefined && witness.count !== undefined) evidence[index] = { ...counts, witnessCount: witness.count };
+      break;
+    }
+  }
+  const report = formatDiffV3(changeStatus(changes), changes, shapes, evidence);
+  return { ...report, format: 'typehtml-form-diff/4' as const, scope: 'declared-wire-and-transport-replay' as const,
+    changes: report.changes.map((change, index) => {
+      const witness = witnesses.get(index);
+      return witness === undefined ? change : { ...change, transportWitness: witness };
+    }) };
+}
 
 /** Compare static declarations. Validator logic and application effects remain opaque. */
 export function compareFormFiles(beforePath: string, afterPath: string, version?: 'v1'): Promise<FormDiffV1>;
 export function compareFormFiles(beforePath: string, afterPath: string, version: 'v2'): Promise<FormDiffV2>;
 export function compareFormFiles(beforePath: string, afterPath: string, version: 'v1' | 'v2'): Promise<FormDiffV1 | FormDiffV2>;
 export function compareFormFiles(beforePath: string, afterPath: string, version: 'v3'): Promise<FormDiffV3>;
-export function compareFormFiles(beforePath: string, afterPath: string, version: ComparisonProfile): Promise<FormDiffV1 | FormDiffV2 | FormDiffV3>;
+export function compareFormFiles(beforePath: string, afterPath: string, version: 'v4'): Promise<FormDiffV4>;
+export function compareFormFiles(beforePath: string, afterPath: string, version: ComparisonProfile): Promise<FormDiffV1 | FormDiffV2 | FormDiffV3 | FormDiffV4>;
 export async function compareFormFiles(beforePath: string, afterPath: string, version: ComparisonProfile = 'v1') {
   const [before, after] = await Promise.all([readDeclaredForm(beforePath), readDeclaredForm(afterPath)]);
-  const { status, changes, shapes, evidence } = addComparisons(before, after, version);
+  const comparison = addComparisons(before, after, version);
+  if (version === 'v4') return compareV4(before, after, comparison);
+  const { status, changes, shapes, evidence } = comparison;
   if (version === 'v3') return formatDiffV3(status, changes, shapes, evidence);
   return version === 'v1' ? formatDiffV1(status, changes) : formatDiffV2(status, changes, shapes);
 }
 
-export async function inspectFormComparison(beforePath: string, afterPath: string, onInput: InputDigestSink, profile: 'v2' | 'v3' = 'v2',
+export async function inspectFormComparison(beforePath: string, afterPath: string, onInput: InputDigestSink, profile: 'v2' | 'v3' | 'v4' = 'v2',
   snapshots?: ContractSnapshotCache,
 ) {
   const [before, after] = await Promise.allSettled([
@@ -185,13 +247,15 @@ export async function inspectFormComparison(beforePath: string, afterPath: strin
   ]);
   if (before.status === 'rejected') throw before.reason;
   if (after.status === 'rejected') throw after.reason;
-  const { status, changes, shapes, evidence } = addComparisons(before.value, after.value, profile);
-  return { report: profile === 'v3' ? formatDiffV3(status, changes, shapes, evidence) : formatDiffV2(status, changes, shapes),
+  const comparison = addComparisons(before.value, after.value, profile);
+  const { status, changes, shapes, evidence } = comparison;
+  return { report: profile === 'v4' ? await compareV4(before.value, after.value, comparison) :
+    profile === 'v3' ? formatDiffV3(status, changes, shapes, evidence) : formatDiffV2(status, changes, shapes),
     after: { ...after.value.source, actionId: after.value.id, actionPath: after.value.path } };
 }
 
 export function formDiffFailsGate(
-  report: FormDiffV1 | FormDiffV2 | FormDiffV3, gate?: 'breaking' | 'any-risk',
+  report: FormDiffV1 | FormDiffV2 | FormDiffV3 | FormDiffV4, gate?: 'breaking' | 'any-risk',
 ): boolean {
   return gate === 'breaking' && report.status === 'breaking' || gate === 'any-risk' &&
     (report.status !== 'compatible' || 'decodedShape' in report && report.decodedShape !== 'unchanged');

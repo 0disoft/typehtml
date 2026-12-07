@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.16.0 — Named submission scenarios and transport replay
+
+- Run primary and secondary form submissions by action with
+  `runFormSubmissionSuite`. Save redacted 200 and 422 states together with
+  statuses, capture digests and tracked upload cleanup. Declare required
+  scenarios in `typehtml-verify/2`.
+- Create a runnable final submission and preview example with
+  `init --profile rich --with-scenarios`.
+- Select `compare --format v4` or a v4 verification profile to replay identical
+  request bytes through the previous and current transports. Confirmed
+  rejections include a body digest and parser result in the report.
+
 ## 0.15.0 — Custom row recovery and native secondary actions
 
 - Use `prepareNativeCollectionRows` in a custom renderer to share the built-in

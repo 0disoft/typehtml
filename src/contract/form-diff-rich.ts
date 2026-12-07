@@ -17,7 +17,7 @@ const MAX_WITNESS_PARTS = 256;
 const MAX_WITNESS_VALUE = 256;
 
 /** Pick small known wire values. Do not execute declared regexes during comparison. */
-function sampleScalar(field: ScalarFormField, rowIndex?: number): string | undefined {
+export function sampleScalar(field: ScalarFormField, rowIndex?: number): string | undefined {
   if (field.type === 'boolean') return field.trueValue ?? 'on';
   if (field.type === 'string' && field.pattern !== undefined) return;
   if (field.const !== undefined) return String(field.const);
@@ -31,7 +31,7 @@ function sampleScalar(field: ScalarFormField, rowIndex?: number): string | undef
   return rowIndex === undefined ? 'x'.repeat(length) : rowIndex.toString(36).padStart(length, '0');
 }
 
-function sampleField(field: NormalizedTransportField, keyIndex?: number): string | undefined {
+export function sampleField(field: NormalizedTransportField, keyIndex?: number): string | undefined {
   const sample = sampleScalar(field.codec, keyIndex);
   // Only use printable ASCII samples so body sizes and multipart framing stay unambiguous.
   return sample !== undefined && sample.length <= MAX_WITNESS_VALUE && /^[ -~]*$/.test(sample) ? sample : undefined;
@@ -100,7 +100,7 @@ function hasCountWitness(form: DefinedWireForm, target: CountTarget): boolean {
 }
 
 function compareCounts(path: string, kind: CountTarget['kind'], name: string, before: Counts, after: Counts, form: DefinedWireForm,
-  comparable: boolean, add: AddFormChange): void {
+  comparable: boolean, add: AddFormChange, syntheticWitness: boolean): void {
   if (before.min === after.min && before.max === after.max) return;
   const counts = { before, after };
   if (!comparable) {
@@ -114,7 +114,7 @@ function compareCounts(path: string, kind: CountTarget['kind'], name: string, be
     return;
   }
   const candidates = [...(lower ? [before.min] : []), ...(upper ? [Math.max(before.min, after.max + 1)] : [])];
-  const witnessCount = candidates.find((count) => hasCountWitness(form, { kind, name, count }));
+  const witnessCount = syntheticWitness ? candidates.find((count) => hasCountWitness(form, { kind, name, count })) : undefined;
   if (witnessCount === undefined) {
     add(path, 'unknown', 'The count interval narrowed. No previous submission was established within the other declaration limits.', 'unchanged', counts);
   } else {
@@ -130,6 +130,7 @@ function pairs<T>(before: Readonly<Record<string, T>>, after: Readonly<Record<st
 
 export function compareRichDeclarations(before: DefinedWireForm, after: DefinedWireForm, add: AddFormChange,
   equal: (a: unknown, b: unknown) => boolean, pointer: (name: string) => string,
+  syntheticWitness = true,
 ): void {
   for (const [name, oldGroup, newGroup] of pairs(before.prepared.collections, after.prepared.collections)) {
     const path = `/collections/${pointer(name)}`;
@@ -142,7 +143,7 @@ export function compareRichDeclarations(before: DefinedWireForm, after: DefinedW
     if (!sameKey) add(`${path}/rowKey`, 'unknown', 'The row identity field changed. Review uniqueness and restored row IDs.', 'unknown');
     if (!sameFields) add(`${path}/fields`, 'unknown', 'Collection member declarations changed.', 'unknown');
     compareCounts(`${path}/items`, 'collection', name, { min: oldGroup.minItems, max: oldGroup.maxItems },
-      { min: newGroup.minItems, max: newGroup.maxItems }, before, sameKey && sameFields, add);
+      { min: newGroup.minItems, max: newGroup.maxItems }, before, sameKey && sameFields, add, syntheticWitness);
   }
 
   for (const [name, oldField, newField] of pairs(before.definition.uploads ?? {}, after.definition.uploads ?? {})) {
@@ -152,7 +153,7 @@ export function compareRichDeclarations(before: DefinedWireForm, after: DefinedW
       continue;
     }
     const independent = !containsIndex(name);
-    compareCounts(`${path}/files`, 'upload', name, uploadCountBounds(oldField), uploadCountBounds(newField), before, independent, add);
+    compareCounts(`${path}/files`, 'upload', name, uploadCountBounds(oldField), uploadCountBounds(newField), before, independent, add, syntheticWitness);
     if (Boolean(oldField.multiple) !== Boolean(newField.multiple)) {
       add(`${path}/multiple`, independent ? 'compatible' : 'unknown',
         'The decoded upload changed between a single file or omission and a file array.', independent ? 'changed' : 'unknown');

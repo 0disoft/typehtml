@@ -6,11 +6,11 @@ import { formatDoctorReport, type DoctorOutputFormat } from './doctor/format.ts'
 const HELP = `TypeHTML ${VERSION}
 
 Usage:
-  typehtml init <directory> [--profile plain|rich] [--with-verify] [--runtime bun|node] [--package-manager bun|npm] [--package-source <local.tgz>]
+  typehtml init <directory> [--profile plain|rich] [--with-verify|--with-scenarios] [--runtime bun|node] [--package-manager bun|npm] [--package-source <local.tgz>]
   typehtml doctor --config <file> [--format json|text|sarif|json-v2] [--watch]
   typehtml capture --config <file> --out-dir <new-directory>
   typehtml catalog --config <file> --out-dir <new-directory>
-  typehtml compare --before <manifest> --after <manifest> [--format v1|v2|v3] [--fail-on breaking|any-risk]
+  typehtml compare --before <manifest> --after <manifest> [--format v1|v2|v3|v4] [--fail-on breaking|any-risk]
   typehtml verify --config <file>
   typehtml lsp --config <file>
   typehtml generate --form <file> --out-dir <directory> [--root <directory>] [--check]
@@ -21,6 +21,7 @@ Usage:
 The CLI runs on Node.js 22+ or Bun 1.4+. Select the starter server with --runtime bun|node.
 init writes files only; it does not install dependencies or start a server.
 --with-verify adds an in-process verification example to the rich starter.
+--with-scenarios adds named primary and secondary submission scenarios to the rich starter.
 `;
 
 function usage(): never {
@@ -55,7 +56,12 @@ async function main(): Promise<void> {
       const version = values.get('--format') ?? 'v1';
       if (version === 'v2') reportFormat = 'typehtml-form-diff/2';
       if (version === 'v3') reportFormat = 'typehtml-form-diff/3';
-      if (before === undefined || after === undefined || gate !== undefined && gate !== 'breaking' && gate !== 'any-risk' || version !== 'v1' && version !== 'v2' && version !== 'v3') throw new TypeError('usage: typehtml compare --before <manifest> --after <manifest> [--format v1|v2] [--fail-on breaking|any-risk]');
+      if (version === 'v4') reportFormat = 'typehtml-form-diff/4';
+      if (before === undefined || after === undefined || gate !== undefined && gate !== 'breaking' && gate !== 'any-risk' ||
+          version !== 'v1' && version !== 'v2' && version !== 'v3' && version !== 'v4') {
+        const formats = version === 'v4' ? 'v1|v2|v3|v4' : 'v1|v2';
+        throw new TypeError('usage: typehtml compare --before <manifest> --after <manifest> [--format ' + formats + '] [--fail-on breaking|any-risk]');
+      }
       const { compareFormFiles, formDiffFailsGate } = await import('./contract/form-diff.ts');
       const report = await compareFormFiles(before, after, version);
       process.stdout.write(`${JSON.stringify(report)}\n`);
@@ -146,6 +152,7 @@ async function main(): Promise<void> {
     let selectedManager = false;
     let selectedRuntime = false;
     let withVerify = false;
+    let withScenarios = false;
     for (let index = 1; index < args.length; index++) {
       const argument = args[index]!;
       if (argument === '--runtime') {
@@ -168,6 +175,9 @@ async function main(): Promise<void> {
       } else if (argument === '--with-verify') {
         if (withVerify) usage();
         withVerify = true;
+      } else if (argument === '--with-scenarios') {
+        if (withScenarios) usage();
+        withScenarios = true;
       } else if (argument === '--package-source') {
         if (packageSource !== undefined) usage();
         const value = args[++index];
@@ -182,7 +192,7 @@ async function main(): Promise<void> {
     if (directory === undefined || directory === '') usage();
     try {
       const { initProject } = await import('./init.ts');
-      process.stdout.write(`${JSON.stringify(await initProject({ directory, packageManager, packageSource, runtime, profile, withVerify }), null, 2)}\n`);
+      process.stdout.write(`${JSON.stringify(await initProject({ directory, packageManager, packageSource, runtime, profile, withVerify, withScenarios }), null, 2)}\n`);
     } catch (error) {
       process.stdout.write(`${JSON.stringify({ format: 'typehtml-init/1', status: 'error', message: error instanceof Error ? error.message : 'starter creation failed' })}\n`);
       process.exitCode = 2;

@@ -2,12 +2,13 @@ import { dirname, join } from 'node:path';
 import { boundedHtml, collectSelectedHtml, writeCaptureBundle, SUBMISSION_FIXTURE_FILE, type CaptureWriteOptions,
   type RenderedSnapshotSelection, type SelectedRenderedCollection } from '../doctor/capture.ts';
 import { CAPTURE_STATE_ID, redactionNames } from '../doctor/capture-redaction.ts';
-import { collectFormEntries, findSubmitters, parseHtmlDocument, resolveEffectiveTarget } from '../doctor/html.ts';
+import { canImplicitlySubmit, collectFormEntries, findSubmitters, parseHtmlDocument, resolveEffectiveTarget } from '../doctor/html.ts';
 import { successLocation } from '../form/boundary.ts';
 import { validateFormAddress } from '../form/form-options.ts';
 import { createTemporaryUploadStore, type TemporaryUploadStore } from '../form/upload-storage.ts';
 import { createFormRequest, type FormTestEntries, type FormTestHandler } from './request.ts';
-import { SUBMISSION_FIXTURE_FORMAT, type FormSubmissionReport, type SubmissionFailure, type SubmissionPhase } from './submission-report.ts';
+import { MAX_SUBMISSION_SCENARIOS, SUBMISSION_FIXTURE_FORMAT, SUBMISSION_SUITE_FORMAT, type FormSubmissionReport,
+  type FormSubmissionSuiteReport, type SubmissionFailure, type SubmissionPhase } from './submission-report.ts';
 
 interface UploadCounts { opened: number; disposed: number; failed: number }
 export interface FixtureUploadTracker {
@@ -69,9 +70,30 @@ export interface FormSubmissionFixture {
 }
 
 type Step = FormSubmissionReport['steps'][number];
+type FixtureFailure = SubmissionFailure | 'wrong-action';
+type InternalFixture = Omit<FormSubmissionFixture, 'report'> & { readonly report: Omit<FormSubmissionReport, 'failure'> &
+  { readonly failure?: Readonly<{ phase: SubmissionPhase; reason: FixtureFailure }> } };
 type SubmittedForm = { multipart: boolean; csrfToken: string; requestKey?: string; submitterEntries: readonly (readonly [string, string])[] };
-type NativeSelection = Pick<FormSubmissionFixtureOptions, 'formId' | 'submitter' | 'action'>;
+type NativeSelection = Pick<FormSubmissionFixtureOptions, 'formId' | 'action'> & {
+  readonly submitter: number | 'primary' | 'secondary';
+  readonly skipValidation?: boolean;
+};
+type ScenarioSteps = { readonly invalid: FormSubmissionFixtureOptions['invalid']; readonly corrected?: FormSubmissionFixtureOptions['corrected'] } |
+  { readonly invalid?: never; readonly corrected: FormSubmissionFixtureOptions['corrected'] };
+type FixtureOptions = Omit<FormSubmissionFixtureOptions, 'invalid' | 'corrected' | 'submitter'> & ScenarioSteps & NativeSelection;
+export type FormSubmissionScenario = Omit<FixtureOptions, 'handler' | 'origin' | 'headers' | 'uploads' | 'redactFields' | 'signal' | 'timeoutMs' | 'submitter'> & {
+  readonly id: string;
+  readonly submitter: 'primary' | 'secondary';
+} & ScenarioSteps;
+export interface FormSubmissionSuiteOptions extends Pick<FormSubmissionFixtureOptions, 'handler' | 'origin' | 'headers' | 'uploads' | 'redactFields' | 'signal' | 'timeoutMs'> {
+  readonly scenarios: readonly FormSubmissionScenario[];
+}
+export interface FormSubmissionSuite {
+  readonly report: FormSubmissionSuiteReport;
+  readonly collection?: SelectedRenderedCollection;
+}
 const ownedFixtures = new WeakSet<FormSubmissionFixture>();
+const ownedSuites = new WeakSet<FormSubmissionSuite>();
 const runningUploads = new WeakSet<FixtureUploadTracker>();
 const MAX_HTML_BYTES = 2 * 1024 * 1024;
 
@@ -85,18 +107,28 @@ function submissionValues({ entries, files }: FixtureSubmission): FixtureSubmiss
   return { entries: [...entries].map(([name, value]) => [name, value]), files: files?.map((file) => ({ ...file })) };
 }
 
-function selectedForm(html: string, url: string, { formId, submitter, action }: NativeSelection): SubmittedForm | undefined {
+function selectedForm(html: string, url: string, { formId, submitter, action, skipValidation }: NativeSelection): SubmittedForm | undefined {
   const document = parseHtmlDocument(html, url);
   const matches = document.formIds.get(formId);
   if (matches?.length !== 1 || document.duplicateIds.has(formId)) return;
   const form = matches[0]!;
-  const button = findSubmitters(form)[submitter];
-  if (button === undefined || button.type === 'image') return;
-  const { target } = resolveEffectiveTarget(form, button);
   const primary = resolveEffectiveTarget(form, null).target;
-  if (target === null || !target.hasSubmitterOverride || primary === null || target.url.href === primary.url.href ||
-      target.method !== 'post' || target.url.href !== new URL(action.path, url).href ||
-      !['application/x-www-form-urlencoded', 'multipart/form-data'].includes(target.encoding)) return;
+  if (primary === null) return;
+  const href = new URL(action.path, url).href;
+  const buttons = findSubmitters(form);
+  const candidates = typeof submitter === 'number' ? buttons.slice(submitter, submitter + 1) :
+    submitter === 'primary' && canImplicitlySubmit(form) ? [null] : buttons;
+  const matchesTarget = candidates.flatMap((button) => {
+    const { target } = resolveEffectiveTarget(form, button);
+    if (target === null || target.method !== 'post' || target.url.href !== href) return [];
+    if (submitter === 'primary' ? target.hasSubmitterOverride || primary.url.href !== href :
+      !target.hasSubmitterOverride || primary.url.href === href) return [];
+    return [{ button, target }];
+  });
+  if (matchesTarget.length !== 1) return;
+  const { button, target } = matchesTarget[0]!;
+  if (button?.type === 'image' || !['application/x-www-form-urlencoded', 'multipart/form-data'].includes(target.encoding) ||
+      skipValidation !== undefined && target.skipValidation !== skipValidation) return;
   const { entries } = collectFormEntries(form, button);
   const hidden = (name: string) => entries.filter((entry) => entry.name === name && entry.control.type === 'hidden');
   const csrf = hidden('_bc_csrf');
@@ -123,20 +155,34 @@ function submit(action: FixtureTarget, origin: string, step: FixtureSubmission, 
 
 /** Execute two native submissions against an app-owned handler and save the selected redacted states. */
 export async function runFormSubmissionFixture(options: FormSubmissionFixtureOptions): Promise<FormSubmissionFixture> {
-  const { handler, formId, submitter, uploads } = options;
+  if (typeof options.submitter !== 'number') throw new TypeError('fixture submitter must index a native button');
+  // Indexed selection reports wrong-secondary-action, the legacy reason.
+  const fixture = await runFixture(options) as FormSubmissionFixture;
+  ownedFixtures.add(fixture);
+  return fixture;
+}
+
+async function runFixture(options: FixtureOptions): Promise<InternalFixture> {
+  const { handler, formId, submitter, uploads, skipValidation } = options;
   const action = Object.freeze({ id: options.action.id, path: options.action.path });
   validateFormAddress(action);
-  const selection = { formId, action, submitter };
+  const selection = { formId, action, submitter, skipValidation };
   const initial = { ...captureSelection(options.initial), path: options.initial.path };
-  const invalid = { ...captureSelection(options.invalid), ...submissionValues(options.invalid) };
-  const corrected = { ...submissionValues(options.corrected), location: options.corrected.location };
-  for (const state of [initial, invalid]) {
-    if (!CAPTURE_STATE_ID.test(state.id) || !state.bindings.some((binding) => binding.formId === formId &&
-      binding.actionId !== action.id && binding.additionalActionIds?.includes(action.id))) throw new TypeError('fixture capture must bind the form and its secondary action');
+  const invalid = options.invalid === undefined ? undefined : { ...captureSelection(options.invalid), ...submissionValues(options.invalid) };
+  const corrected = options.corrected === undefined ? undefined : { ...submissionValues(options.corrected), location: options.corrected.location };
+  if (typeof submitter === 'number' ? invalid === undefined || corrected === undefined : invalid === undefined && corrected === undefined) {
+    throw new TypeError('fixture must declare a POST expectation');
   }
-  if (initial.id.toLowerCase() === invalid.id.toLowerCase()) throw new TypeError('fixture capture IDs must be distinct');
-  if (!Number.isSafeInteger(submitter) || submitter < 0) throw new TypeError('fixture submitter must index a native button');
+  for (const state of invalid === undefined ? [initial] : [initial, invalid]) {
+    if (!CAPTURE_STATE_ID.test(state.id) || !state.bindings.some((binding) => binding.formId === formId &&
+      (submitter === 'primary' ? binding.actionId === action.id : binding.actionId !== action.id && binding.additionalActionIds?.includes(action.id)))) {
+      throw new TypeError(submitter === 'primary' ? 'fixture capture must bind the form and its primary action' : 'fixture capture must bind the form and its secondary action');
+    }
+  }
+  if (initial.id.toLowerCase() === invalid?.id.toLowerCase()) throw new TypeError('fixture capture IDs must be distinct');
+  if (typeof submitter === 'number' && (!Number.isSafeInteger(submitter) || submitter < 0)) throw new TypeError('fixture submitter must index a native button');
   for (const step of [invalid, corrected]) {
+    if (step === undefined) continue;
     if ((step.files?.length ?? 0) > 0 && uploads === undefined) throw new TypeError('fixture files require a tracked upload store');
     if (step.files?.some(({ filename }) => filename === '')) throw new TypeError('fixture files require nonempty filenames');
     for (const [name] of step.entries) {
@@ -150,22 +196,20 @@ export async function runFormSubmissionFixture(options: FormSubmissionFixtureOpt
   const signal = options.signal === undefined ? controller.signal : AbortSignal.any([options.signal, controller.signal]);
   const initialRequest = createFormRequest(initial, { method: 'GET', origin: options.origin, headers, signal });
   const origin = new URL(initialRequest.url).origin;
-  const expectedLocation = successLocation({ location: corrected.location }, origin);
+  const expectedLocation = corrected === undefined ? undefined : successLocation({ location: corrected.location }, origin);
   const timeout = options.timeoutMs ?? 30_000;
   if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 2_147_483_647) throw new RangeError('invalid fixture time limit');
   if (uploads !== undefined && runningUploads.has(uploads)) throw new TypeError('fixture upload tracker already in use');
   if (uploads !== undefined) runningUploads.add(uploads);
   const steps: Step[] = [];
   let phase: SubmissionPhase = 'initial';
-  function finish(failure?: SubmissionFailure, collection?: SelectedRenderedCollection): FormSubmissionFixture {
-    const report: FormSubmissionReport = Object.freeze({
+  function finish(failure?: FixtureFailure, collection?: SelectedRenderedCollection): InternalFixture {
+    const report: InternalFixture['report'] = Object.freeze({
       format: SUBMISSION_FIXTURE_FORMAT, status: failure === undefined ? 'passed' : 'failed', formId, action,
       steps: Object.freeze(steps.map((step) => Object.freeze({ ...step }))),
       ...(failure === undefined ? {} : { failure: Object.freeze({ phase, reason: failure }) }),
     });
-    const fixture = Object.freeze({ report, ...(collection === undefined ? {} : { collection }) });
-    ownedFixtures.add(fixture);
-    return fixture;
+    return Object.freeze({ report, ...(collection === undefined ? {} : { collection }) });
   }
 
   async function send(request: Request, expectedStatus: number, expectedFiles?: number) {
@@ -202,31 +246,41 @@ export async function runFormSubmissionFixture(options: FormSubmissionFixtureOpt
     if (first.error !== undefined) return finish(first.error);
     const entry = await capture(first.response!, 200);
     if (entry.error !== undefined) return finish(entry.error);
-    phase = 'invalid';
+    phase = invalid === undefined ? 'corrected' : 'invalid';
     const initialForm = selectedForm(entry.html!, initialRequest.url, selection);
-    const invalidRequest = initialForm === undefined ? undefined : submit(action, origin, invalid, initialForm, headers, signal);
-    if (invalidRequest === undefined) return finish('wrong-secondary-action');
-    const rejected = await send(invalidRequest, 422, invalid.files?.length ?? 0);
-    if (rejected.error !== undefined) return finish(rejected.error);
-    const invalidPage = await capture(rejected.response!, 422);
-    if (invalidPage.error !== undefined) return finish(invalidPage.error);
-    phase = 'corrected';
-    const retryForm = selectedForm(invalidPage.html!, invalidRequest.url, selection);
-    const retry = retryForm === undefined || retryForm.multipart !== initialForm?.multipart
-      ? undefined : submit(action, origin, corrected, retryForm, headers, signal);
-    if (retry === undefined) return finish('wrong-secondary-action');
-    const accepted = await send(retry, 303, corrected.files?.length ?? 0);
-    if (accepted.error !== undefined) return finish(accepted.error);
-    void accepted.response!.body?.cancel().catch(() => undefined);
-    if (accepted.response!.headers.get('location') !== expectedLocation) return finish('redirect-mismatch');
+    const wrongTarget = typeof submitter === 'number' ? 'wrong-secondary-action' : 'wrong-action';
+    if (initialForm === undefined) return finish(wrongTarget);
+    const pages = [{ id: initial.id, url: initialRequest.url, expectedStatus: 200, bindings: initial.bindings, html: entry.html! }];
+    let nextForm = initialForm;
+    if (invalid !== undefined) {
+      const request = submit(action, origin, invalid, initialForm, headers, signal);
+      if (request === undefined) return finish(wrongTarget);
+      const rejected = await send(request, 422, invalid.files?.length ?? 0);
+      if (rejected.error !== undefined) return finish(rejected.error);
+      const page = await capture(rejected.response!, 422);
+      if (page.error !== undefined) return finish(page.error);
+      if (corrected !== undefined) phase = 'corrected';
+      const retryForm = selectedForm(page.html!, request.url, selection);
+      if ((corrected !== undefined || typeof submitter !== 'number') &&
+          (retryForm === undefined || retryForm.multipart !== initialForm.multipart)) return finish(wrongTarget);
+      nextForm = retryForm ?? initialForm;
+      pages.push({ id: invalid.id, url: request.url, expectedStatus: 422, bindings: invalid.bindings, html: page.html! });
+    }
+    if (corrected !== undefined) {
+      const request = submit(action, origin, corrected, nextForm, headers, signal);
+      if (request === undefined) return finish(wrongTarget);
+      const accepted = await send(request, 303, corrected.files?.length ?? 0);
+      if (accepted.error !== undefined) return finish(accepted.error);
+      void accepted.response!.body?.cancel().catch(() => undefined);
+      if (accepted.response!.headers.get('location') !== expectedLocation) return finish('redirect-mismatch');
+    }
+    const byId = new Map(pages.map((page) => [page.id, page]));
     const collection = await collectSelectedHtml({ signal, allowedOrigins: [origin], redactFields: fields,
-      selections: [
-        { id: initial.id, url: initialRequest.url, expectedStatus: 200, bindings: initial.bindings },
-        { id: invalid.id, url: invalidRequest.url, expectedStatus: 422, bindings: invalid.bindings },
-      ],
-      render: ({ id }) => new Response(id === initial.id ? entry.html : invalidPage.html, {
-        status: id === initial.id ? 200 : 422, headers: { 'content-type': 'text/html; charset=utf-8' },
-      }),
+      selections: pages.map(({ html: _html, ...page }) => page),
+      render: ({ id }) => {
+        const page = byId.get(id)!;
+        return new Response(page.html, { status: page.expectedStatus, headers: { 'content-type': 'text/html; charset=utf-8' } });
+      },
     });
     for (const [index, snapshot] of collection.snapshots.entries()) steps[index] = { ...steps[index]!, stateId: snapshot.id, sha256: snapshot.sha256 };
     return finish(undefined, collection);
@@ -249,5 +303,64 @@ export async function runFormSubmissionFixture(options: FormSubmissionFixtureOpt
 export async function writeFormSubmissionFixture(fixture: FormSubmissionFixture, options: Omit<CaptureWriteOptions, 'verifyEvidence'>) {
   if (!ownedFixtures.has(fixture) || fixture.report.status !== 'passed' || fixture.collection === undefined) throw new TypeError('only a passed submission fixture can be written with capture evidence');
   const result = await writeCaptureBundle(fixture.collection, { ...options, verifyEvidence: true }, JSON.stringify(fixture.report, null, 2));
+  return Object.freeze({ ...result, reportPath: join(dirname(result.configPath), SUBMISSION_FIXTURE_FILE) });
+}
+
+/** Run named cases serially against the supplied handler, starting each with a fresh GET. */
+export async function runFormSubmissionSuite(options: FormSubmissionSuiteOptions): Promise<FormSubmissionSuite> {
+  const { scenarios, handler, origin, uploads, signal, timeoutMs } = options;
+  const headers = new Headers(options.headers);
+  const redactFields = redactionNames(options.redactFields ?? []);
+  if (scenarios.length < 1 || scenarios.length > MAX_SUBMISSION_SCENARIOS) throw new RangeError('invalid submission scenario count');
+  const ids = new Set<string>();
+  const captures = new Set<string>();
+  const unique = (id: string, used: Set<string>) => {
+    if (typeof id !== 'string' || !CAPTURE_STATE_ID.test(id) || used.has(id.toLowerCase())) throw new TypeError('submission suite IDs must be valid and unique');
+    used.add(id.toLowerCase());
+  };
+  const plans = scenarios.map(({ id, formId, action, submitter, skipValidation, initial, invalid, corrected }): readonly [string, FixtureOptions] => {
+    unique(id, ids);
+    unique(initial.id, captures);
+    if (invalid !== undefined) unique(invalid.id, captures);
+    if (submitter !== 'primary' && submitter !== 'secondary') throw new TypeError('invalid submission scenario target');
+    if (skipValidation !== undefined && typeof skipValidation !== 'boolean') throw new TypeError('invalid scenario browser validation expectation');
+    const common = { formId, action: { id: action.id, path: action.path }, submitter, skipValidation,
+      initial: { ...captureSelection(initial), path: initial.path }, handler, origin, headers, uploads, redactFields, signal, timeoutMs };
+    const redirect = corrected === undefined ? undefined : { ...submissionValues(corrected), location: corrected.location };
+    if (invalid !== undefined) return [id, { ...common, invalid: { ...captureSelection(invalid), ...submissionValues(invalid) }, corrected: redirect }];
+    if (redirect === undefined) throw new TypeError('scenario must declare a POST expectation');
+    return [id, { ...common, corrected: redirect }];
+  });
+  const observations: FormSubmissionSuiteReport['scenarios'][number][] = [];
+  const snapshots: SelectedRenderedCollection['snapshots'][number][] = [];
+  let fields: SelectedRenderedCollection['redactedFields'] = redactFields;
+  let bytes = 0;
+  for (const [id, plan] of plans) {
+    const { report, collection } = await runFixture(plan);
+    const { format: _format, ...observation } = report;
+    observations.push(Object.freeze({ id, ...observation,
+      ...(report.status === 'passed' && uploads !== undefined ? { uploadCleanup: 'verified' as const } : {}) }));
+    if (collection !== undefined) {
+      fields = collection.redactedFields;
+      for (const snapshot of collection.snapshots) {
+        bytes += Buffer.byteLength(snapshot.html);
+        if (bytes > 100 * 1024 * 1024) throw new RangeError('submission suite capture exceeds total byte limit');
+        snapshots.push(snapshot);
+      }
+    }
+  }
+  const status = observations.every((scenario) => scenario.status === 'passed') ? 'passed' : 'failed';
+  const report = Object.freeze({ format: SUBMISSION_SUITE_FORMAT, status, scenarios: Object.freeze(observations) });
+  const collection = status === 'passed' ? Object.freeze({ format: 'typehtml-rendered-snapshots/2' as const,
+    applicationCompleteness: 'not-evaluated' as const, redactedFields: fields, snapshots: Object.freeze(snapshots) }) : undefined;
+  const suite = Object.freeze({ report, ...(collection === undefined ? {} : { collection }) });
+  ownedSuites.add(suite);
+  return suite;
+}
+
+/** Atomically write a passed suite and all its redacted capture states. */
+export async function writeFormSubmissionSuite(suite: FormSubmissionSuite, options: Omit<CaptureWriteOptions, 'verifyEvidence'>) {
+  if (!ownedSuites.has(suite) || suite.report.status !== 'passed' || suite.collection === undefined) throw new TypeError('only a passed submission suite can be written with capture evidence');
+  const result = await writeCaptureBundle(suite.collection, { ...options, verifyEvidence: true }, JSON.stringify(suite.report, null, 2));
   return Object.freeze({ ...result, reportPath: join(dirname(result.configPath), SUBMISSION_FIXTURE_FILE) });
 }

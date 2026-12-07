@@ -11,6 +11,7 @@ export type PackageManager = 'bun' | 'npm';
 export type StarterRuntime = 'bun' | 'node';
 export type InitOptions = Readonly<{
   directory: string; packageManager?: PackageManager; packageSource?: string; runtime?: StarterRuntime; profile?: 'plain' | 'rich'; withVerify?: boolean;
+  withScenarios?: boolean;
 }>;
 export type InitResult = Readonly<{
   format: 'typehtml-init/1';
@@ -35,9 +36,11 @@ export async function initProject(options: InitOptions): Promise<InitResult> {
   const runtime = options.runtime ?? 'bun';
   if (runtime !== 'bun' && runtime !== 'node') throw new Error('runtime must be bun or node');
   if (options.profile !== undefined && options.profile !== 'plain' && options.profile !== 'rich') throw new Error('profile must be plain or rich');
-  const withVerify = options.withVerify === undefined ? false : options.withVerify;
-  if (typeof withVerify !== 'boolean') throw new TypeError('withVerify must be a boolean');
-  if (withVerify && options.profile !== 'rich') throw new TypeError('--with-verify requires --profile rich');
+  if (options.withVerify !== undefined && typeof options.withVerify !== 'boolean') throw new TypeError('withVerify must be a boolean');
+  const withScenarios = options.withScenarios === undefined ? false : options.withScenarios;
+  if (typeof withScenarios !== 'boolean') throw new TypeError('withScenarios must be a boolean');
+  const withVerify = withScenarios || options.withVerify === true;
+  if (withVerify && options.profile !== 'rich') throw new TypeError(withScenarios ? '--with-scenarios requires --profile rich' : '--with-verify requires --profile rich');
   let existed = false;
   try {
     const info = await lstat(directory);
@@ -49,7 +52,7 @@ export async function initProject(options: InitOptions): Promise<InitResult> {
   }
   const archive = options.packageSource === undefined ? undefined : await readPackageSource(options.packageSource);
   const files: Readonly<Record<string, string | Uint8Array>> = {
-    ...starterFiles(directory, packageManager, runtime, archive !== undefined, options.profile === 'rich', withVerify),
+    ...starterFiles(directory, packageManager, runtime, archive !== undefined, options.profile === 'rich', withVerify, withScenarios),
     ...(archive === undefined ? {} : { [VENDORED_PACKAGE]: archive }),
   };
   await mkdir(parent, { recursive: true });
@@ -116,7 +119,7 @@ async function readPackageSource(source: string): Promise<Uint8Array> {
 }
 
 function starterFiles(directory: string, packageManager: PackageManager, runtime: StarterRuntime, vendored: boolean, rich: boolean,
-  withVerify: boolean,
+  withVerify: boolean, withScenarios: boolean,
 ): Readonly<Record<string, string>> {
   const name = basename(directory).toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^[-_]+|[-_]+$/g, '') || 'typehtml-app';
   const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
@@ -155,7 +158,7 @@ function starterFiles(directory: string, packageManager: PackageManager, runtime
     ...(withVerify ? {
       'baselines/form.json': json(RICH_MANIFEST),
       'baselines/preview.form.json': json(RICH_PREVIEW),
-      'verify.ts': starterVerifyScript(runtime),
+      'verify.ts': starterVerifyScript(runtime, withScenarios),
     } : {}),
     'doctor.config.json': json({ format: 'boundary-doctor/0.5-draft', root: '.', inputs: [
       { kind: 'form-projection', path: 'generated/form-check.generated.json' },
@@ -166,11 +169,11 @@ function starterFiles(directory: string, packageManager: PackageManager, runtime
         ...(rich ? { additionalActionIds: [RICH_PREVIEW.id] } : {}),
       }],
     }] }),
-    'index.html': rich ? richSnapshot() : INDEX_HTML,
-    'app.ts': starterApp(rich),
+    'index.html': rich ? richSnapshot(withScenarios) : INDEX_HTML,
+    'app.ts': starterApp(rich, withScenarios),
     'server.ts': runtime === 'bun' ? BUN_SERVER_TS : NODE_SERVER_TS,
     '.gitignore': 'node_modules/\nbuild/\n.env\n.env.*\n.DS_Store\n' + (withVerify ? '.typehtml-verify-*/\n' : ''),
-    'README.md': `# ${name}\n\nA native HTML form using TypeHTML. ${runtime === 'bun' ? 'Bun 1.4+' : 'Node.js 22+'} runs the server; ${packageManager} installs dependencies and runs the scripts.\n\n\`\`\`sh\n${packageManager} install\n${packageManager} run generate\n${packageManager} run check\n${packageManager} run dev\n\`\`\`\n\nOpen http://127.0.0.1:3000/. Set PORT and ALLOWED_ORIGIN together when changing the local address.\n\n${rich ? 'Edit form.json and preview.form.json together for shared wire fields. Edit app.ts for Standard Schema validation. Run generate after wire changes and keep the index.html snapshot up to date for Doctor. Click Preview greeting with a whitespace-only name to see the same page with an HTML 422 error and both submit buttons. Follow the error link, correct the name, and submit again. Doctor checks the declared wire format and snapshot structure.' : 'Edit form.json as the single source of input/output constraints. Run generate after schema changes. The check command verifies generated artifacts, TypeScript, and the HTML contract. Doctor compares index.html with the generated form projection; it does not test authentication or database behavior.'}\n\n${runtime === 'node' ? 'The build command compiles TypeScript to ESM JavaScript in build/. The Node server runs this JavaScript and does not require native TypeScript stripping.\n\n' : ''}The local example uses anonymous in-memory sessions and synchronizer CSRF tokens. It has no user accounts, persistent storage, transaction coordinator, or idempotency protection. Connect real application ports before handling durable writes. The server binds to 127.0.0.1.\n` + (withVerify ? `\n## Verify the preview form\n\nRun \`${run} verify\` after generation to exercise the preview form in-process and run TypeHTML's verification gate. Commit the accepted wire contracts in \`baselines/\`. Update them deliberately after reviewing a change. Verification checks the generated files and baselines and cleans up its temporary redacted evidence.\n` : ''),
+    'README.md': `# ${name}\n\nA native HTML form using TypeHTML. ${runtime === 'bun' ? 'Bun 1.4+' : 'Node.js 22+'} runs the server; ${packageManager} installs dependencies and runs the scripts.\n\n\`\`\`sh\n${packageManager} install\n${packageManager} run generate\n${packageManager} run check\n${packageManager} run dev\n\`\`\`\n\nOpen http://127.0.0.1:3000/. Set PORT and ALLOWED_ORIGIN together when changing the local address.\n\n${rich ? 'Edit form.json and preview.form.json together for shared wire fields. Edit app.ts for Standard Schema validation. Run generate after wire changes and keep the index.html snapshot up to date for Doctor. Click Preview greeting with a whitespace-only name to see the same page with an HTML 422 error and both submit buttons. Follow the error link, correct the name, and submit again. Doctor checks the declared wire format and snapshot structure.' : 'Edit form.json as the single source of input/output constraints. Run generate after schema changes. The check command verifies generated artifacts, TypeScript, and the HTML contract. Doctor compares index.html with the generated form projection; it does not test authentication or database behavior.'}\n\n${runtime === 'node' ? 'The build command compiles TypeScript to ESM JavaScript in build/. The Node server runs this JavaScript and does not require native TypeScript stripping.\n\n' : ''}The local example uses anonymous in-memory sessions and synchronizer CSRF tokens. It has no user accounts, persistent storage, transaction coordinator, or idempotency protection. Connect real application ports before handling durable writes. The server binds to 127.0.0.1.\n` + (withVerify ? `\n## Verify ${withScenarios ? 'both form actions' : 'the preview form'}\n\nRun \`${run} verify\` after generation to exercise ${withScenarios ? 'final submission and preview' : 'the preview form'} in-process and run TypeHTML's verification gate. Commit the accepted wire contracts in \`baselines/\`. Update them deliberately after reviewing a change. Verification checks the generated files and baselines and cleans up its temporary redacted evidence.\n` : ''),
   };
 }
 
@@ -202,13 +205,13 @@ const RICH_HTML = `<!doctype html>
 </main></body></html>
 `;
 
-function richSnapshot(): string {
+function richSnapshot(withScenarios: boolean): string {
   const identity = { '~standard': { version: 1 as const, vendor: 'typehtml-starter', validate: (value: unknown) => ({ value }) } };
   const form = bindSchemaForm(defineWireForm(RICH_MANIFEST), { input: identity, output: identity });
   const preview = bindSchemaForm(defineWireForm(RICH_PREVIEW), { input: identity, output: identity });
   const view = defineNativeFormView(form, {
     fields: RICH_LABELS, submitLabel: 'Send greeting',
-    additionalActions: [{ form: preview, label: 'Preview greeting' }],
+    additionalActions: [{ form: preview, label: 'Preview greeting', ...(withScenarios ? { formNoValidate: true } : {}) }],
     document: (markup) => RICH_HTML.replace('<!-- typehtml:form -->', () => '<!-- typehtml:form -->' + markup + '<!-- /typehtml:form -->'),
   });
   return view.render('snapshot-token', { state: createFormState({ quantity: '2' }, []) });
@@ -239,10 +242,10 @@ const form = bindTypedSchemaForm(wireForm, { input, output });
 const preview = bindTypedSchemaForm(wirePreview, { input, output });
 `;
 
-const RICH_RENDER = `const view = defineNativeFormView(form, {
+const richRender = (withScenarios: boolean) => `const view = defineNativeFormView(form, {
   fields: ${JSON.stringify(RICH_LABELS)},
   submitLabel: 'Send greeting',
-  additionalActions: [{ form: preview, label: 'Preview greeting' }],
+  additionalActions: [{ form: preview, label: 'Preview greeting'${withScenarios ? ', formNoValidate: true' : ''} }],
   summaryAutofocus: true,
   document: (markup) => template.replace(/<!-- typehtml:form -->[\\s\\S]*?<!-- \\/typehtml:form -->/, () => markup),
 });
@@ -266,7 +269,7 @@ const PLAIN_SETUP = `import { createFormHandler } from '@0disoft/typehtml';
 import { form } from './generated/form-definition.ts';
 `;
 
-function starterApp(rich: boolean): string {
+function starterApp(rich: boolean, withScenarios: boolean): string {
   const name = rich ? 'input.contact.name' : 'input.name';
   const invalid = rich ? '  errors: { view },' : '  invalid: ({ rawValues, issues, csrfToken }) => render(csrfToken, rawValues, issues),';
   const handler = rich
@@ -299,7 +302,7 @@ function html(body: string, status = 200): Response {
     'Content-Security-Policy': "default-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
   } });
 }
-${rich ? RICH_RENDER : PLAIN_RENDER}
+${rich ? richRender(withScenarios) : PLAIN_RENDER}
 
 ${handler}
   allowedOrigins: [origin],

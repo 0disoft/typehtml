@@ -4,18 +4,20 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createSchemaFormHandler, createTemporaryUploadStore, defineNativeFormView, defineSchemaForm, schemaFormWireManifest } from '../../src/index.ts';
 import { generateFiles } from '../../src/generate.ts';
-import { createFormRequest, runFormSubmissionFixture, trackFixtureUploads, writeFormSubmissionFixture } from '../../src/testing/index.ts';
+import { createFormRequest, runFormSubmissionFixture, runFormSubmissionSuite, trackFixtureUploads,
+  writeFormSubmissionFixture, writeFormSubmissionSuite, type FormSubmissionSuiteOptions } from '../../src/testing/index.ts';
 import { verifyProject } from '../../src/verify.ts';
 
 const origin = 'https://fixture.test';
 const token = 'local-fixture-token';
 const validator = { '~standard': { version: 1 as const, vendor: 'test', validate: (value: unknown) => ({ value }) } };
-const form = (id: string, path: string) => defineSchemaForm({
+const form = (id: string, path: string, requireFile = true) => defineSchemaForm({
   id, path, fields: { title: { type: 'string', required: true, minLength: 2 } },
-  multipart: {}, uploads: { attachment: { required: true } }, input: validator, output: validator,
+  multipart: {}, uploads: { attachment: { required: requireFile } }, input: validator, output: validator,
 });
 const primary = form('files.save', '/save');
 const secondary = form('files.preview', '/preview');
+const draft = form(secondary.id, secondary.path, false);
 const binding = { formId: primary.id, actionId: primary.id, additionalActionIds: [secondary.id],
   required: true, submitterPolicy: 'enumerate-native', constraintMismatchSeverity: 'warning' } as const;
 
@@ -134,4 +136,107 @@ test('test request forwards multipart duplicates and uses the generated boundary
   expect(submitted.get('_bc_csrf')).toBe(token);
   expect(await (submitted.get('attachment') as File).text()).toBe('bytes');
   expect(data.has('_bc_csrf')).toBe(false);
+});
+
+function suiteOptions(): FormSubmissionSuiteOptions {
+  const uploads = trackFixtureUploads();
+  const view = defineNativeFormView(primary, {
+    additionalActions: [{ form: draft, label: 'Draft', formNoValidate: true }],
+    document: (html) => html.replace(/(<button\b[^>]*>[^<]*<\/button>)(\s*)(<button\b[^>]*>[^<]*<\/button>)/, '$3$2$1'),
+  });
+  const submit = (action: typeof primary) => createSchemaFormHandler(action, {
+    allowedOrigins: [origin], uploadStore: uploads.store, csrfToken: () => token, authenticate: () => ({}), authorize: () => true,
+    execute: () => 'ok', project: (value) => value, success: () => ({ location: '/done' }), errors: { view },
+  });
+  const primaryHandler = submit(primary);
+  const draftHandler = submit(draft);
+  const files = [{ field: 'attachment', contents: new Blob(['private contents']), filename: 'private-name.txt' }];
+  return { origin, uploads, redactFields: ['title'],
+    scenarios: [
+      { id: 'final', formId: primary.id, action: primary, submitter: 'primary', skipValidation: false,
+        initial: { path: '/edit', id: 'final-get', bindings: [binding] },
+        corrected: { entries: [['title', 'private title']], files, location: '/done' } },
+      { id: 'draft', formId: primary.id, action: draft, submitter: 'secondary', skipValidation: true,
+        initial: { path: '/edit', id: 'draft-get', bindings: [binding] },
+        invalid: { id: 'draft-error', entries: [['title', 'x']], files, bindings: [binding] },
+        corrected: { entries: [['title', 'private title']], files, location: '/done' } },
+    ],
+    handler(request) {
+      if (request.method === 'GET') return new Response(view.render(token), { headers: { 'content-type': 'text/html' } });
+      return (new URL(request.url).pathname === primary.path ? primaryHandler : draftHandler)(request);
+    },
+  };
+}
+
+test('named submissions resolve reordered buttons, track uploads, redact evidence, and enforce the CI scenarios', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'typehtml-submission-suite-'));
+  try {
+    const options = suiteOptions();
+    const result = await runFormSubmissionSuite(options);
+    expect(result.report).toMatchObject({ format: 'typehtml-submission-fixture/2', status: 'passed', scenarios: [
+      { id: 'final', uploadCleanup: 'verified', steps: [{ httpStatus: 200 }, { httpStatus: 303, uploads: 1 }] },
+      { id: 'draft', uploadCleanup: 'verified', steps: [{ httpStatus: 200 }, { httpStatus: 422, uploads: 1 }, { httpStatus: 303, uploads: 1 }] },
+    ] });
+    expect(options.uploads?.snapshot()).toEqual({ opened: 3, disposed: 3, failed: 0 });
+    const names = ['primary', 'secondary'];
+    for (const [index, action] of [primary, draft].entries()) {
+      const contractPath = join(root, names[index]! + '.json');
+      await writeFile(contractPath, JSON.stringify(schemaFormWireManifest(action)));
+      await generateFiles({ contractPath, outDir: join(root, names[index]!), rootDir: root });
+    }
+    const saved = await writeFormSubmissionSuite(result, { root, directory: join(root, 'capture'),
+      inputs: names.map((name) => ({ kind: 'form-projection', path: name + '/form-check.generated.json' })),
+    });
+    const evidence = await readFile(saved.reportPath, 'utf8');
+    const html = await readFile(join(root, 'capture', 'draft-error.html'), 'utf8');
+    expect(evidence + html).not.toMatch(/private.contents|private-name|private.title|local-fixture-token/);
+    const states = ['final-get', 'draft-get', 'draft-error'];
+    const config = join(root, 'verify.json');
+    const selected = {
+      format: 'typehtml-verify/2', doctor: { config: saved.configPath, states },
+      generation: names.map((name) => ({ source: name + '.json', outDir: name })),
+      comparisons: names.map((name) => ({ before: name + '.json', after: name + '.json', profile: 'v4' })),
+      contracts: [primary, secondary].map((action, index) => ({ generation: index, comparison: index,
+        actions: states.map((stateId) => ({ stateId, formId: primary.id, actionId: action.id })),
+      })),
+      submissionSuites: [{ path: saved.reportPath, required: [
+        { id: 'final', formId: primary.id, actionId: primary.id, statuses: [200, 303], requireUploadCleanup: true },
+        { id: 'draft', formId: primary.id, actionId: secondary.id, statuses: [200, 422, 303], requireUploadCleanup: true },
+      ] }],
+    };
+    await writeFile(config, JSON.stringify(selected));
+    const verified = await verifyProject(config);
+    expect(verified.steps.at(-1)).toMatchObject({ kind: 'submission-suite', exitCode: 0, result: { status: 'verified' } });
+    expect(verified.exitCode).toBe(0);
+    const altered = JSON.parse(evidence);
+    altered.scenarios[1].steps.splice(1, 1);
+    await writeFile(saved.reportPath, JSON.stringify(altered));
+    expect((await verifyProject(config)).steps.at(-1)).toMatchObject({ exitCode: 2, result: { reason: 'scenario-status-mismatch', scenarioId: 'draft' } });
+    const omitted = JSON.parse(evidence);
+    omitted.scenarios.pop();
+    await writeFile(saved.reportPath, JSON.stringify(omitted));
+    expect((await verifyProject(config)).steps.at(-1)).toMatchObject({ exitCode: 3, result: { reason: 'scenario-missing', scenarioId: 'draft' } });
+    const tampered = JSON.parse(evidence);
+    tampered.scenarios[1].steps[1].sha256 = 'a'.repeat(64);
+    await writeFile(saved.reportPath, JSON.stringify(tampered));
+    expect((await verifyProject(config)).steps.at(-1)).toMatchObject({ exitCode: 2, result: { reason: 'capture-digest-or-status-mismatch', scenarioId: 'draft' } });
+  } finally { await rm(root, { recursive: true, force: true }); }
+}, 60_000);
+
+test('a named target fails before posting when multiple enabled buttons resolve to it', async () => {
+  const options = suiteOptions();
+  const draft = options.scenarios[1]!;
+  let posts = 0;
+  const suite = await runFormSubmissionSuite({ ...options, scenarios: [draft],
+    async handler(request) {
+      if (request.method === 'POST') posts++;
+      const response = await options.handler(request);
+      const html = (await response.text()).replace(/(<button[^>]*formaction="\/preview"[^>]*>[^<]*<\/button>)/, '$1$1');
+      return new Response(html, { status: response.status, headers: response.headers });
+    },
+  });
+  expect(suite.report).toMatchObject({ status: 'failed', scenarios: [
+    { id: 'draft', failure: { phase: 'invalid', reason: 'wrong-action' } },
+  ] });
+  expect(posts).toBe(0);
 });

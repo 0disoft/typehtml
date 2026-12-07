@@ -1,0 +1,266 @@
+import { sourceSha256 } from './behavior.ts';
+import { SUPPORTED_CSRF_FIELD, SUPPORTED_REQUEST_KEY_FIELD } from './types.ts';
+import type { DefinedForm } from '../form/definition.ts';
+import type { ScalarFormField } from '../form/fields.ts';
+import { bindSchemaForm } from '../form/schema-form.ts';
+import { readSchemaRequest } from '../form/schema-request.ts';
+import { getActiveTransportFields } from '../form/transport.ts';
+import type { TemporaryUploadStore } from '../form/upload-storage.ts';
+import { uploadCountBounds } from '../form/uploads.ts';
+import type { DefinedWireForm } from '../form/wire-manifest.ts';
+import { validateBusinessInput } from '../runtime/input.ts';
+import { readUrlEncodedForm, WireError, type FormEntry } from '../runtime/wire.ts';
+import { sampleField, sampleScalar } from './form-diff-rich.ts';
+
+export type ReplayForm = DefinedForm | DefinedWireForm;
+export const replayLimits = {
+  '/limits/maxBytes': 'BODY_TOO_LARGE', '/limits/maxEntries': 'TOO_MANY_ENTRIES',
+  '/limits/maxKeyBytes': 'KEY_TOO_LARGE', '/limits/maxValueBytes': 'VALUE_TOO_LARGE',
+  '/multipart/maxBytes': 'BODY_TOO_LARGE', '/multipart/maxParts': 'TOO_MANY_PARTS',
+  '/multipart/maxFiles': 'TOO_MANY_FILES', '/multipart/maxFileBytes': 'FILE_TOO_LARGE',
+  '/multipart/maxTotalFileBytes': 'TOTAL_FILES_TOO_LARGE',
+} as const;
+export type ReplayLimit = keyof typeof replayLimits;
+export type ReplayTarget = Readonly<{ kind: 'collection' | 'upload'; name: string; count: number; narrowing: 'lower' | 'upper' }> |
+  Readonly<{ kind: 'limit'; path: ReplayLimit; threshold: number }>;
+
+type TextPart = FormEntry & { maxLength?: number };
+type FilePart = { name: string; bytes: number };
+type Mode = 'minimal' | 'text' | 'files' | 'rows';
+const MAX_PARTS = 256;
+const MAX_BODY_BYTES = 256 * 1024;
+const MAX_REPLAYS = 64;
+const BOUNDARY = 'typehtml-compatibility-v4';
+const ORIGIN = 'http://typehtml.invalid';
+const encode = new TextEncoder();
+
+const identity = { '~standard': { version: 1 as const, vendor: 'typehtml-compare', validate: (value: unknown) => ({ value }) } };
+const discardUploads: TemporaryUploadStore = {
+  async open(metadata) {
+    let size = 0;
+    return {
+      async write(bytes) { size += bytes.byteLength; },
+      async finish() {
+        return { ...metadata, kind: 'typehtml-upload/1', size,
+          stream() { throw new TypeError('comparison does not read upload contents'); } };
+      },
+      async dispose() { size = 0; },
+    };
+  },
+};
+
+function pattern(field: ScalarFormField): boolean {
+  return field.type === 'string' && field.pattern !== undefined;
+}
+
+function prepareReplay(form: ReplayForm) {
+  const requestKey = form.definition.protocol !== undefined;
+  if ('prepared' in form) {
+    if (form.prepared.fields.some(({ codec }) => pattern(codec))) return;
+    const schema = bindSchemaForm(form, { input: identity, output: identity });
+    return async (request: Request) => {
+      const input = await readSchemaRequest(schema, request, requestKey, discardUploads);
+      try { return await input.validate(); }
+      finally { await input.dispose?.(); }
+    };
+  }
+  if (Object.values(form.input.schema.properties).some(pattern)) return;
+  return async (request: Request) => {
+    const parsed = await readUrlEncodedForm(request, { ...form.limits,
+      csrfField: SUPPORTED_CSRF_FIELD, requestKeyField: SUPPORTED_REQUEST_KEY_FIELD, expectRequestKey: requestKey,
+    });
+    return validateBusinessInput(form.input, parsed.fields);
+  };
+}
+
+function stretch(codec: ScalarFormField, value: string, limit: number) {
+  if (codec.type !== 'string' || codec.const !== undefined || codec.enum !== undefined || !/^x*$/.test(value)) return undefined;
+  return Math.min(codec.maxLength ?? Infinity, limit, MAX_BODY_BYTES);
+}
+
+function bodyFor(text: readonly TextPart[], files: readonly FilePart[], multipart: boolean) {
+  if (!multipart) return new URLSearchParams(text.map(({ key, value }) => [key, value])).toString();
+  const parts = text.map(({ key, value }) => `--${BOUNDARY}\r\nContent-Disposition: form-data; name="${key}"\r\n\r\n${value}\r\n`);
+  for (const { name, bytes } of files) {
+    parts.push(`--${BOUNDARY}\r\nContent-Disposition: form-data; name="${name}"; filename="fixture.txt"\r\nContent-Type: text/plain\r\n\r\n${'x'.repeat(bytes)}\r\n`);
+  }
+  parts.push(`--${BOUNDARY}--\r\n`);
+  return parts.join('');
+}
+
+function candidate(form: ReplayForm, target: ReplayTarget, mode: Mode) {
+  const rich = 'prepared' in form ? form : undefined;
+  const { limits } = form.definition;
+  const multipart = rich?.definition.multipart;
+  const maxParts = Math.min(MAX_PARTS, limits.maxEntries, multipart?.maxParts ?? Infinity);
+  const maxBytes = Math.min(MAX_BODY_BYTES, multipart?.maxBytes ?? limits.maxBytes);
+  const uploads = Object.entries(rich?.definition.uploads ?? {}).map(([name, field]) => ({ name, ...uploadCountBounds(field) }));
+  const text: TextPart[] = [{ key: SUPPORTED_CSRF_FIELD, value: 'fixture' }];
+  if (form.definition.protocol !== undefined) text.push({ key: SUPPORTED_REQUEST_KEY_FIELD, value: 'typehtml-fixture-1' });
+  const optional: { part: TextPart; copies: number }[] = [];
+  function add(key: string, min: number, max: number, codec: ScalarFormField, value: string | undefined, rowKey = false) {
+    if (value === undefined || !/^[ -~]*$/.test(value) || Buffer.byteLength(key) > limits.maxKeyBytes ||
+        Buffer.byteLength(value) > limits.maxValueBytes) return min === 0;
+    if (text.length + min > maxParts) return false;
+    const part = { key, value, maxLength: rowKey ? undefined : stretch(codec, value, limits.maxValueBytes) };
+    for (let index = 0; index < min; index++) text.push(part);
+    if (max > min) optional.push({ part, copies: Math.min(max - min, maxParts) });
+    return true;
+  }
+  if (rich !== undefined) {
+    const groups = Object.entries(rich.prepared.collections);
+    const firstRows = Object.fromEntries(groups.map(([name, group]) => [name, group.maxItems === 0 ? [] : [0]]));
+    const widths = new Map<string, number>();
+    let minimum = text.length + uploads.reduce((total, { name, min }) =>
+      total + (target.kind === 'upload' && target.name === name ? target.count : min), 0);
+    for (const { row, minOccurrences } of getActiveTransportFields(rich.prepared, firstRows)) {
+      if (row === undefined) minimum += minOccurrences;
+      else widths.set(row.collection, (widths.get(row.collection) ?? 0) + minOccurrences);
+    }
+    const rows = groups.map(([name, group]) => ({
+      name, maximum: group.maxItems, width: Math.max(1, widths.get(name) ?? 0),
+      count: target.kind === 'collection' && target.name === name ? target.count : group.minItems,
+    }));
+    minimum += rows.reduce((total, row) => total + row.count * row.width, 0);
+    if (minimum > maxParts) return;
+    let room = maxParts - minimum;
+    let wanted = target.kind === 'limit' && ['/limits/maxEntries', '/multipart/maxParts'].includes(target.path)
+      ? Math.max(0, target.threshold + 1 - minimum) : room;
+    const active = Object.fromEntries(rows.map(({ name, maximum, width, count }) => {
+      const more = mode !== 'rows' ? 0 : Math.min(maximum - count, Math.floor(room / width), Math.ceil(wanted / width));
+      room -= more * width;
+      wanted = Math.max(0, wanted - more * width);
+      return [name, Array.from({ length: count + more }, (_, index) => index)];
+    }));
+    for (const field of getActiveTransportFields(rich.prepared, active)) {
+      const rowKey = field.row !== undefined && rich.prepared.collections[field.row.collection]!.rowKey === field.row.member;
+      if (!add(field.name, field.minOccurrences, field.maxOccurrences ?? maxParts, field.codec,
+        sampleField(field, rowKey ? field.row!.index : undefined), rowKey)) return;
+    }
+  } else if ('input' in form) {
+    const required = new Set(form.input.schema.required);
+    for (const [name, field] of Object.entries(form.input.schema.properties)) {
+      if (!add(name, Number(required.has(name)), 1, field, sampleScalar(field))) return;
+    }
+  }
+  const files: FilePart[] = [];
+  for (const { name, min } of uploads) {
+    const count = target.kind === 'upload' && target.name === name ? target.count : min;
+    if (text.length + files.length + count > maxParts || files.length + count > (multipart?.maxFiles ?? 0)) return;
+    for (let index = 0; index < count; index++) files.push({ name, bytes: 0 });
+  }
+  const partRoom = () => maxParts - text.length - files.length;
+  const serialize = () => bodyFor(text, files, multipart !== undefined);
+  let body = serialize();
+  if (body.length > maxBytes) return;
+  if (target.kind === 'limit' && mode !== 'minimal') {
+    const { path, threshold } = target;
+    const bodyLimit = path.endsWith('/maxBytes');
+    const partLimit = path === '/limits/maxEntries' || path === '/multipart/maxParts';
+    const fileSize = path === '/multipart/maxFileBytes' || path === '/multipart/maxTotalFileBytes';
+    const maxFiles = path === '/multipart/maxFiles';
+    if (mode === 'text' && (partLimit || bodyLimit || path === '/limits/maxKeyBytes' || path === '/limits/maxValueBytes')) {
+      for (const { part, copies } of optional) {
+        if (path === '/limits/maxKeyBytes' && part.key.length <= threshold ||
+            path === '/limits/maxValueBytes' && (part.maxLength ?? part.value.length) <= threshold) continue;
+        // One optional value suffices to try a key/value limit; count probes can fill repeated fields.
+        const count = Math.min(copies, partRoom(), partLimit ? Math.max(0, threshold + 1 - text.length - files.length) : 1);
+        for (let index = 0; index < count; index++) {
+          text.push(part);
+          const next = serialize();
+          if (next.length > maxBytes) { text.pop(); break; }
+          body = next;
+          if (bodyLimit && body.length > threshold) break;
+        }
+        if (bodyLimit && body.length > threshold) break;
+      }
+    }
+    if (mode === 'files' && multipart !== undefined && (partLimit || bodyLimit || fileSize || maxFiles)) {
+      for (const { name, min, max } of uploads) {
+        const needed = maxFiles ? threshold + 1 - files.length : partLimit ? threshold + 1 - text.length - files.length :
+          path === '/multipart/maxFileBytes' ? Number(files.length === 0) : Infinity;
+        const count = Math.min(max - min, partRoom(), multipart.maxFiles - files.length, Math.max(0, needed));
+        for (let index = 0; index < count; index++) {
+          files.push({ name, bytes: 0 });
+          const next = serialize();
+          if (next.length > maxBytes) { files.pop(); break; }
+          body = next;
+          if (bodyLimit && body.length > threshold) break;
+        }
+        if (bodyLimit && body.length > threshold) break;
+      }
+    }
+    if ((mode === 'text' || mode === 'rows') && (bodyLimit || path === '/limits/maxValueBytes')) {
+      for (const [index, part] of text.entries()) {
+        const needed = bodyLimit ? threshold + 1 - body.length : threshold + 1 - part.value.length;
+        const extra = Math.min(needed, (part.maxLength ?? part.value.length) - part.value.length, maxBytes - body.length);
+        if (extra <= 0) continue;
+        text[index] = { ...part, value: part.value + 'x'.repeat(extra) };
+        body = serialize();
+        if (!bodyLimit || body.length > threshold) break;
+      }
+    }
+    if (mode === 'files' && multipart !== undefined && (bodyLimit || fileSize)) {
+      let total = 0;
+      for (const file of files) {
+        const needed = bodyLimit ? threshold + 1 - body.length : path === '/multipart/maxFileBytes' ? threshold + 1 : threshold + 1 - total;
+        file.bytes = Math.max(0, Math.min(needed, multipart.maxFileBytes, multipart.maxTotalFileBytes - total, maxBytes - body.length));
+        total += file.bytes;
+        body = serialize();
+        if (bodyLimit ? body.length > threshold : path === '/multipart/maxFileBytes' && file.bytes > threshold) break;
+      }
+    }
+  }
+  if (body.length > maxBytes) return;
+  const contentType = multipart === undefined ? 'application/x-www-form-urlencoded' : `multipart/form-data; boundary=${BOUNDARY}`;
+  return { contentType, bytes: encode.encode(body), entries: text.length + files.length, files: files.length };
+}
+
+export function createTransportReplay(before: ReplayForm, after: ReplayForm) {
+  const parseBefore = prepareReplay(before);
+  const parseAfter = prepareReplay(after);
+  let budget = MAX_REPLAYS;
+  async function outcome(parse: NonNullable<typeof parseBefore>, request: Request) {
+    try {
+      const result = await parse(request);
+      if (result.ok) return { status: 'accepted' as const, codes: [] };
+      return { status: 'rejected' as const, codes: [...result.issues.map(({ code }) => code),
+        ...(result.unknownKeys.length === 0 ? [] : ['UNKNOWN_FIELD'])], unknownKeys: result.unknownKeys };
+    } catch (error) {
+      if (!(error instanceof WireError)) throw error;
+      return { status: 'rejected' as const, codes: [error.code], httpStatus: error.status };
+    }
+  }
+  return async (target: ReplayTarget) => {
+    if (parseBefore === undefined || parseAfter === undefined || before.path !== after.path ||
+        before.definition.protocol?.requestKey !== after.definition.protocol?.requestKey ||
+        ('prepared' in before && before.definition.multipart !== undefined) !== ('prepared' in after && after.definition.multipart !== undefined)) return;
+    const modes: readonly Mode[] = target.kind === 'limit' ? ['minimal', 'text', 'files', 'rows'] : ['minimal'];
+    const seen = new Set<string>();
+    for (const mode of modes) {
+      if (budget <= 0) break;
+      const sample = candidate(before, target, mode);
+      if (sample === undefined) continue;
+      const sha256 = sourceSha256(sample.bytes);
+      if (seen.has(sha256)) continue;
+      seen.add(sha256);
+      budget--;
+      const request = () => new Request(ORIGIN + before.path, { method: 'POST', body: sample.bytes,
+        headers: { 'content-type': sample.contentType } });
+      if ((await outcome(parseBefore, request())).status !== 'accepted') continue;
+      const rejected = await outcome(parseAfter, request());
+      if (rejected.status !== 'rejected') continue;
+      const codes = target.kind === 'limit' ? [replayLimits[target.path]] : target.kind === 'upload' ?
+        target.narrowing === 'lower' ? ['MIN_FILES', 'REQUIRED'] : ['MAX_FILES'] :
+        target.narrowing === 'lower' ? ['MIN_ITEMS'] : ['UNKNOWN_FIELD', 'INVALID_KEY'];
+      const code = codes.find((code) => rejected.codes.includes(code));
+      if (code === undefined || target.kind === 'collection' && target.narrowing === 'upper' &&
+          rejected.unknownKeys !== undefined && !rejected.unknownKeys.some((key) => key.startsWith(target.name + '['))) continue;
+      return { contentType: sample.contentType, bodySha256: sha256, bodyBytes: sample.bytes.byteLength,
+        entries: sample.entries, files: sample.files, ...(target.kind === 'limit' ? {} : { count: target.count }),
+        before: 'accepted' as const, after: { code, ...(rejected.httpStatus === undefined ? {} : { httpStatus: rejected.httpStatus }) } };
+    }
+  };
+}
+
+export type TransportWitness = NonNullable<Awaited<ReturnType<ReturnType<typeof createTransportReplay>>>>;

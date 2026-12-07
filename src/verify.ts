@@ -10,11 +10,12 @@ import type { VerifiedProjection } from './doctor/config.ts';
 import type { DoctorStateEvidence } from './doctor/types.ts';
 import { generateFiles, type GenerationEvidence } from './generate.ts';
 import { actionKey, verifyLinks, type ComparedContract, type ContractLink, type ContractLinkResult } from './verify-links.ts';
-import { inspectSubmissionFixture } from './verify-submission.ts';
+import { MAX_SUBMISSION_SCENARIOS } from './testing/submission-report.ts';
+import { inspectSubmissionFixture, inspectSubmissionSuite, type RequiredSubmissionScenario } from './verify-submission.ts';
 
 type ExitCode = 0 | 1 | 2 | 3;
 type Outcome = { exitCode: ExitCode; result: unknown } | { exitCode: 2; error: string };
-type Step = Outcome & { kind: 'generation' | 'comparison' | 'doctor' | 'submission'; index?: number; inputs: InputDigest[] };
+type Step = Outcome & { kind: 'generation' | 'comparison' | 'doctor' | 'submission' | 'submission-suite'; index?: number; inputs: InputDigest[] };
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : 'verification failed';
@@ -75,7 +76,7 @@ function isVerifyV2(value: JsonValue): boolean {
 
 function parseConfig(value: JsonValue, configPath: string, version2: boolean) {
   const keys = ['format', 'root', 'generation', 'comparisons', 'doctor'];
-  const config = object(value, '$', version2 ? [...keys, 'contracts', 'submissionFixtures'] : keys);
+  const config = object(value, '$', version2 ? [...keys, 'contracts', 'submissionFixtures', 'submissionSuites'] : keys);
   if (!version2 && config.format !== 'typehtml-verify/1') throw new TypeError('unsupported verify config format');
   const root = resolve(dirname(configPath), config.root === undefined ? '.' : text(config.root, '$.root'));
   const toPath = (value: JsonValue | undefined, location: string) => resolve(root, text(value, location));
@@ -91,7 +92,7 @@ function parseConfig(value: JsonValue, configPath: string, version2: boolean) {
     const failOn = step.failOn === undefined ? 'breaking' : step.failOn;
     if (failOn !== 'breaking' && failOn !== 'any-risk') throw new TypeError(`${path}.failOn must be breaking or any-risk`);
     const profile = step.profile === undefined ? 'v2' : step.profile;
-    if (profile !== 'v2' && profile !== 'v3') throw new TypeError(`${path}.profile must be v2 or v3`);
+    if (profile !== 'v2' && profile !== 'v3' && profile !== 'v4') throw new TypeError(`${path}.profile must be v2, v3 or v4`);
     return { before: toPath(step.before, `${path}.before`), after: toPath(step.after, `${path}.after`), failOn, profile } as const;
   });
   const doctor = object(config.doctor, '$.doctor', ['config', 'states']);
@@ -103,7 +104,33 @@ function parseConfig(value: JsonValue, configPath: string, version2: boolean) {
   const fixtures = config.submissionFixtures === undefined ? [] : list(config.submissionFixtures, '$.submissionFixtures')
     .map((file, index) => toPath(file, `$.submissionFixtures[${index}]`));
   if (new Set(fixtures).size !== fixtures.length) throw new TypeError('submission fixture paths must be unique');
-  return { root, generation, comparisons, doctor: { config: toPath(doctor.config, '$.doctor.config'), states }, links, fixtures };
+  const suites = config.submissionSuites === undefined ? [] : list(config.submissionSuites, '$.submissionSuites').map((value, index) => {
+    const path = '$.submissionSuites[' + index + ']';
+    const suite = object(value, path, ['path', 'required']);
+    const ids = new Set<string>();
+    const required = list(suite.required, path + '.required');
+    if (required.length > MAX_SUBMISSION_SCENARIOS) throw new TypeError(path + '.required has too many scenarios');
+    return { path: toPath(suite.path, path + '.path'), required: required.map((value, index): RequiredSubmissionScenario => {
+      const location = path + '.required[' + index + ']';
+      const spec = object(value, location, ['id', 'formId', 'actionId', 'statuses', 'requireUploadCleanup']);
+      const id = text(spec.id, location + '.id');
+      if (!CAPTURE_STATE_ID.test(id) || ids.has(id.toLowerCase())) throw new TypeError(location + '.id must be a unique scenario ID');
+      ids.add(id.toLowerCase());
+      const statuses = spec.statuses === undefined ? undefined : list(spec.statuses, location + '.statuses');
+      if (statuses !== undefined && (statuses[0] !== 200 || !(
+        statuses.length === 2 && (statuses[1] === 422 || statuses[1] === 303) ||
+        statuses.length === 3 && statuses[1] === 422 && statuses[2] === 303
+      ))) throw new TypeError(location + '.statuses must declare a supported HTTP sequence');
+      const requireUploadCleanup = spec.requireUploadCleanup;
+      if (requireUploadCleanup !== undefined && typeof requireUploadCleanup !== 'boolean') throw new TypeError(location + '.requireUploadCleanup must be a boolean');
+      return { id, formId: text(spec.formId, location + '.formId'), actionId: text(spec.actionId, location + '.actionId'),
+        statuses: statuses as number[] | undefined, requireUploadCleanup };
+    }) };
+  });
+  if (new Set([...fixtures, ...suites.map(({ path }) => path)]).size !== fixtures.length + suites.length) {
+    throw new TypeError('submission evidence paths must be unique');
+  }
+  return { root, generation, comparisons, doctor: { config: toPath(doctor.config, '$.doctor.config'), states }, links, fixtures, suites };
 }
 
 function report(
@@ -184,10 +211,13 @@ export async function verifyProject(configPath: string) {
       if (selected.links !== undefined) links = verifyLinks(selected.links, selected.doctor.states, result, generations, comparisons, projections);
       return { exitCode, result: { report: result, selectedStates } };
     });
-    if (selected.fixtures.length > 0) {
+    if (selected.fixtures.length > 0 || selected.suites.length > 0) {
       const actions = new Map(links?.map((link) => [actionKey(link), link]));
       for (const [index, path] of selected.fixtures.entries()) {
         await step('submission', (input) => inspectSubmissionFixture(selected.root, path, captures, actions, input), index);
+      }
+      for (const [index, { path, required }] of selected.suites.entries()) {
+        await step('submission-suite', (input) => inspectSubmissionSuite(selected.root, path, required, captures, actions, input), index);
       }
     }
     if (changed.size > 0) return report(2, config, steps, `Inputs changed during verification: ${JSON.stringify([...changed].sort())}`, links);

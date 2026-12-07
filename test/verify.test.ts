@@ -150,7 +150,7 @@ test('verify/2 can select comparison v3 per step and keeps v2 by default', async
   expect(report.steps[2]).toMatchObject({ result: await compareFormFiles(baseline, generation.contractPath, 'v2') });
   expect(report.links?.map(({ status }) => status)).toEqual(['verified', 'verified']);
   await writeFile(configPath, JSON.stringify({ ...config, comparisons: [{ ...selected, profile: 'v1' }] }));
-  expect(await verifyProject(configPath)).toMatchObject({ exitCode: 2, error: '$.comparisons[0].profile must be v2 or v3' });
+  expect(await verifyProject(configPath)).toMatchObject({ exitCode: 2, error: '$.comparisons[0].profile must be v2, v3 or v4' });
   const { contracts: _contracts, ...v1 } = config;
   await writeFile(configPath, JSON.stringify({ ...v1, format: 'typehtml-verify/1', comparisons: [selected] }));
   expect(await verifyProject(configPath)).toMatchObject({ exitCode: 2, error: 'unknown verify option $.comparisons[0].profile' });

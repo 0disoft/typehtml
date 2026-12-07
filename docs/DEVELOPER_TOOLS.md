@@ -141,6 +141,32 @@ concurrent fixture. The writer stores the redacted HTML, Doctor configuration
 and `submission-fixture.json` in one directory. The JSON records statuses,
 action identifiers, upload counts and capture digests.
 
+### Run named submission scenarios
+
+Use `runFormSubmissionSuite({ handler, scenarios, uploads, redactFields })`
+to run several cases in one app-owned test. Each scenario starts with its own
+GET and names the form, the action ID and path, and either `submitter: 'primary'`
+or `submitter: 'secondary'`. Selection follows the effective native POST
+target even if button order changes. Multiple eligible buttons for one target
+make the scenario fail. Set `skipValidation: true` to require that the named
+action skips native constraint validation.
+
+A scenario accepts the same `initial`, `invalid`, and `corrected` objects as
+the single fixture. Declare either POST or both to assert HTTP 200 → 422,
+200 → 303, or 200 → 422 → 303. A corrected response must redirect to the
+declared local location. Use unique scenario and capture IDs, including across
+different cases in the suite. The `timeoutMs` budget applies to each scenario.
+If a case sends files, pass the same tracked store instance to the handler and
+suite. The suite checks that each expected upload was opened and disposed.
+
+Use `writeFormSubmissionSuite(suite, options)` to save a passed
+`typehtml-submission-fixture/2` report with the redacted HTML and Doctor
+configuration. It records statuses, digests and upload observations.
+Supply synthetic inputs and list any additional control names to redact
+through `redactFields`. The suite never writes request bodies or file contents
+as evidence. Generate a working example with
+`typehtml init <directory> --profile rich --with-scenarios`.
+
 ## Reuse English and Korean validation messages
 
 `createFormMessages(locale, { fields?, labels? })` provides plain-text messages
@@ -281,6 +307,7 @@ typehtml compare --before previous.wire.json --after current.wire.json
 typehtml compare --before previous.wire.json --after current.wire.json --fail-on any-risk
 typehtml compare --before previous.wire.json --after current.wire.json --format v2 --fail-on any-risk
 typehtml compare --before previous.wire.json --after current.wire.json --format v3 --fail-on any-risk
+typehtml compare --before previous.wire.json --after current.wire.json --format v4 --fail-on any-risk
 ```
 
 The default report remains `typehtml-form-diff/1`. With `--format v2`, each
@@ -293,6 +320,17 @@ and declaration changes. With v2, `--fail-on breaking` gates wire breakage and
 Schema validators and application behavior remain outside this comparison.
 
 With `--format v3`, the `typehtml-form-diff/3` report also compares normalized collection row counts, upload field counts and the total multipart file count. Count changes include `counts.before` and `counts.after` with their `min` and `max`. A stricter interval is `breaking` when a bounded example passes the old declared transport checks. Its count appears as `counts.witnessCount`. Unproven tightening, changed row identities, and structural changes that need review are `unknown`. A single-file to array change can keep the wire compatible while changing decoded input. File picker hints affect the browser UI. Actual file content and validator behavior remain outside the comparison.
+
+With `--format v4`, the `typehtml-form-diff/4` report replays identical
+URL-encoded or multipart bytes through both declared transports. It checks
+stricter row and upload counts and body, entry, key, value and multipart limits.
+A confirmed rejection includes `transportWitness` with the body SHA-256,
+content type, size, part counts and observed rejection code. Replay uses
+synthetic inputs and a disposable upload store in memory. It does not save
+the body, run declared regexes, call external validators or execute app logic.
+It tries at most 64 distinct bodies across the comparison, with up to 256
+parts and 256 KiB per body. If the replay cannot establish breakage within
+that scope, the tightening remains `unknown`. Timeout changes stay unproven.
 
 The command reads two flat or rich static manifests. Reports exit with code 0 by default, code 1 when the chosen `--fail-on breaking` or `--fail-on any-risk` gate is triggered, and code 2 for invalid arguments or manifests.
 
@@ -446,7 +484,9 @@ Select `typehtml-verify/2` and add a `contracts` array to link each selected Doc
 
 Every declared action in the selected states needs one link. Each link checks that generation, the comparison's `after` file, and Doctor's projection use the same resolved authoritative file and exact source bytes. Doctor's action ID, route and behavior digest must agree with the comparison, and the projection bytes must match a checked generated projection. A byte-identical copy of the projection can be read from a different location. The selected capture and its native action coverage must both be verified.
 
-With `typehtml-verify/2`, add `"profile": "v3"` to any entry in `comparisons` to use the collection and upload rules. Each entry defaults to v2 and keeps its own `failOn` setting.
+With `typehtml-verify/2`, set `"profile": "v3"` for the collection and upload
+rules or `"profile": "v4"` for transport replay. Each entry defaults to v2 and
+keeps its own `failOn` setting.
 
 To check saved submission evidence, set `"submissionFixtures": ["capture/submission-fixture.json"]`
 on a verify/2 configuration. Select the fixture's two capture states in
@@ -454,6 +494,27 @@ on a verify/2 configuration. Select the fixture's two capture states in
 Verify checks the saved statuses and HTML digests against Doctor and matches the
 secondary action to the compared contract. This CI step reads files and leaves
 execution of the fixture in the app's tests.
+
+Use `submissionSuites` to require named scenarios. Include the suite's capture
+states in `doctor.states` and link them through `contracts` as usual:
+
+```json
+{
+  "submissionSuites": [{
+    "path": "capture/submission-fixture.json",
+    "required": [
+      { "id": "final", "formId": "order.save", "actionId": "order.save", "statuses": [200, 303] },
+      { "id": "draft", "formId": "order.save", "actionId": "order.preview", "statuses": [200, 422, 303], "requireUploadCleanup": true }
+    ]
+  }]
+}
+```
+
+The verifier checks each named case against the specified form and action.
+It verifies all captures in the report against Doctor and the linked contracts.
+`statuses` and `requireUploadCleanup` are optional CI assertions. A missing
+scenario or missing required upload evidence returns exit 3. Conflicting
+statuses, action links or capture digests return exit 2.
 
 `typehtml-verify-report/2` retains the step results and adds `links` with the files and digests used, or the reason verification could not finish. Conflicting links and invalid mappings yield exit 2. Incomplete links yield exit 3 unless an execution error or a definite failure already takes precedence. `typehtml-verify/1` keeps its original output and exit behavior.
 

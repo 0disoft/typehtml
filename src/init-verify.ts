@@ -1,12 +1,20 @@
 import type { StarterRuntime } from './init.ts';
 
-export function starterVerifyScript(runtime: StarterRuntime): string {
+export function starterVerifyScript(runtime: StarterRuntime, withScenarios = false): string {
+  const selection = withScenarios ? `origin, redactFields: ['contact.name'], scenarios,` : `origin, formId: wireForm.id, action: preview, submitter: 1, redactFields: ['contact.name'],
+    initial: { id: states[0], path: '/', bindings: [binding] },
+    invalid: { id: states[1], entries: [['contact.name', '   '], ['quantity', '2']], bindings: [binding] },
+    corrected: {
+      entries: [['contact.name', 'Fixture'], ['quantity', '2']],
+      location: '/thanks?message=' + encodeURIComponent('Hello Fixture! Quantity: 2') + '&preview=1',
+    },`;
+  const fixtureType = withScenarios ? 'Suite' : 'Fixture';
   return `import { spawnSync } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { runFormSubmissionFixture, writeFormSubmissionFixture } from '@0disoft/typehtml/testing';
+import { runFormSubmission${fixtureType}, writeFormSubmission${fixtureType}${withScenarios ? ', type FormSubmissionScenario' : ''} } from '@0disoft/typehtml/testing';
 import { createApp, origin } from './app.ts';
 import { wireForm } from './generated/form-definition.ts';
 import { wireForm as preview } from './generated-preview/form-definition.ts';
@@ -16,23 +24,16 @@ const generation = [
   { source: 'form.json', outDir: 'generated' },
   { source: 'preview.form.json', outDir: 'generated-preview' },
 ];
-const states = ['initial', 'invalid'] as const;
-const binding = {
+${withScenarios ? '' : "const states = ['initial', 'invalid'] as const;\n"}const binding = {
   formId: wireForm.id, actionId: wireForm.id, additionalActionIds: [preview.id],
   required: true, submitterPolicy: 'enumerate-native', constraintMismatchSeverity: 'warning',
-} as const;
+} as const;${withScenarios ? SCENARIOS : ''}
 
 async function verify(): Promise<number> {
   const app = createApp(await readFile(join(root, 'index.html'), 'utf8'));
   let sessionCookie: string | undefined;
-  const fixture = await runFormSubmissionFixture({
-    origin, formId: wireForm.id, action: preview, submitter: 1, redactFields: ['contact.name'],
-    initial: { id: states[0], path: '/', bindings: [binding] },
-    invalid: { id: states[1], entries: [['contact.name', '   '], ['quantity', '2']], bindings: [binding] },
-    corrected: {
-      entries: [['contact.name', 'Fixture'], ['quantity', '2']],
-      location: '/thanks?message=' + encodeURIComponent('Hello Fixture! Quantity: 2') + '&preview=1',
-    },
+  const fixture = await runFormSubmission${fixtureType}({
+    ${selection}
     async handler(request) {
       if (request.method === 'GET') {
         const response = await app(request);
@@ -51,7 +52,7 @@ async function verify(): Promise<number> {
 
   const workspace = await mkdtemp(join(root, '.typehtml-verify-'));
   try {
-    const saved = await writeFormSubmissionFixture(fixture, {
+    const saved = await writeFormSubmission${fixtureType}(fixture, {
       root, directory: join(workspace, 'capture'),
       inputs: generation.map(({ outDir }) => ({ kind: 'form-projection', path: outDir + '/form-check.generated.json' })),
     });
@@ -59,14 +60,16 @@ async function verify(): Promise<number> {
     await writeFile(config, JSON.stringify({
       format: 'typehtml-verify/2', root: '..', generation,
       comparisons: generation.map(({ source }) => ({
-        before: 'baselines/' + source, after: source, failOn: 'any-risk', profile: 'v3',
+        before: 'baselines/' + source, after: source, failOn: 'any-risk', profile: '${withScenarios ? 'v4' : 'v3'}',
       })),
       doctor: { config: saved.configPath, states },
       contracts: [wireForm, preview].map(({ id }, index) => ({
         generation: index, comparison: index,
         actions: states.map((stateId) => ({ stateId, formId: wireForm.id, actionId: id })),
       })),
-      submissionFixtures: [saved.reportPath],
+      ${withScenarios ? `submissionSuites: [{ path: saved.reportPath,
+        required: scenarios.map(({ id, formId, action }) => ({ id, formId, actionId: action.id, statuses: [200, 422, 303] })),
+      }],` : 'submissionFixtures: [saved.reportPath],'}
     }), { flag: 'wx' });
 
     const manifestPath = createRequire(import.meta.url).resolve('@0disoft/typehtml/package.json');
@@ -83,3 +86,19 @@ async function verify(): Promise<number> {
 process.exitCode = await verify();
 `;
 }
+
+const SCENARIOS = `
+const scenarios: FormSubmissionScenario[] = ([
+  { id: 'final', action: wireForm, submitter: 'primary', skipValidation: false },
+  { id: 'preview', action: preview, submitter: 'secondary', skipValidation: true },
+] as const).map(({ id, action, submitter, skipValidation }) => ({
+  id, action, submitter, skipValidation, formId: wireForm.id,
+  initial: { id: id + '-initial', path: '/', bindings: [binding] },
+  invalid: { id: id + '-invalid', entries: [['contact.name', ''], ['quantity', '2']], bindings: [binding] },
+  corrected: {
+    entries: [['contact.name', 'Fixture'], ['quantity', '2']],
+    location: '/thanks?message=' + encodeURIComponent('Hello Fixture! Quantity: 2') + (id === 'preview' ? '&preview=1' : ''),
+  },
+}));
+const states = scenarios.flatMap(({ initial, invalid }) => invalid === undefined ? [initial.id] : [initial.id, invalid.id]);
+`;

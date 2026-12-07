@@ -3,6 +3,8 @@ import { CAPTURE_STATE_ID } from '../doctor/capture-redaction.ts';
 import { validateFormAddress } from '../form/form-options.ts';
 
 export const SUBMISSION_FIXTURE_FORMAT = 'typehtml-submission-fixture/1';
+export const SUBMISSION_SUITE_FORMAT = 'typehtml-submission-fixture/2';
+export const MAX_SUBMISSION_SCENARIOS = 32;
 export type SubmissionPhase = 'initial' | 'invalid' | 'corrected';
 export type SubmissionFailure = 'handler-error' | 'unexpected-status' | 'capture-invalid' | 'wrong-secondary-action' |
   'redirect-mismatch' | 'upload-not-observed' | 'upload-cleanup-failed';
@@ -20,6 +22,16 @@ export interface FormSubmissionReport {
     uploads?: number;
   }>[];
   readonly failure?: Readonly<{ phase: SubmissionPhase; reason: SubmissionFailure }>;
+}
+
+export interface FormSubmissionSuiteReport {
+  readonly format: typeof SUBMISSION_SUITE_FORMAT;
+  readonly status: 'passed' | 'failed';
+  readonly scenarios: readonly (Omit<FormSubmissionReport, 'format' | 'failure'> & Readonly<{
+    id: string;
+    uploadCleanup?: 'verified';
+    failure?: Readonly<{ phase: SubmissionPhase; reason: SubmissionFailure | 'wrong-action' }>;
+  }>)[];
 }
 
 function record(value: JsonValue | undefined, keys: readonly string[]) {
@@ -57,4 +69,48 @@ export function readPassedSubmissionReport(value: JsonValue) {
   });
   if (captures[0]!.stateId.toLowerCase() === captures[1]!.stateId.toLowerCase()) throw new TypeError('submission fixture captures must be distinct');
   return { formId: report.formId, action: target, captures };
+}
+
+/** A suite links each named action to one or two captured states. */
+export function readPassedSubmissionSuite(value: JsonValue) {
+  const report = record(value, ['format', 'status', 'scenarios']);
+  if (report.format !== SUBMISSION_SUITE_FORMAT || !Array.isArray(report.scenarios) ||
+      report.scenarios.length < 1 || report.scenarios.length > MAX_SUBMISSION_SCENARIOS) throw new TypeError('invalid submission suite report');
+  if (report.status === 'failed') return undefined;
+  if (report.status !== 'passed') throw new TypeError('invalid submission suite status');
+  const ids = new Set<string>();
+  const states = new Set<string>();
+  return report.scenarios.map((value) => {
+    const row = record(value, ['id', 'status', 'formId', 'action', 'steps', 'uploadCleanup']);
+    const { id, formId, steps } = row;
+    if (typeof id !== 'string' || !CAPTURE_STATE_ID.test(id) || ids.has(id.toLowerCase()) || row.status !== 'passed' ||
+        typeof formId !== 'string' || formId.length === 0 || !Array.isArray(steps) || steps.length < 2 || steps.length > 3 ||
+        row.uploadCleanup !== undefined && row.uploadCleanup !== 'verified') throw new TypeError('invalid passed submission scenario');
+    ids.add(id.toLowerCase());
+    const action = record(row.action, ['id', 'path']);
+    if (typeof action.id !== 'string' || typeof action.path !== 'string') throw new TypeError('invalid submission fixture action');
+    const target = { id: action.id, path: action.path };
+    validateFormAddress(target);
+    const captures: { stateId: string; sha256: string; httpStatus: number }[] = [];
+    const observations = steps.map((step, index) => {
+      const { phase, httpStatus, stateId, sha256, uploads } = record(step, ['phase', 'httpStatus', 'stateId', 'sha256', 'uploads']);
+      const status = index === 0 && phase === 'initial' ? 200 : index === 1 && phase === 'invalid' ? 422 :
+        index === steps.length - 1 && index > 0 && phase === 'corrected' ? 303 : undefined;
+      const tracked = index > 0 && row.uploadCleanup === 'verified';
+      if (status === undefined || httpStatus !== status || (tracked ? typeof uploads !== 'number' || !Number.isSafeInteger(uploads) || uploads < 0 : uploads !== undefined)) {
+        throw new TypeError('invalid submission scenario step');
+      }
+      if (status === 303) {
+        if (stateId !== undefined || sha256 !== undefined) throw new TypeError('redirect cannot supply capture evidence');
+      } else {
+        if (typeof stateId !== 'string' || !CAPTURE_STATE_ID.test(stateId) || states.has(stateId.toLowerCase()) ||
+            typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(sha256)) throw new TypeError('invalid submission scenario capture');
+        states.add(stateId.toLowerCase());
+        captures.push({ stateId, sha256, httpStatus: status });
+      }
+      return { phase, httpStatus, ...(uploads === undefined ? {} : { uploads }) };
+    });
+    return { id, formId, action: target, captures, steps: observations,
+      ...(row.uploadCleanup === undefined ? {} : { uploadCleanup: row.uploadCleanup }) };
+  });
 }

@@ -207,12 +207,26 @@ async function checkCapturedStarter(
   checks.push(`standalone rich ${runtime}: installed verify/2 comparison v3 opt-in with v2 default`);
 }
 
-async function checkStarterVerify(directory: string, runtime: 'bun' | 'node'): Promise<void> {
+async function checkStarterVerify(directory: string, runtime: 'bun' | 'node', cli: string): Promise<void> {
   const verify = runtime === 'bun' ? [bun, 'run', '--silent', 'verify'] : [node!, 'build/verify.js'];
   const result = JSON.parse(await run('standalone verify script', verify, directory));
+  const suite = result.steps.at(-1);
   expect(result.exitCode === 0 && result.format === 'typehtml-verify-report/2'
-    && result.links.length === 4 && result.links.every(({ status }: { status: string }) => status === 'verified')
-    && result.steps.at(-1)?.kind === 'submission' && result.steps.at(-1)?.result.status === 'verified', 'starter verify did not link the fixture');
+    && result.links.length === 8 && result.links.every(({ status }: { status: string }) => status === 'verified')
+    && suite?.kind === 'submission-suite' && suite.result.status === 'verified'
+    && JSON.stringify(suite.result.scenarios.map(({ id }: { id: string }) => id)) === '["final","preview"]'
+    && result.steps.filter(({ kind }: { kind: string }) => kind === 'comparison').every(({ result }: { result: { format: string } }) =>
+      result.format === 'typehtml-form-diff/4'), 'starter verify did not link the scenarios and select v4');
+
+  const manifest = JSON.parse(await readFile(join(directory, 'form.json'), 'utf8'));
+  const tight = join(directory, 'tight.form.json');
+  await writeFile(tight, JSON.stringify({ ...manifest, limits: { maxBytes: 45 } }));
+  const narrowed = JSON.parse(await run('installed compare replay', [runtime === 'bun' ? bun : node!, cli,
+    'compare', '--before', 'form.json', '--after', tight, '--format', 'v4', '--fail-on', 'breaking'], directory, 90_000, 1));
+  const witness = narrowed.changes[0]?.transportWitness;
+  expect(narrowed.format === 'typehtml-form-diff/4' && witness?.before === 'accepted' && witness.after.code === 'BODY_TOO_LARGE'
+    && witness.bodyBytes === 46 && /^[a-f0-9]{64}$/.test(witness.bodySha256), 'installed v4 comparison did not replay the URL-encoded limit');
+  checks.push(`standalone rich ${runtime} verify: v4 real transport replay and breaking exit code`);
 
   const baselinePath = join(directory, 'baselines', 'preview.form.json');
   const baseline = await readFile(baselinePath, 'utf8');
@@ -238,13 +252,13 @@ async function checkStarterVerify(directory: string, runtime: 'bun' | 'node'): P
     expect(await readFile(outputPath, 'utf8') === stale, 'starter verify regenerated output');
   } finally { await writeFile(outputPath, output); }
   expect(!(await readdir(directory)).some((name) => name.startsWith('.typehtml-verify-')), 'starter verify left temporary evidence behind');
-  checks.push(`standalone rich ${runtime} verify: linked submission fixture, baseline gate, stale generation and temporary cleanup`);
+  checks.push(`standalone rich ${runtime} verify: linked final and preview scenarios, baseline gate, stale generation and temporary cleanup`);
 }
 
 async function starter(directory: string, installedCli: string, runtime: 'node' | 'bun', profile: 'plain' | 'rich' = 'plain'): Promise<void> {
   const rich = profile === 'rich';
   const manager = rich ? 'bun' : 'npm';
-  const created = JSON.parse(await run('installed CLI init', [node!, installedCli, 'init', directory, '--package-manager', manager, '--runtime', runtime, '--package-source', artifact, ...(rich ? ['--profile', profile, '--with-verify'] : [])], dirname(directory)));
+  const created = JSON.parse(await run('installed CLI init', [node!, installedCli, 'init', directory, '--package-manager', manager, '--runtime', runtime, '--package-source', artifact, ...(rich ? ['--profile', profile, '--with-scenarios'] : [])], dirname(directory)));
   expect(created.status === 'created', 'installed init did not create the starter');
   const appPackagePath = join(directory, 'package.json');
   const appPackage = JSON.parse(await readFile(appPackagePath, 'utf8'));
@@ -271,7 +285,7 @@ async function starter(directory: string, installedCli: string, runtime: 'node' 
   const sarif = JSON.parse(await run('installed Node Doctor SARIF', [node!, cli, 'doctor', '--config', 'doctor.config.json', '--format', 'sarif'], directory));
   expect(sarif.version === '2.1.0' && sarif.runs.length === 1, 'installed Doctor SARIF mismatch');
   if (runtime === 'node') await run('Node starter ESM build', [...(rich ? [bun] : npm), 'run', 'build'], directory);
-  if (rich) await checkStarterVerify(directory, runtime);
+  if (rich) await checkStarterVerify(directory, runtime, cli);
   const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
   const server = Bun.spawn(runtime === 'bun' ? [bun, 'server.ts'] : [node!, 'build/server.js'], {

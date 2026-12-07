@@ -68,7 +68,7 @@ Maintainers can also build an installable npm tarball from the public source rep
 # Run from the TypeHTML repository.
 bun install
 bun run pack
-node dist/cli.js init ../my-typehtml-app --package-manager bun --package-source artifacts/0disoft-typehtml-0.15.0.tgz
+node dist/cli.js init ../my-typehtml-app --package-manager bun --package-source artifacts/0disoft-typehtml-0.16.0.tgz
 ```
 
 The package artifact is copied into the generated project automatically:
@@ -85,7 +85,7 @@ For npm installation:
 
 ```sh
 # Run the initializer from the built TypeHTML checkout.
-node dist/cli.js init ../my-typehtml-app --runtime node --package-manager npm --package-source artifacts/0disoft-typehtml-0.15.0.tgz
+node dist/cli.js init ../my-typehtml-app --runtime node --package-manager npm --package-source artifacts/0disoft-typehtml-0.16.0.tgz
 cd ../my-typehtml-app
 npm install
 npm run generate
@@ -106,12 +106,12 @@ Local archives remain supported alongside the npm alpha channel. Archives under 
 
 ## Verify a rich starter in CI
 
-With TypeHTML 0.14.0 or later, add `--profile rich --with-verify` to the
-installed CLI or starter-kit initializer. To try this checkout from its local
-archive after `bun run pack`, run:
+To check both final submission and preview in CI, pass
+`--profile rich --with-scenarios` to the installed CLI. To try this checkout
+from its local archive, run `bun run pack` and then:
 
 ```sh
-node dist/cli.js init ../verified-app --profile rich --with-verify --runtime node --package-manager npm --package-source artifacts/0disoft-typehtml-0.15.0.tgz
+node dist/cli.js init ../verified-app --profile rich --with-scenarios --runtime node --package-manager npm --package-source artifacts/0disoft-typehtml-0.16.0.tgz
 cd ../verified-app
 npm install
 npm run generate
@@ -120,11 +120,15 @@ npm run verify
 
 For the Bun runtime and package manager, use `--runtime bun --package-manager bun`,
 then run `bun install`, `bun run generate`, and `bun run verify`. The `verify`
-script exercises the preview button with an initial 200, an invalid 422, and a
-corrected 303 directly against the generated app. It writes temporary redacted
+script exercises each action with an initial 200, an invalid 422, and a
+corrected 303 directly against the generated app. Preview skips browser
+validation and still receives a 422 from the server for invalid input. The script writes temporary redacted
 captures, checks them alongside generated files and wire baselines with
 `typehtml-verify/2`, then removes the temporary files. It returns the gate's
 exit code and needs no running server.
+
+`--profile rich --with-verify` remains available in the CLI and starter-kit
+initializer for the original single-preview fixture.
 
 Commit the accepted contracts in `baselines/`. Review and update those files
 deliberately when accepting wire changes. The verify command never rewrites the

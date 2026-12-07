@@ -3,17 +3,24 @@ import { sourceSha256, type InputDigestSink } from './contract/behavior.ts';
 import { decodeStrictJson, readBoundedJsonBytes } from './contract/strict-json.ts';
 import { withinRoot } from './doctor/config.ts';
 import type { DoctorStateEvidence } from './doctor/types.ts';
-import { readPassedSubmissionReport } from './testing/submission-report.ts';
+import { readPassedSubmissionReport, readPassedSubmissionSuite } from './testing/submission-report.ts';
 import { actionKey, type ContractLinkResult } from './verify-links.ts';
 
-export async function inspectSubmissionFixture(root: string, file: string,
-  states: ReadonlyMap<string | null, DoctorStateEvidence['capture']>, links: ReadonlyMap<string, ContractLinkResult>, onInput: InputDigestSink,
-) {
+type States = ReadonlyMap<string | null, DoctorStateEvidence['capture']>;
+type Links = ReadonlyMap<string, ContractLinkResult>;
+type Observation = NonNullable<ReturnType<typeof readPassedSubmissionReport>>;
+export type RequiredSubmissionScenario = Readonly<{
+  id: string; formId: string; actionId: string; statuses?: readonly number[]; requireUploadCleanup?: boolean;
+}>;
+
+async function readEvidence(root: string, file: string, onInput: InputDigestSink) {
   const path = withinRoot(await realpath(root), await realpath(withinRoot(root, file)));
   const bytes = await readBoundedJsonBytes(path);
   onInput(path, sourceSha256(bytes));
-  const saved = readPassedSubmissionReport(decodeStrictJson(bytes, { integerOnly: true }));
-  if (saved === undefined) return { exitCode: 1, result: { status: 'failed', reason: 'fixture-did-not-pass' } } as const;
+  return decodeStrictJson(bytes, { integerOnly: true });
+}
+
+function checkCaptures(saved: Observation, states: States, links: Links) {
   const { captures, action, formId } = saved;
   for (const { stateId, httpStatus, sha256 } of captures) {
     const evidence = states.get(stateId);
@@ -27,5 +34,38 @@ export async function inspectSubmissionFixture(root: string, file: string,
     }
     if (link.status !== 'verified') return { exitCode: 3, result: { status: 'incomplete', reason: 'contract-unverified', stateId } } as const;
   }
-  return { exitCode: 0, result: { status: 'verified', ...saved } } as const;
+}
+
+export async function inspectSubmissionFixture(root: string, file: string, states: States, links: Links, onInput: InputDigestSink) {
+  const saved = readPassedSubmissionReport(await readEvidence(root, file, onInput));
+  if (saved === undefined) return { exitCode: 1, result: { status: 'failed', reason: 'fixture-did-not-pass' } } as const;
+  return checkCaptures(saved, states, links) ?? { exitCode: 0, result: { status: 'verified', ...saved } } as const;
+}
+
+export async function inspectSubmissionSuite(root: string, file: string, required: readonly RequiredSubmissionScenario[],
+  states: States, links: Links, onInput: InputDigestSink,
+) {
+  const scenarios = readPassedSubmissionSuite(await readEvidence(root, file, onInput));
+  if (scenarios === undefined) return { exitCode: 1, result: { status: 'failed', reason: 'suite-did-not-pass' } } as const;
+  const byId = new Map(scenarios.map((scenario) => [scenario.id, scenario]));
+  for (const { id, formId, actionId, statuses, requireUploadCleanup } of required) {
+    const scenario = byId.get(id);
+    if (scenario === undefined) return { exitCode: 3, result: { status: 'incomplete', reason: 'scenario-missing', scenarioId: id } } as const;
+    if (scenario.formId !== formId || scenario.action.id !== actionId) {
+      return { exitCode: 2, result: { status: 'conflict', reason: 'scenario-action-mismatch', scenarioId: id } } as const;
+    }
+    if (statuses !== undefined && (statuses.length !== scenario.steps.length ||
+        scenario.steps.some(({ httpStatus }, index) => httpStatus !== statuses[index]))) {
+      return { exitCode: 2, result: { status: 'conflict', reason: 'scenario-status-mismatch', scenarioId: id } } as const;
+    }
+    if (requireUploadCleanup === true && scenario.uploadCleanup !== 'verified') {
+      return { exitCode: 3, result: { status: 'incomplete', reason: 'upload-cleanup-unverified', scenarioId: id } } as const;
+    }
+  }
+  const checks = scenarios.flatMap((scenario) => {
+    const check = checkCaptures(scenario, states, links);
+    return check === undefined ? [] : [{ ...check, result: { ...check.result, scenarioId: scenario.id } }];
+  });
+  return checks.find(({ exitCode }) => exitCode === 2) ?? checks[0] ??
+    { exitCode: 0, result: { status: 'verified', scenarios } } as const;
 }
