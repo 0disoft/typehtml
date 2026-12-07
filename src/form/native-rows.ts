@@ -2,7 +2,7 @@ import { collectionFieldId, createCollectionRows, type CollectionRow, COLLECTION
 import type { RawFormValues } from './boundary.ts';
 import type { FormCollectionName } from './helpers.ts';
 import type { DefinedSchemaForm } from './schema-form.ts';
-import { getSchemaFieldId } from './schema-html.ts';
+import { getSchemaFieldId } from './schema-field-props.ts';
 import { createFormState, type FormState } from './state.ts';
 import { getActiveTransportRows, getPreparedFormTransport, resolveTransportField, type PreparedFormTransport } from './transport.ts';
 

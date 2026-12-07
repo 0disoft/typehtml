@@ -1,7 +1,7 @@
 import { getFieldProps, getFormProps, type FieldPropsOptions, type HtmlAttributes } from './attributes.ts';
 import type { DefinedForm } from './definition.ts';
 import type { DefinedSchemaForm } from './schema-form.ts';
-import { getSchemaFieldProps } from './schema-html.ts';
+import { getSchemaFieldProps } from './schema-field-props.ts';
 import { collectionFieldId, collectionFieldName } from './collections.ts';
 import { getPreparedFormTransport } from './transport.ts';
 

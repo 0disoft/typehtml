@@ -1,7 +1,7 @@
 import { getFormProps, getOptionProps, renderAttributes, type FieldControl, type HtmlAttributes } from './attributes.ts';
 import { escapeHtml } from './html.ts';
 import type { DefinedSchemaForm } from './schema-form.ts';
-import { getSchemaFieldId, getSchemaFieldProps } from './schema-html.ts';
+import { getSchemaFieldId, getSchemaFieldProps } from './schema-field-props.ts';
 import { createFormState, renderErrorSummary, renderFieldErrors, type FormState } from './state.ts';
 import { getActiveTransportFields, getActiveTransportRows, getPreparedFormTransport, resolveTransportField } from './transport.ts';
 import { validateFormAddress } from './form-options.ts';
