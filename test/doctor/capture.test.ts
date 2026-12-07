@@ -68,6 +68,44 @@ describe('explicit rendered HTML capture', () => {
     expect(result.snapshots[0]?.document.executionAssumption).toContain('other-routes-and-states-not-evaluated');
   });
 
+  test('cancels sibling capture and discards its late response when a worker fails', async () => {
+    const failure = new Error('renderer failed');
+    const started: string[] = [];
+    let startSibling!: (signal: AbortSignal) => void;
+    const siblingStarted = new Promise<AbortSignal>((resolve) => { startSibling = resolve; });
+    let respond!: (response: Response) => void;
+    const lateResponse = new Promise<Response>((resolve) => { respond = resolve; });
+    let cancelBody!: () => void;
+    const bodyCancelled = new Promise<void>((resolve) => { cancelBody = resolve; });
+    let pulls = 0;
+    let cancellations = 0;
+    const capturing = collectRenderedHtml({
+      ...options, selections: [selection('broken'), selection('late'), selection('queued')], concurrency: 2,
+      async render({ id }, { signal }) {
+        started.push(id);
+        if (id === 'broken') { await siblingStarted; throw failure; }
+        if (id === 'late') { startSibling(signal); return lateResponse; }
+        return '<p>queued render</p>';
+      },
+    });
+
+    try {
+      await expect(capturing).rejects.toBe(failure);
+      const signal = await siblingStarted;
+      expect(signal.aborted).toBe(true);
+      expect(signal.reason).toBe(failure);
+    } finally {
+      respond(new Response(new ReadableStream<Uint8Array>({
+        pull(controller) { pulls++; controller.close(); },
+        cancel() { cancellations++; cancelBody(); },
+      }, { highWaterMark: 0 }), { headers: { 'content-type': 'text/html' } }));
+    }
+    await bodyCancelled;
+    expect(started.sort()).toEqual(['broken', 'late']);
+    expect(pulls).toBe(0);
+    expect(cancellations).toBe(1);
+  });
+
   test('fetches GET HTML only and refuses redirects, failures and other media types', async () => {
     let requestOptions: RequestInit | undefined;
     const result = await collectRenderedHtml({ ...options, fetch: (async (_url, init) => {
