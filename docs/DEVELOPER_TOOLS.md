@@ -518,6 +518,35 @@ statuses, action links or capture digests return exit 2.
 
 `typehtml-verify-report/2` retains the step results and adds `links` with the files and digests used, or the reason verification could not finish. Conflicting links and invalid mappings yield exit 2. Incomplete links yield exit 3 unless an execution error or a definite failure already takes precedence. `typehtml-verify/1` keeps its original output and exit behavior.
 
+### Name verification steps
+
+Use `typehtml-verify/3` to keep contract links stable when generation or comparison
+steps move. Give each step an ID and reference those IDs in `contracts`.
+
+```json
+{
+  "format": "typehtml-verify/3",
+  "generation": [{ "id": "greeting-types", "source": "form.json", "outDir": "generated" }],
+  "comparisons": [{ "id": "greeting-baseline", "before": "baseline/form.json", "after": "form.json", "failOn": "any-risk" }],
+  "doctor": { "config": "snapshots/doctor.config.json", "states": ["initial", "invalid"] },
+  "contracts": [{
+    "generation": "greeting-types",
+    "comparison": "greeting-baseline",
+    "actions": [
+      { "stateId": "initial", "formId": "greeting.create", "actionId": "greeting.create" },
+      { "stateId": "invalid", "formId": "greeting.create", "actionId": "greeting.create" }
+    ]
+  }]
+}
+```
+
+IDs are case-sensitive and unique within each step list. They start with an
+ASCII letter, followed by up to 100 ASCII letters, digits, underscores, or
+hyphens. Duplicate IDs and unresolved references fail before checks run.
+`typehtml-verify-report/3` emits an `id` on generation and comparison step
+results and uses the same IDs in its contract links. Comparison profiles,
+submission evidence, and exit codes follow the verify/2 rules.
+
 ## Doctor watch and LSP reuse
 
 Watch and LSP sessions reread selected inputs and replay completed binding analysis when document bytes, projection, and verified source state still match. Replayed results use the current report's ordering, budgets, and finding cap. Config changes rebuild the affected analysis, and both sessions periodically recheck persisted inputs from a fresh cache to recover missed notifications. Standalone Doctor performs a full analysis.

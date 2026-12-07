@@ -1,5 +1,5 @@
 import type { DefaultTreeAdapterTypes } from 'parse5';
-import { attribute, groupRadios, hasAttribute, isElement, optionValue, readRadioChoice, readSelectChoices } from './control-choices.ts';
+import { attribute, groupRadios, hasAttribute, isElement, optionValue, readRadioChoice, readSelectChoices, type FormControlChoices } from './control-choices.ts';
 import type { ControlFact, FormFact } from './html.ts';
 import type { SourceLocation } from './types.ts';
 
@@ -33,14 +33,17 @@ function text(node: Node): string {
  * One interval per wire name, not 2^N combinations of checkbox/selection state.
  * Radios are grouped before summing, and only the selected native submitter contributes.
  */
-export function collectRichFormControls(form: FormFact, submitter: ControlFact | null, skipValidation = false, redactedValues = false): RichCollectionResult {
+export function collectRichFormControls(form: FormFact, submitter: ControlFact | null, skipValidation = false, redactedValues = false,
+  sharedChoices?: FormControlChoices,
+): RichCollectionResult {
   type MutableFact = { name: string; minimum: number; maximum: number | null; kind: RichFieldFact['kind'];
     controls: ControlFact[]; locations: SourceLocation[]; choices: { value: string; control: ControlFact }[] };
   const fields = new Map<string, MutableFact>();
   const unsupportedControls: { control: ControlFact; reason: string }[] = [];
   const unsupportedNames = new Set<string>();
-  const groups = groupRadios(form.controls);
+  const groups = sharedChoices?.radios() ?? groupRadios(form.controls);
   const emittedGroups = new Set<string>();
+  const readOptionValue = sharedChoices === undefined ? optionValue : (option: DefaultTreeAdapterTypes.Element) => sharedChoices.value(option);
   const append = (controls: readonly ControlFact[], minimum: number, maximum: number | null,
     kind: 'text' | 'file', choices: readonly { value: string; control: ControlFact }[] = []) => {
     const name = controls[0]!.name!;
@@ -81,14 +84,14 @@ export function collectRichFormControls(form: FormFact, submitter: ControlFact |
       continue;
     }
     if (control.tagName === 'select') {
-      const { all, enabled: options, disabledSelected } = readSelectChoices(control.element);
+      const { all, enabled: options, disabledSelected } = sharedChoices?.select(control.element) ?? readSelectChoices(control.element);
       const multiple = hasAttribute(control.element, 'multiple');
       const listbox = multiple || Number(attribute(control.element, 'size') ?? 0) > 1;
       const minimum = redactedValues || options.length === 0 || disabledSelected || listbox && (skipValidation || !control.required) ? 0 : 1;
       // Only the first direct empty option is a placeholder; later empty-valued options can be valid.
-      const placeholder = !skipValidation && control.required && !listbox && all[0]?.parentNode === control.element && optionValue(all[0]!) === '' ? all[0] : undefined;
+      const placeholder = !skipValidation && control.required && !listbox && all[0]?.parentNode === control.element && readOptionValue(all[0]!) === '' ? all[0] : undefined;
       const choices = options.filter((option) => option !== placeholder)
-        .map((option) => ({ value: optionValue(option), control }));
+        .map((option) => ({ value: readOptionValue(option), control }));
       append([control], minimum, multiple ? options.length : Math.min(1, options.length), 'text', choices);
       continue;
     }

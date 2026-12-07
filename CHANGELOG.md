@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.17.0 — Named verification steps and shared Doctor analysis
+
+- Opt into `typehtml-verify/3` to reference generation and comparison steps by ID. The matching report identifies those steps by name. Existing verify configs and reports remain supported.
+- Doctor shares radio groups and select option facts across native activations of the same parsed form while keeping each submitter's validation, evidence, and analysis limits.
+
 ## 0.16.0 — Named submission scenarios and transport replay
 
 - Run primary and secondary form submissions by action with

@@ -1,0 +1,149 @@
+import { dirname, resolve } from 'node:path';
+import type { JsonObject, JsonValue } from './contract/strict-json.ts';
+import { CAPTURE_STATE_ID } from './doctor/capture-redaction.ts';
+import { MAX_SUBMISSION_SCENARIOS } from './testing/submission-report.ts';
+import { actionKey, type ContractLink, type VerifyStepKey } from './verify-links.ts';
+import type { RequiredSubmissionScenario } from './verify-submission.ts';
+
+export type VerifyConfigVersion = 1 | 2 | 3;
+
+function object(value: JsonValue | undefined, path: string, keys: readonly string[]): JsonObject {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new TypeError(`${path} must be an object`);
+  for (const key of Object.keys(value)) if (!keys.includes(key)) throw new TypeError(`unknown verify option ${path}.${key}`);
+  return value;
+}
+
+function text(value: JsonValue | undefined, path: string): string {
+  if (typeof value !== 'string' || value.length === 0) throw new TypeError(`${path} must be a non-empty string`);
+  return value;
+}
+
+function list(value: JsonValue | undefined, path: string): JsonValue[] {
+  if (!Array.isArray(value) || value.length === 0) throw new TypeError(`${path} must be a non-empty array`);
+  return value;
+}
+
+function stepIndex(value: JsonValue | undefined, length: number, path: string): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0 || value >= length) {
+    throw new TypeError(`${path} must index an existing step`);
+  }
+  return value;
+}
+
+function stepKey(value: JsonValue | undefined, path: string, names: Set<string> | undefined, index: number): VerifyStepKey {
+  if (names === undefined) return index;
+  const id = text(value, path);
+  if (!CAPTURE_STATE_ID.test(id) || names.has(id)) throw new TypeError(`${path} must be a unique step ID`);
+  names.add(id);
+  return id;
+}
+
+function stepReference(value: JsonValue | undefined, path: string, length: number, names: ReadonlySet<string> | undefined): VerifyStepKey {
+  if (names === undefined) return stepIndex(value, length, path);
+  if (typeof value !== 'string' || !names.has(value)) throw new TypeError(`${path} must name an existing step`);
+  return value;
+}
+
+function parseLinks(value: JsonValue | undefined, states: readonly string[],
+  generation: { count: number; names?: ReadonlySet<string> }, comparisons: { count: number; names?: ReadonlySet<string> },
+): ContractLink[] {
+  const selected = new Set(states);
+  const usedStates = new Set<string>();
+  const keys = new Set<string>();
+  const links = list(value, '$.contracts').flatMap((value, index) => {
+    const path = `$.contracts[${index}]`;
+    const entry = object(value, path, ['generation', 'comparison', 'actions']);
+    const generationKey = stepReference(entry.generation, `${path}.generation`, generation.count, generation.names);
+    const comparisonKey = stepReference(entry.comparison, `${path}.comparison`, comparisons.count, comparisons.names);
+    return list(entry.actions, `${path}.actions`).map((action, actionIndex) => {
+      const location = `${path}.actions[${actionIndex}]`;
+      const { stateId, formId, actionId } = object(action, location, ['stateId', 'formId', 'actionId']);
+      const link = { generation: generationKey, comparison: comparisonKey, stateId: text(stateId, `${location}.stateId`),
+        formId: text(formId, `${location}.formId`), actionId: text(actionId, `${location}.actionId`) };
+      if (!selected.has(link.stateId)) throw new TypeError(`${location}.stateId must be selected in $.doctor.states`);
+      const key = actionKey(link);
+      if (keys.has(key)) throw new TypeError(`${location} duplicates a state, form, and action link`);
+      keys.add(key);
+      usedStates.add(link.stateId);
+      return link;
+    });
+  });
+  for (const state of states) if (!usedStates.has(state)) throw new TypeError(`missing contract links for selected state ${JSON.stringify(state)}`);
+  return links;
+}
+
+export function verifyConfigVersion(value: JsonValue): VerifyConfigVersion {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return 1;
+  if (value.format === 'typehtml-verify/3') return 3;
+  return value.format === 'typehtml-verify/2' ? 2 : 1;
+}
+
+export function parseVerifyConfig(value: JsonValue, configPath: string, version: VerifyConfigVersion) {
+  const keys = ['format', 'root', 'generation', 'comparisons', 'doctor'];
+  const linked = version >= 2;
+  const named = version === 3;
+  const config = object(value, '$', linked ? [...keys, 'contracts', 'submissionFixtures', 'submissionSuites'] : keys);
+  if (config.format !== `typehtml-verify/${version}`) throw new TypeError('unsupported verify config format');
+  const root = resolve(dirname(configPath), config.root === undefined ? '.' : text(config.root, '$.root'));
+  const toPath = (value: JsonValue | undefined, location: string) => resolve(root, text(value, location));
+  const generationNames = named ? new Set<string>() : undefined;
+  const comparisonNames = named ? new Set<string>() : undefined;
+  const generation = list(config.generation, '$.generation').map((value, index) => {
+    const path = `$.generation[${index}]`;
+    const keys = ['source', 'outDir'];
+    const step = object(value, path, named ? [...keys, 'id'] : keys);
+    const key = stepKey(step.id, `${path}.id`, generationNames, index);
+    return { key, contractPath: toPath(step.source, `${path}.source`), outDir: toPath(step.outDir, `${path}.outDir`), rootDir: root };
+  });
+  const comparisons = list(config.comparisons, '$.comparisons').map((value, index) => {
+    const path = `$.comparisons[${index}]`;
+    const keys = ['before', 'after', 'failOn'];
+    if (linked) keys.push('profile');
+    if (named) keys.push('id');
+    const step = object(value, path, keys);
+    const key = stepKey(step.id, `${path}.id`, comparisonNames, index);
+    const failOn = step.failOn === undefined ? 'breaking' : step.failOn;
+    if (failOn !== 'breaking' && failOn !== 'any-risk') throw new TypeError(`${path}.failOn must be breaking or any-risk`);
+    const profile = step.profile === undefined ? 'v2' : step.profile;
+    if (profile !== 'v2' && profile !== 'v3' && profile !== 'v4') throw new TypeError(`${path}.profile must be v2, v3 or v4`);
+    return { key, before: toPath(step.before, `${path}.before`), after: toPath(step.after, `${path}.after`), failOn, profile } as const;
+  });
+  const doctor = object(config.doctor, '$.doctor', ['config', 'states']);
+  const states = list(doctor.states, '$.doctor.states').map((value, index) => text(value, `$.doctor.states[${index}]`));
+  if (new Set(states).size !== states.length || states.some((state) => !CAPTURE_STATE_ID.test(state))) {
+    throw new TypeError('$.doctor.states must contain unique capture state IDs');
+  }
+  const links = linked ? parseLinks(config.contracts, states,
+    { count: generation.length, names: generationNames }, { count: comparisons.length, names: comparisonNames },
+  ) : undefined;
+  const fixtures = config.submissionFixtures === undefined ? [] : list(config.submissionFixtures, '$.submissionFixtures')
+    .map((file, index) => toPath(file, `$.submissionFixtures[${index}]`));
+  if (new Set(fixtures).size !== fixtures.length) throw new TypeError('submission fixture paths must be unique');
+  const suites = config.submissionSuites === undefined ? [] : list(config.submissionSuites, '$.submissionSuites').map((value, index) => {
+    const path = '$.submissionSuites[' + index + ']';
+    const suite = object(value, path, ['path', 'required']);
+    const ids = new Set<string>();
+    const required = list(suite.required, path + '.required');
+    if (required.length > MAX_SUBMISSION_SCENARIOS) throw new TypeError(path + '.required has too many scenarios');
+    return { path: toPath(suite.path, path + '.path'), required: required.map((value, index): RequiredSubmissionScenario => {
+      const location = path + '.required[' + index + ']';
+      const spec = object(value, location, ['id', 'formId', 'actionId', 'statuses', 'requireUploadCleanup']);
+      const id = text(spec.id, location + '.id');
+      if (!CAPTURE_STATE_ID.test(id) || ids.has(id.toLowerCase())) throw new TypeError(location + '.id must be a unique scenario ID');
+      ids.add(id.toLowerCase());
+      const statuses = spec.statuses === undefined ? undefined : list(spec.statuses, location + '.statuses');
+      if (statuses !== undefined && (statuses[0] !== 200 || !(
+        statuses.length === 2 && (statuses[1] === 422 || statuses[1] === 303) ||
+        statuses.length === 3 && statuses[1] === 422 && statuses[2] === 303
+      ))) throw new TypeError(location + '.statuses must declare a supported HTTP sequence');
+      const requireUploadCleanup = spec.requireUploadCleanup;
+      if (requireUploadCleanup !== undefined && typeof requireUploadCleanup !== 'boolean') throw new TypeError(location + '.requireUploadCleanup must be a boolean');
+      return { id, formId: text(spec.formId, location + '.formId'), actionId: text(spec.actionId, location + '.actionId'),
+        statuses: statuses as number[] | undefined, requireUploadCleanup };
+    }) };
+  });
+  if (new Set([...fixtures, ...suites.map(({ path }) => path)]).size !== fixtures.length + suites.length) {
+    throw new TypeError('submission evidence paths must be unique');
+  }
+  return { root, generation, comparisons, doctor: { config: toPath(doctor.config, '$.doctor.config'), states }, links, fixtures, suites };
+}

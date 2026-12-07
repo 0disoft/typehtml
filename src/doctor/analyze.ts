@@ -4,9 +4,10 @@ import type { FormCheck } from '../contract/types.ts';
 import { RICH_FORM_CHECK_FORMAT, type RichFormCheck } from '../form/wire-manifest.ts';
 import { analyzeRichForm } from './rich-analyze.ts';
 import { collectRichFormControls, type RichCollectionResult } from './rich-controls.ts';
+import { FormControlChoices } from './control-choices.ts';
+import { collectFormEntriesWithChoices } from './flat-controls.ts';
 import {
   canImplicitlySubmit,
-  collectFormEntries,
   findSubmitters,
   parseHtmlDocument,
   resolveEffectiveTarget,
@@ -128,7 +129,7 @@ function compareTarget(
 interface SupplyResult {
   readonly checked: boolean;
   readonly unsupportedNames: ReadonlySet<string>;
-  readonly entries: ReturnType<typeof collectFormEntries>;
+  readonly entries: CollectionResult;
 }
 
 function checkSupply(
@@ -339,8 +340,8 @@ type ExtractedActivation = {
   redacted?: RichCollectionResult;
 };
 
-function flatEntries(form: FormFact, submitter: ControlFact | null, resolved: TargetResult) {
-  const collection = collectFormEntries(form, submitter, resolved.target?.skipValidation ?? false);
+function flatEntries(form: FormFact, submitter: ControlFact | null, resolved: TargetResult, choices?: FormControlChoices) {
+  const collection = collectFormEntriesWithChoices(form, submitter, resolved.target?.skipValidation ?? false, choices);
   return { collection, entriesByName: indexEntries(collection.entries) };
 }
 
@@ -624,6 +625,7 @@ function analyzeBinding(
     return;
   }
   const reached = actions === undefined ? undefined : new Set<string>();
+  const choices = submitters.length > 1 ? new FormControlChoices(form.controls) : undefined;
   let unresolvedTarget = false;
   for (const submitter of submitters) {
     if (!state.budget.beginPath(form.controls.length)) {
@@ -659,7 +661,7 @@ function analyzeBinding(
     const observation = evidence === undefined ? undefined : new ActivationEvidence();
     if (observation !== undefined) collector.observe(observation);
     const submissionIndex = state.submissions.length;
-    const complete = analyzeActivation(state, selected, submitter, activation, extracted);
+    const complete = analyzeActivation(state, selected, submitter, activation, extracted, choices);
     if (observation !== undefined) collector.observe();
     if (!complete) {
       recordAnalysisLimit(state, bound);
@@ -694,14 +696,16 @@ function recordAnalysisLimit(state: AnalysisState, bound: BoundForm): void {
     evidenceRef: form.location, note: 'analysis resource limit was reached; this boundary is incomplete' });
 }
 
-function analyzeActivation(state: AnalysisState, bound: BoundForm, submitter: ControlFact | null, activation: string, extracted: ExtractedActivation): boolean {
+function analyzeActivation(state: AnalysisState, bound: BoundForm, submitter: ControlFact | null, activation: string,
+  extracted: ExtractedActivation, choices?: FormControlChoices,
+): boolean {
   const { collector, submissions } = state;
   const { snapshot: { document }, binding, form, check } = bound;
-  if (check.format === RICH_FORM_CHECK_FORMAT) return analyzeRichActivation(state, bound, check, submitter, activation, extracted);
+  if (check.format === RICH_FORM_CHECK_FORMAT) return analyzeRichActivation(state, bound, check, submitter, activation, extracted, choices);
   const location = submitter?.location ?? form.location;
   const { resolved } = extracted;
   const target = analyzeTarget(collector, bound, location, resolved);
-  const { collection, entriesByName } = extracted.flat ??= flatEntries(form, submitter, resolved);
+  const { collection, entriesByName } = extracted.flat ??= flatEntries(form, submitter, resolved, choices);
   const fact = submissionFact(bound, submitter, activation, resolved, collection, entriesByName);
   if (!state.budget.acceptSubmission(fact)) return false;
   submissions.push(fact);
@@ -714,7 +718,9 @@ function analyzeActivation(state: AnalysisState, bound: BoundForm, submitter: Co
 }
 
 /** Rich transport keeps the legacy binding, activation, provenance and budget lifecycle. */
-function analyzeRichActivation(state: AnalysisState, bound: BoundForm, check: RichFormCheck, submitter: ControlFact | null, activation: string, extracted: ExtractedActivation): boolean {
+function analyzeRichActivation(state: AnalysisState, bound: BoundForm, check: RichFormCheck, submitter: ControlFact | null, activation: string,
+  extracted: ExtractedActivation, choices?: FormControlChoices,
+): boolean {
   const { collector } = state;
   const { snapshot: { document, parsed, artifactHash }, binding, form } = bound;
   const location = submitter?.location ?? form.location;
@@ -732,7 +738,7 @@ function analyzeRichActivation(state: AnalysisState, bound: BoundForm, check: Ri
   });
   const redacted = document.sourceKind === 'redacted-snapshot';
   const skipValidation = resolved.target?.skipValidation ?? false;
-  const collection = extracted[redacted ? 'redacted' : 'rich'] ??= collectRichFormControls(form, submitter, skipValidation, redacted);
+  const collection = extracted[redacted ? 'redacted' : 'rich'] ??= collectRichFormControls(form, submitter, skipValidation, redacted, choices);
   const result = analyzeRichForm({ form, check, submitter, collection, skipValidation, constraintSeverity: binding.constraintMismatchSeverity, redactedValues: redacted });
   const fact: SubmissionFact = {
     artifact: { path: document.path, sha256: artifactHash, sourceKind: document.sourceKind },

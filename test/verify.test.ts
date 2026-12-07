@@ -163,6 +163,58 @@ async function linkedFixture() {
   return { ...data, config };
 }
 
+function namedConfig() {
+  const config = linkedConfig();
+  return {
+    ...config,
+    format: 'typehtml-verify/3',
+    generation: [{ ...config.generation[0]!, id: 'generate-profile' }],
+    comparisons: [{ ...config.comparisons[0]!, id: 'compare-profile' }],
+    contracts: config.contracts.map((link) => ({ ...link, generation: 'generate-profile', comparison: 'compare-profile' })),
+  };
+}
+
+test('verify/3 keeps contract links and evidence stable when both step lists are reordered', async () => {
+  const { root, configPath } = await fixture();
+  const config = namedConfig();
+  await writeFile(join(root, 'other.json'), wire(fields));
+  await generateFiles({ contractPath: join(root, 'other.json'), outDir: join(root, 'other-generated'), rootDir: root });
+  config.generation.push({ id: 'generate-other', source: 'other.json', outDir: 'other-generated' });
+  config.comparisons.push({ id: 'compare-other', before: 'other.json', after: 'other.json', failOn: 'any-risk' });
+  await writeFile(configPath, JSON.stringify(config));
+  const original = await verifyProject(configPath);
+  expect(original).toMatchObject({ format: 'typehtml-verify-report/3', exitCode: 0 });
+  expect(original.links).toHaveLength(2);
+  for (const link of original.links ?? []) {
+    expect(link).toMatchObject({ generation: 'generate-profile', comparison: 'compare-profile', status: 'verified',
+      generatedSource: { path: await realpath(join(root, 'form.json')) } });
+  }
+  const reordered = { ...config, generation: [...config.generation].reverse(), comparisons: [...config.comparisons].reverse() };
+  await writeFile(configPath, JSON.stringify(reordered));
+  const report = await verifyProject(configPath);
+  expect(report.exitCode).toBe(0);
+  expect(report.links).toEqual(original.links);
+  expect(report.steps.map(({ id }) => id)).toEqual(['generate-other', 'generate-profile', 'compare-other', 'compare-profile', undefined]);
+  expect(report.steps.slice(0, 4).every((step) => !Object.hasOwn(step, 'index'))).toBe(true);
+});
+
+test('verify/3 rejects duplicate, invalid, unknown and positional step IDs before running checks', async () => {
+  const { configPath } = await fixture();
+  const config = namedConfig();
+  const [generation] = config.generation;
+  const [link] = config.contracts;
+  const cases = [
+    [{ ...config, generation: [generation, generation] }, '$.generation[1].id must be a unique step ID'],
+    [{ ...config, generation: [{ ...generation, id: 'contains space' }] }, '$.generation[0].id must be a unique step ID'],
+    [{ ...config, contracts: [{ ...link, comparison: 'missing' }] }, '$.contracts[0].comparison must name an existing step'],
+    [{ ...config, contracts: [{ ...link, generation: 0 }] }, '$.contracts[0].generation must name an existing step'],
+  ] as const;
+  for (const [badConfig, error] of cases) {
+    await writeFile(configPath, JSON.stringify(badConfig));
+    expect(await verifyProject(configPath)).toMatchObject({ format: 'typehtml-verify-report/3', exitCode: 2, error, steps: [], links: [] });
+  }
+});
+
 async function setDoctorProjection(doctor: string, path: string) {
   const saved = JSON.parse(await readFile(doctor, 'utf8'));
   await writeFile(doctor, JSON.stringify({ ...saved, inputs: [{ kind: 'form-projection', path }] }));

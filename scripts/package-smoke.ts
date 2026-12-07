@@ -205,6 +205,23 @@ async function checkCapturedStarter(
     'installed verify/2 did not link both generated and compared contracts to both captured states');
   checks.push(`standalone rich ${runtime}: installed verify/2 links primary and secondary contracts to both captured states`);
   checks.push(`standalone rich ${runtime}: installed verify/2 comparison v3 opt-in with v2 default`);
+
+  const stepIds = ['greeting', 'preview'] as const;
+  await writeFile(join(directory, 'verify.json'), JSON.stringify({
+    ...verifyConfig, format: 'typehtml-verify/3',
+    generation: verifyConfig.generation.map((step, index) => ({ ...step, id: stepIds[index] })).reverse(),
+    comparisons: verifyConfig.comparisons.map((step, index) => ({ ...step, id: stepIds[index] })),
+    contracts: actionIds.map((actionId, index) => ({
+      generation: stepIds[index], comparison: stepIds[index], actions: requiredActionEvidence.filter((action) => action.actionId === actionId),
+    })),
+  }));
+  const named = JSON.parse(await run('installed named CI contract links', verifyCommand, directory));
+  expect(named.format === 'typehtml-verify-report/3' && named.exitCode === 0 && named.links.length === 4
+    && named.links.every(({ status, generation, comparison, actionId }: Record<string, string>) =>
+      status === 'verified' && generation === comparison && generation === stepIds[actionIds.indexOf(actionId!)])
+    && named.steps.slice(0, 4).map(({ id }: { id: string }) => id).join(',') === 'preview,greeting,greeting,preview',
+  'installed verify/3 did not resolve stable IDs from reordered steps');
+  checks.push(`standalone rich ${runtime}: installed verify/3 keeps links stable across reordered steps`);
 }
 
 async function checkStarterVerify(directory: string, runtime: 'bun' | 'node', cli: string): Promise<void> {

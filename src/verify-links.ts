@@ -4,11 +4,12 @@ import type { VerifiedProjection } from './doctor/config.ts';
 import type { DoctorActionEvidenceKey, DoctorEvidenceReport } from './doctor/types.ts';
 import type { GenerationEvidence } from './generate.ts';
 
-export type ContractLink = DoctorActionEvidenceKey & Readonly<{ generation: number; comparison: number }>;
+export type VerifyStepKey = string | number;
+export type ContractLink = DoctorActionEvidenceKey & Readonly<{ generation: VerifyStepKey; comparison: VerifyStepKey }>;
 export type ComparedContract = Awaited<ReturnType<typeof inspectFormComparison>>['after'];
 export type ContractLinkResult = DoctorActionEvidenceKey & {
-  readonly generation?: number;
-  readonly comparison?: number;
+  readonly generation?: VerifyStepKey;
+  readonly comparison?: VerifyStepKey;
   readonly status: 'verified' | 'conflict' | 'incomplete';
   readonly reason?: string;
   readonly generatedSource?: InputDigest;
@@ -26,7 +27,7 @@ function sameFile(left: InputDigest, right: InputDigest): boolean {
 
 export function verifyLinks(
   links: readonly ContractLink[], selectedStates: readonly string[], report: DoctorEvidenceReport,
-  generations: ReadonlyMap<number, GenerationEvidence>, comparisons: ReadonlyMap<number, ComparedContract>,
+  generations: ReadonlyMap<VerifyStepKey, GenerationEvidence>, comparisons: ReadonlyMap<VerifyStepKey, ComparedContract>,
   projections: ReadonlyMap<string, VerifiedProjection>,
 ): ContractLinkResult[] {
   const states = new Map(report.states.map(({ stateId, capture }) => [stateId, capture]));

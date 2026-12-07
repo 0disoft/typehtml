@@ -70,3 +70,34 @@ export function readRadioChoice(group: readonly ControlFact[], skipValidation: b
   const required = !skipValidation && group.some((control) => control.required) && checked?.disabled !== true;
   return { checked, required };
 }
+
+/** Reuse DOM facts only while analyzing the activations of one parsed form. */
+export class FormControlChoices {
+  private radioGroups?: ReturnType<typeof groupRadios>;
+  private readonly selects = new Map<Element, ReturnType<typeof readSelectChoices>>();
+  private readonly values = new Map<Element, string>();
+
+  constructor(private readonly controls: readonly ControlFact[]) {}
+
+  radios(): ReturnType<typeof groupRadios> {
+    return this.radioGroups ??= groupRadios(this.controls);
+  }
+
+  select(element: Element): ReturnType<typeof readSelectChoices> {
+    let choices = this.selects.get(element);
+    if (choices === undefined) {
+      choices = readSelectChoices(element);
+      this.selects.set(element, choices);
+    }
+    return choices;
+  }
+
+  value(option: Element): string {
+    let value = this.values.get(option);
+    if (value === undefined) {
+      value = optionValue(option);
+      this.values.set(option, value);
+    }
+    return value;
+  }
+}
