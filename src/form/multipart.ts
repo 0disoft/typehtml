@@ -4,6 +4,7 @@ import { captureUploadedFile, createTemporaryUploadStore, type TemporaryUpload, 
 import { UPLOAD_LIMITS, type UploadFields } from './uploads.ts';
 
 export const MULTIPART_HEADER_BYTES = 16_384;
+const MAX_CLEANUP_WAIT_MS = 1000;
 export const DEFAULT_MULTIPART_LIMITS = Object.freeze({ maxBytes: 10 * 1024 * 1024, maxFileBytes: 2 * 1024 * 1024,
   maxTotalFileBytes: 8 * 1024 * 1024, maxFiles: UPLOAD_LIMITS.defaultMultipleCount, maxParts: 64, readTimeoutMs: 30_000 });
 export type MultipartLimits = Readonly<{ [Key in keyof typeof DEFAULT_MULTIPART_LIMITS]: number }>;
@@ -45,18 +46,19 @@ export interface MultipartReadResult {
 /** Streaming parser and request-owned temporary storage; never writes a durable/public file. */
 export async function readMultipartForm(request: Request, limits: MultipartLimits, text: FormReadLimits,
   policy: FormEntryPolicy, uploads: UploadFields, store: TemporaryUploadStore = createTemporaryUploadStore(),
+  onLateCleanupError?: (error: unknown) => void,
 ): Promise<MultipartReadResult> {
   assertMultipartTransport(request, limits);
   if (request.body === null) throw new WireError(400, 'MISSING_MULTIPART_BODY');
   // Acquire before installing timers/listeners: an already-locked body throws synchronously.
   const reader = request.body.getReader();
-  const owned: TemporaryUpload[] = [];
+  const releaseFiles: (() => Promise<void>)[] = [];
   let disposed = false;
   const dispose = async () => {
     if (disposed) return;
     disposed = true;
-    const errors: unknown[] = [];
-    for (const upload of owned) try { await upload.dispose(); } catch (error) { errors.push(error); }
+    const releases = await Promise.allSettled(releaseFiles.map((release) => release()));
+    const errors = releases.flatMap((release) => release.status === 'rejected' ? [release.reason] : []);
     if (errors.length > 0) throw new AggregateError(errors, 'temporary upload cleanup failed');
   };
   const controller = new AbortController();
@@ -116,7 +118,7 @@ export async function readMultipartForm(request: Request, limits: MultipartLimit
   signal.addEventListener('abort', rejectAbort, { once: true });
   const flush = async () => {
     const work = pending; pending = [];
-    await Promise.all(work);
+    await Promise.race([Promise.all(work), stopped]);
     active();
   };
   try {
@@ -156,7 +158,11 @@ export async function readMultipartForm(request: Request, limits: MultipartLimit
           chain = chain.then(async () => { active(); await operation(); }).catch(stop);
           pending.push(chain);
         };
-        if (!placeholder) enqueue(async () => { upload = await storage(() => store.open(metadata, signal)); owned.push(upload); });
+        if (!placeholder) {
+          enqueue(async () => { upload = await storage(() => store.open(metadata, signal)); });
+          // Never close a file while its current storage operation is running. A slow file does not hold the others open.
+          releaseFiles.push(async () => { await chain; await upload?.dispose(); });
+        }
         return (chunk) => {
           active();
           if (chunk === null) {
@@ -193,8 +199,16 @@ export async function readMultipartForm(request: Request, limits: MultipartLimit
     return Object.freeze({ entries: Object.freeze(entries), files: captured, dispose });
   } catch (error) {
     stop(error);
-    await Promise.all(pending);
-    try { await dispose(); } catch (cleanup) { throw new AggregateError([error, cleanup], 'multipart read and cleanup failed', { cause: error }); }
+    const cleanup = dispose();
+    const cleanupFailure = (cause: unknown) => new AggregateError([error, cause], 'multipart read and cleanup failed', { cause: error });
+    let cleanupTimer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const finished = await Promise.race([cleanup.then(() => true), new Promise<false>((resolve) => {
+        cleanupTimer = setTimeout(() => resolve(false), MAX_CLEANUP_WAIT_MS);
+      })]);
+      if (!finished) void cleanup.catch((cause) => onLateCleanupError?.(cleanupFailure(cause)));
+    } catch (cause) { throw cleanupFailure(cause); }
+    finally { if (cleanupTimer !== undefined) clearTimeout(cleanupTimer); }
     if (signal.aborted && signal.reason instanceof WireError) throw signal.reason;
     if (error instanceof WireError) throw error;
     if (error instanceof UploadStorageError) throw error;

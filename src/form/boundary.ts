@@ -53,7 +53,7 @@ export interface FormBoundary<Input, Output, Raw, Projected = Output> {
   readonly path: string;
   readonly limits: FormReadLimits;
   readonly assertTransport?: (request: Request) => void;
-  readonly read: (request: Request) => Promise<Readonly<{ csrf: string; raw: Raw; requestKey?: string; dispose?: () => Promise<void>; validate: () => MaybePromise<BoundaryValidation<Input>> }>>;
+  readonly read: (request: Request, reportError: (error: unknown) => void) => Promise<Readonly<{ csrf: string; raw: Raw; requestKey?: string; dispose?: () => Promise<void>; validate: () => MaybePromise<BoundaryValidation<Input>> }>>;
   readonly validateOutput: (value: Projected, request: Request) => MaybePromise<Output>;
   readonly renderInvalid: (context: BoundaryInvalidContext<object, Raw>) => string;
 }
@@ -104,6 +104,10 @@ export function createBoundaryHandler<Input, Output, Principal extends object, R
   const rateLimitTimeoutMs = options.rateLimitTimeoutMs ?? 30_000;
   if (!Number.isSafeInteger(rateLimitTimeoutMs) || rateLimitTimeoutMs < 1 || rateLimitTimeoutMs > 2_147_483_647) throw new TypeError('invalid rate limit timeout');
   return async (request) => {
+    const reportError = (error: unknown) => {
+      try { if (hooks.onError !== undefined) void Promise.resolve(invoke(hooks.onError, options, [error, request])).catch(() => undefined); }
+      catch { /* An observer failure cannot replace the request outcome. */ }
+    };
     try {
       return await withRequestCleanup(async (registerCleanup) => {
         const url = new URL(request.url);
@@ -126,7 +130,7 @@ export function createBoundaryHandler<Input, Output, Principal extends object, R
             return failure(429, 'RATE_LIMITED', { 'Retry-After': String(decision.retryAfterSeconds) });
           }
         }
-        const parsed = await boundary.read(request);
+        const parsed = await boundary.read(request, reportError);
         registerCleanup(parsed.dispose);
         const expected = await invoke(hooks.csrfToken, options, [{ request, principal }]);
         if (typeof expected !== 'string' || expected.length === 0) throw new CsrfError();
@@ -153,14 +157,14 @@ export function createBoundaryHandler<Input, Output, Principal extends object, R
       });
     } catch (error) {
       if (error instanceof RateLimitUnavailableError || error instanceof IdempotencyError && error.status === 503) {
-        try { if (hooks.onError !== undefined) invoke(hooks.onError, options, [error, request]); } catch { /* Preserve the bounded failure. */ }
+        reportError(error);
         return failure(error.status, error.code);
       }
       if (error instanceof RateLimitError) return failure(429, error.code, { 'Retry-After': String(error.retryAfterSeconds) });
       if (error instanceof WireError || error instanceof NegotiationError || error instanceof CsrfError || error instanceof FormHttpError || error instanceof IdempotencyError || error instanceof RateLimitUnavailableError) {
         return failure(error.status, error.code);
       }
-      try { if (hooks.onError !== undefined) invoke(hooks.onError, options, [error, request]); } catch { /* Preserve generic response. */ }
+      reportError(error);
       return failure(500, 'INTERNAL_ERROR');
     }
   };

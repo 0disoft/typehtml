@@ -63,13 +63,15 @@ export async function validateSchemaEntries<Form extends DefinedSchemaForm>(form
   return { ok: false, issues: Object.freeze(issues), unknownKeys: [] };
 }
 
-export async function readSchemaRequest<Form extends DefinedSchemaForm>(form: Form, request: Request, acceptRequestKey: boolean, store?: TemporaryUploadStore): Promise<Readonly<{
+export async function readSchemaRequest<Form extends DefinedSchemaForm>(form: Form, request: Request, acceptRequestKey: boolean, store?: TemporaryUploadStore,
+  onLateCleanupError?: (error: unknown) => void,
+): Promise<Readonly<{
   csrf: string; raw: RawFormValues; requestKey?: string; dispose?: () => Promise<void>;
   validate: () => Promise<BoundaryValidation<InferStandardOutput<Form['input']>>>;
 }>> {
   const transport = getPreparedFormTransport(form.fields, form.collections);
   const multipart = form.multipart === undefined ? undefined : await readMultipartForm(request, form.multipart, form.limits,
-    { names: [...transport.names, ...Object.keys(form.uploads)], repeatable: transport.repeatable }, form.uploads, store);
+    { names: [...transport.names, ...Object.keys(form.uploads)], repeatable: transport.repeatable }, form.uploads, store, onLateCleanupError);
   try {
     const entries = multipart?.entries ?? await readUrlEncodedEntries(request, form.limits, {}, transport);
     let csrf: string | undefined;

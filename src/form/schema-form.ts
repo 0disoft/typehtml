@@ -129,7 +129,7 @@ export function createSchemaFormHandler<Fields extends FormFields, Input extends
   return createBoundaryHandler({
     path: form.path, limits: form.limits,
     ...(form.multipart === undefined ? {} : { assertTransport: (request: Request) => assertMultipartTransport(request, form.multipart!) }),
-    read: (request) => readSchemaRequest(form, request, acceptRequestKey, uploadStore),
+    read: (request, reportError) => readSchemaRequest(form, request, acceptRequestKey, uploadStore, reportError),
     validateOutput: async (value, request) => {
       const result = await validateStandard(form.output, value, { signal: request.signal, timeoutMs: form.validationTimeoutMs });
       if (result.issues !== undefined) throw new TypeError('public projection failed Standard Schema validation');

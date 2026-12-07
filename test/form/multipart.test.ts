@@ -251,6 +251,44 @@ const uploadParts: readonly Part[] = [{ name: '_bc_csrf', value: 'token' }, { na
 const uploadRequest = (parts = uploadParts, signal?: AbortSignal, headers: Record<string, string> = {}) => request(body(parts), { signal, headers: { origin: 'https://app.test', ...headers } });
 
 describe('multipart schema form request lifetime', () => {
+  test('returns a read timeout while storage is stalled and cleans up when storage recovers', async () => {
+    await withStore(async (store, directory) => {
+      let resume!: () => void;
+      const paused = new Promise<void>((resolve) => { resume = resolve; });
+      let report!: (error: unknown) => void;
+      const reported = new Promise<unknown>((resolve) => { report = resolve; });
+      const cleanupError = new Error('cleanup failed after releasing the file');
+      let started = false;
+      let executed = false;
+      const delayed: TemporaryUploadStore = { async open(metadata, signal) {
+        const upload = await store.open(metadata, signal);
+        return { ...upload, async finish() { started = true; await paused; return upload.finish(); },
+          async dispose() { await upload.dispose(); throw cleanupError; },
+        };
+      } };
+      const form = defineSchemaForm({ id: 'upload.deadline', path: '/upload', fields: {},
+        uploads: { attachment: { required: true } }, multipart: { readTimeoutMs: 250 }, input: z.unknown(), output: z.string(),
+      });
+      const handle = createSchemaFormHandler(form, { uploadStore: delayed, allowedOrigins: ['https://app.test'],
+        authenticate: () => ({}), csrfToken: () => 'token', authorize: () => true,
+        execute: () => { executed = true; return 'saved'; }, project: (value) => value, success: () => ({ location: '/done' }),
+        onError: report,
+      });
+      try {
+        const response = await handle(uploadRequest());
+        expect(started).toBe(true);
+        expect(response.status).toBe(408);
+        expect(await response.text()).toContain('BODY_READ_TIMEOUT');
+        expect(executed).toBe(false);
+        expect(await readdir(directory)).toHaveLength(1);
+      } finally { resume(); }
+      expect(await reported).toMatchObject({ cause: { code: 'BODY_READ_TIMEOUT' }, errors: [
+        expect.objectContaining({ code: 'BODY_READ_TIMEOUT' }), expect.objectContaining({ errors: [cleanupError] }),
+      ] });
+      expect(await readdir(directory)).toEqual([]);
+    });
+  });
+
   test('checks fixed array holes after text and file slots are merged, while rejecting real gaps', async () => {
     await withStore(async (store, directory) => {
       let executed = 0;
