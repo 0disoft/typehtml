@@ -145,10 +145,14 @@ async function captureOne(selection: RenderedSnapshotSelection, callbacks: Captu
         if (expectedStatus !== undefined && typeof rendered === 'string' && expectedStatus !== 200) {
           throw new TypeError('non-200 selected states require a Response with the declared status');
         }
-        const html = typeof rendered === 'string' ? rendered : await boundedHtml(rendered, limits.maxBytes, signal, assertActive, expectedStatus);
+        const fromString = typeof rendered === 'string';
+        const html = fromString ? rendered : await boundedHtml(rendered, limits.maxBytes, signal, assertActive, expectedStatus);
         assertActive();
-        if (Buffer.byteLength(html) > limits.maxBytes) throw new RangeError('capture HTML exceeds maxBytes');
-        if (new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(new TextEncoder().encode(html)) !== html) throw new TypeError('capture HTML contains invalid Unicode');
+        // The response reader already bounds and strictly decodes its UTF-8 bytes.
+        if (fromString) {
+          if (Buffer.byteLength(html) > limits.maxBytes) throw new RangeError('capture HTML exceeds maxBytes');
+          if (!html.isWellFormed()) throw new TypeError('capture HTML contains invalid Unicode');
+        }
         const snapshot = Object.freeze({ id: selection.id, html, sha256: sourceSha256(Buffer.from(html)), document: Object.freeze({
           path: `${selection.id}.html`, documentUrl: selection.url, sourceKind: 'rendered-html',
           executionAssumption: 'selected-rendered-state-only; no-script-execution; other-routes-and-states-not-evaluated', bindings: selection.bindings,

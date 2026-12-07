@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -125,6 +126,18 @@ describe('explicit rendered HTML capture', () => {
     await expect(collectRenderedHtml({ ...options, maxBytes: 3, render: () => '😀' })).rejects.toThrow('maxBytes');
     await expect(collectRenderedHtml({ ...options, maxBytes: 4, render: () => new Response('12345', { headers: { 'Content-Type': 'text/html' } }) })).rejects.toThrow('maxBytes');
     await expect(collectRenderedHtml({ ...options, selections: [selection('a'), selection('b')], maxTotalBytes: 7, render: () => '1234' })).rejects.toThrow('maxTotalBytes');
+  });
+
+  test('preserves UTF-8 bytes and digests for both renderer strings and response bodies', async () => {
+    const html = '\uFEFF<p>한글 😀</p>';
+    const bytes = new TextEncoder().encode(html);
+    const expected = { html, sha256: createHash('sha256').update(bytes).digest('hex') };
+    const sources = [() => html, () => new Response(bytes, { headers: { 'content-type': 'text/html' } })];
+    for (const render of sources) {
+      const captured = await collectRenderedHtml({ ...options, maxBytes: bytes.byteLength, render });
+      expect(captured.snapshots).toMatchObject([expected]);
+      await expect(collectRenderedHtml({ ...options, maxBytes: bytes.byteLength - 1, render })).rejects.toThrow('maxBytes');
+    }
   });
 
   test('rejects invalid UTF-8, malformed declared length and ill-formed rendered Unicode', async () => {
