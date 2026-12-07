@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { loadBoundaryContract } from '../../src/contract/load.ts';
 import { SqliteOrderStore, StoreBusyError } from '../../src/adapter/sqlite/order-store.ts';
+import { createOrderApp, InMemorySessionStore, SESSION_COOKIE } from '../../src/adapter/hono/order-app.ts';
 import { createOrderBindings } from '../../src/runtime/order-bindings.ts';
 import { OrderCoordinator } from '../../src/runtime/order-coordinator.ts';
 import type { Principal, Product } from '../../src/runtime/order.ts';
@@ -148,6 +149,56 @@ describe('SQLite writer contention', () => {
     expect(receipt.location).toMatch(/^\/orders\/drafts\/draft_/);
     second.close();
     first.close();
+  });
+
+  it.each(['begin', 'submit'] as const)('cancels a %s request waiting on a SQLite writer without committing', async (phase) => {
+    const filename = await temporaryDatabase();
+    const store = new SqliteOrderStore(filename);
+    const blocker = new Database(filename, { strict: true });
+    try {
+      store.seedMembership(principal.tenantId, principal.subjectId);
+      store.seedProduct(product);
+      const loaded = await loadBoundaryContract(CONTRACT);
+      const coordinator = new OrderCoordinator({ loaded, bindings: createOrderBindings(), storage: store });
+      const sessions = new InMemorySessionStore();
+      const session = sessions.create(principal);
+      const intent = phase === 'submit' ? await coordinator.beginDraft(session.principal, product.id) : undefined;
+      const origin = 'https://app.test';
+      const app = createOrderApp({ loaded, coordinator, sessions, allowedOrigins: [origin] });
+      const path = phase === 'begin' ? loaded.contract.page.intentInitialization.path : loaded.contract.http.path;
+      const controller = new AbortController();
+      blocker.exec('BEGIN IMMEDIATE');
+      const exec = Database.prototype.exec;
+      let contended = false;
+      const observe = spyOn(Database.prototype, 'exec').mockImplementation(function (this: Database, ...args: Parameters<typeof exec>) {
+        try { return exec.apply(this, args); }
+        catch (error) {
+          if (this !== blocker && args[0] === 'BEGIN IMMEDIATE' && !contended) {
+            contended = true;
+            queueMicrotask(() => { controller.abort(new Error('request cancelled')); blocker.exec('ROLLBACK'); });
+          }
+          throw error;
+        }
+      });
+      try {
+        const response = await app.request(new Request(origin + path, {
+          method: 'POST', signal: controller.signal,
+          headers: { origin, cookie: `${SESSION_COOKIE}=${session.id}`, accept: 'text/html' },
+          body: new URLSearchParams({ _bc_csrf: session.csrfToken, productId: product.id,
+            ...(intent === undefined ? {} : { _bc_request: intent.intentId, quantity: '2' }) }),
+        }));
+        expect(contended).toBe(true);
+        expect(response.status).toBe(400);
+        expect(await response.text()).toContain('REQUEST_ABORTED');
+        const counts = blocker.query(`SELECT (SELECT count(*) FROM form_intents) AS intents,
+          (SELECT count(*) FROM form_intents WHERE consumed_at IS NOT NULL) AS consumed,
+          (SELECT count(*) FROM order_drafts) AS drafts`).get();
+        expect(counts).toEqual({ intents: intent === undefined ? 0 : 1, consumed: 0, drafts: 0 });
+      } finally { observe.mockRestore(); }
+    } finally {
+      blocker.close();
+      store.close();
+    }
   });
 
   it('preserves an OPEN intent that already has durable work and audits it', async () => {

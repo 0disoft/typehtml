@@ -193,7 +193,7 @@ export function createOrderApp(options: OrderAppOptions) {
     const productId = parsed.fields.productId;
     if (productId === undefined) throw new OrderFailure(400, 'PRODUCT_REQUIRED');
     assertRateLimit(await rateLimiter.consume({ principal: session.principal, actionId: contract.id, phase: 'begin' }));
-    const result = await coordinator.beginDraft(session.principal, productId);
+    const result = await runOrderWrite(c.req.raw.signal, (signal) => coordinator.beginDraft(session.principal, productId, signal));
     return c.redirect(result.location, 303);
   });
 
@@ -211,7 +211,7 @@ export function createOrderApp(options: OrderAppOptions) {
     const intentId = parsed.requestKey;
     if (intentId === null) throw new OrderFailure(400, 'MISSING_REQUEST_KEY');
     try {
-      const result = await coordinator.submitIntent(session.principal, intentId, parsed.fields);
+      const result = await runOrderWrite(c.req.raw.signal, (signal) => coordinator.submitIntent(session.principal, intentId, parsed.fields, signal));
       return c.redirect(result.location, 303);
     } catch (error) {
       if (error instanceof OrderFailure && error.status === 422 && error.formState !== null) {
@@ -258,6 +258,14 @@ export function createOrderApp(options: OrderAppOptions) {
 
   function receiptLocation(orderId: string): string {
     return contract.response.receipt.path.replace(':orderId', encodeURIComponent(orderId));
+  }
+}
+
+async function runOrderWrite<T>(signal: AbortSignal, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  try { return await run(signal); }
+  catch (error) {
+    if (signal.aborted && Object.is(error, signal.reason)) throw new WireError(400, 'REQUEST_ABORTED', 'REQUEST_ABORTED', { cause: error });
+    throw error;
   }
 }
 

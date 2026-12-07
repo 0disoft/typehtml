@@ -89,7 +89,8 @@ export class OrderCoordinator {
     return this.loaded.behaviorSha256;
   }
 
-  async beginDraft(principal: Principal, rawProductId: string): Promise<BeginResult> {
+  async beginDraft(principal: Principal, rawProductId: string, signal?: AbortSignal): Promise<BeginResult> {
+    signal?.throwIfAborted();
     principal = Object.freeze({ ...principal });
     if (rawProductId.length === 0 || rawProductId.length > 64) {
       throw new OrderFailure(400, 'INVALID_PRODUCT_ID');
@@ -97,6 +98,7 @@ export class OrderCoordinator {
     const intentId = newIntentId();
     try {
       await this.storage.immediate((tx) => {
+        signal?.throwIfAborted();
         const now = this.clock();
         const expiresAt = now + this.loaded.contract.guards.idempotency.intentTtlSeconds * MILLISECONDS_PER_SECOND;
         const prepared = assertSynchronous(
@@ -120,8 +122,9 @@ export class OrderCoordinator {
           consumedAt: null,
         };
         tx.insertIntent(intent);
-      });
+      }, signal === undefined ? undefined : { signal });
     } catch (error) {
+      if (signal?.aborted && Object.is(error, signal.reason)) throw error;
       if (isCommitError(error)) {
         this.recoverCommit(error, (tx) => {
           const decision = decideIntent(this.snapshotFrom(tx, principal, intentId), { kind: 'view' }, this.clock(), this.behaviorSha256);
@@ -146,7 +149,9 @@ export class OrderCoordinator {
     principal: Principal,
     intentId: string,
     fields: Readonly<Record<string, string>>,
+    signal?: AbortSignal,
   ): Promise<SubmitResult> {
+    signal?.throwIfAborted();
     principal = Object.freeze({ ...principal });
     const now = this.clock();
     const validation = validateBusinessInput(this.loaded.contract.input, fields);
@@ -155,7 +160,7 @@ export class OrderCoordinator {
     }
     const snapshot = this.readSnapshot(principal, intentId);
     const decision = decideIntent(snapshot, this.submission(validation), now, this.behaviorSha256);
-    const resolved = await this.resolveSubmitDecision(principal, intentId, validation, decision);
+    const resolved = await this.resolveSubmitDecision(principal, intentId, validation, decision, signal);
     if (resolved.kind === 'receipt') return resolved;
     throw new OrderFailure(422, 'INVALID_INPUT', {
       formState: this.formState(intentId, fields, validation),
@@ -219,6 +224,7 @@ export class OrderCoordinator {
     intentId: string,
     validation: InputValidation,
     decision: IntentDecision,
+    signal?: AbortSignal,
   ): Promise<{ kind: 'receipt'; location: string } | { kind: 'invalid' }> {
     switch (decision.kind) {
       case 'error':
@@ -241,7 +247,7 @@ export class OrderCoordinator {
           throw new OrderFailure(500, 'INTENT_STATE_INVALID');
         });
       case 'write-candidate':
-        return this.writeCandidate(principal, intentId, validation);
+        return this.writeCandidate(principal, intentId, validation, signal);
       case 'form':
         throw new OrderFailure(405, 'METHOD_NOT_ALLOWED');
     }
@@ -251,6 +257,7 @@ export class OrderCoordinator {
     principal: Principal,
     intentId: string,
     validation: InputValidation,
+    signal?: AbortSignal,
   ): Promise<{ kind: 'receipt'; location: string }> {
     if (!validation.ok) throw new OrderFailure(409, 'COMPLETED_INPUT_CONFLICT');
     const candidate: WriteCandidate = {
@@ -259,9 +266,13 @@ export class OrderCoordinator {
       inputHash: hashValidatedInput(validation.value),
     };
     try {
-      const location = await this.storage.immediate((tx, issueGrant) => this.writeLockedCandidate(tx, issueGrant, candidate));
+      const location = await this.storage.immediate((tx, issueGrant) => {
+        signal?.throwIfAborted();
+        return this.writeLockedCandidate(tx, issueGrant, candidate);
+      }, signal === undefined ? undefined : { signal });
       return { kind: 'receipt', location };
     } catch (error) {
+      if (signal?.aborted && Object.is(error, signal.reason)) throw error;
       if (!isCommitError(error)) throw mapBusy(error);
       return { kind: 'receipt', location: this.recoverWriteLocation(candidate, error) };
     }

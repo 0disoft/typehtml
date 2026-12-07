@@ -59,7 +59,7 @@ export interface OrderWriteTx extends OrderReadTx {
 
 export interface OrderStorage {
   read<T>(work: (tx: OrderReadTx) => T): T;
-  immediate<T>(work: (tx: OrderWriteTx, issueGrant: GrantIssuer) => T): Promise<T>;
+  immediate<T>(work: (tx: OrderWriteTx, issueGrant: GrantIssuer) => T, options?: Readonly<{ signal?: AbortSignal }>): Promise<T>;
   /** Reread durable state on a fresh connection after an uncertain commit. */
   recoverRead?<T>(work: (tx: OrderReadTx) => T): T;
 }
