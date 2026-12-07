@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.24.0 — Multi-form verification and faster contract comparison
+
+- Compose multiple native form verification plans into one app config with
+  named generation and comparison steps, shared evidence, and per-form links.
+- Use the native form verification planner in newly generated scenario starters.
+- Reuse validated comparison declarations within project verification and skip
+  field comparisons for identical contract bytes. Keep per-file input digests,
+  comparison reports, and compatibility gates.
+
 ## 0.23.0 — Browser evidence for first-submit success and rejection
 
 - Opt in to browser submission evidence /2 to verify a first-submit 303, a 422

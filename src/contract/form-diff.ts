@@ -1,6 +1,6 @@
 import { realpath } from 'node:fs/promises';
 import { canonicalJson } from './canonical-json.ts';
-import { readContractSnapshot, type ContractSnapshotCache } from './json-snapshot.ts';
+import { readContractSnapshot, type ContractSnapshot, type ContractSnapshotCache } from './json-snapshot.ts';
 import { FORM_FORMAT } from '../form/definition.ts';
 import { formFromSnapshot } from '../form/manifest.ts';
 import { wireFormFromSnapshot, WIRE_FORM_FORMAT, type DefinedWireForm, type WireFormDefinition } from '../form/wire-manifest.ts';
@@ -15,23 +15,34 @@ type Effect = 'breaking' | 'compatible' | 'unknown';
 type Change = Readonly<{ path: string; effect: Effect; message: string }>;
 type DecodedShape = 'changed' | 'unchanged' | 'unknown';
 type Field = Readonly<{ required: boolean; rule: FormField }>;
-type DeclaredForm = Readonly<{
-  source: InputDigest & { behaviorSha256: string };
+type FormDeclaration = Readonly<{
   format: string; id: string; path: string; fields: ReadonlyMap<string, Field>; limits: Required<FormReadLimits>;
   requestKey: boolean; multipart?: WireFormDefinition['multipart']; collections?: WireFormDefinition['collections'];
   uploads?: WireFormDefinition['uploads']; output?: unknown; rich?: DefinedWireForm; form: ReplayForm;
 }>;
+type DeclaredForm = FormDeclaration & Readonly<{ source: InputDigest & { behaviorSha256: string } }>;
+
+// Only verification's bounded cache shares these snapshots. File provenance belongs to the read.
+const snapshotDeclarations = new WeakMap<ContractSnapshot, FormDeclaration>();
 
 async function readDeclaredForm(path: string, onInput?: InputDigestSink, snapshots?: ContractSnapshotCache): Promise<DeclaredForm> {
   const selected = onInput === undefined ? path : await realpath(path);
   const snapshot = await readContractSnapshot(selected, onInput, snapshots);
+  let declaration = snapshotDeclarations.get(snapshot);
+  if (declaration === undefined) {
+    declaration = compileDeclaration(snapshot);
+    if (snapshots !== undefined) snapshotDeclarations.set(snapshot, declaration);
+  }
+  return { ...declaration, source: { path: selected, sha256: snapshot.sourceSha256, behaviorSha256: declaration.form.behaviorSha256 } };
+}
+
+function compileDeclaration(snapshot: ContractSnapshot): FormDeclaration {
   const { format } = snapshot;
   if (format === FORM_FORMAT) {
     const { form } = formFromSnapshot(snapshot);
     const required = new Set(form.input.schema.required);
     const fields = new Map(Object.entries(form.input.schema.properties).map(([name, rule]) => [name, { rule, required: required.has(name) }]));
-    return { format, id: form.id, path: form.path, fields, limits: form.limits, requestKey: form.definition.protocol !== undefined, output: form.output, form,
-      source: { path: selected, sha256: snapshot.sourceSha256, behaviorSha256: form.behaviorSha256 } };
+    return { format, id: form.id, path: form.path, fields, limits: form.limits, requestKey: form.definition.protocol !== undefined, output: form.output, form };
   }
   if (format === WIRE_FORM_FORMAT) {
     const { form } = wireFormFromSnapshot(snapshot);
@@ -39,8 +50,7 @@ async function readDeclaredForm(path: string, onInput?: InputDigestSink, snapsho
     const fields = new Map(Object.entries(form.prepared.fixedDeclarations).map(([name, { required, ...rule }]) => [name, {
       rule, required: required === true || rule.type === 'array' && (rule.minItems ?? 0) > 0,
     }]));
-    return { format, id: form.id, path: form.path, fields, limits, requestKey: protocol !== undefined, multipart, collections, uploads, rich: form, form,
-      source: { path: selected, sha256: snapshot.sourceSha256, behaviorSha256: form.behaviorSha256 } };
+    return { format, id: form.id, path: form.path, fields, limits, requestKey: protocol !== undefined, multipart, collections, uploads, rich: form, form };
   }
   throw new TypeError(`expected ${FORM_FORMAT} or ${WIRE_FORM_FORMAT} manifest`);
 }
@@ -86,6 +96,9 @@ function addComparisons(before: DeclaredForm, after: DeclaredForm, version: Comp
   const shapes: DecodedShape[] = [];
   const evidence: (CountEvidence | undefined)[] = [];
   const replayTargets = new Map<number, readonly ReplayTarget[]>();
+  if (before.source.sha256 === after.source.sha256) {
+    return { status: 'compatible' as const, changes, shapes, evidence, replayTargets };
+  }
   const withReplay = version === 'v4' || version === 'v5';
   const add: AddFormChange = (path, effect, message, decoded = 'unchanged', counts, targets) => {
     if (targets?.length) replayTargets.set(changes.length, targets);

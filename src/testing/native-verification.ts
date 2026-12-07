@@ -1,3 +1,4 @@
+import { win32 } from 'node:path';
 import { validateNativeFormActions, type NativeFormActions, type NativeFormActionTarget } from '../form/native-actions.ts';
 import { validateFormAddress } from '../form/form-options.ts';
 import { uniqueBrowserEvidenceId } from './browser-report.ts';
@@ -9,6 +10,8 @@ interface NativeVerificationContract {
   readonly source: string;
   readonly baseline: string;
   readonly outDir: string;
+  /** Defaults to action-1, action-2, and so on in native submitter order. */
+  readonly stepId?: string;
   readonly profile?: 'v2' | 'v3' | 'v4' | 'v5';
   readonly failOn?: 'breaking' | 'any-risk';
 }
@@ -32,13 +35,54 @@ export interface NativeVerificationEvidence {
   readonly browserReport?: string;
 }
 
+interface VerificationContract {
+  readonly actionId: string;
+  readonly formId: string;
+  readonly states: readonly string[];
+  readonly generation: { id: string; source: string; outDir: string };
+  readonly comparison: { id: string; before: string; after: string; failOn: 'breaking' | 'any-risk'; profile: 'v2' | 'v3' | 'v4' | 'v5' };
+}
+
+type RecoveryScenario = FormSubmissionScenario & Readonly<Pick<FormSubmissionFixtureOptions, 'invalid' | 'corrected'>>;
+const planContracts = new WeakMap<object, readonly VerificationContract[]>();
+
 function nonemptyPath(path: string, option: string): string {
   if (typeof path !== 'string' || path.length === 0) throw new TypeError(option + ' must be a non-empty path');
   return path;
 }
 
+function verificationPlan(contracts: readonly VerificationContract[], scenarios: readonly RecoveryScenario[]) {
+  const required = scenarios.map(({ id, formId, action, initial, invalid }) =>
+    ({ id, formId, actionId: action.id, initialStateId: initial.id, invalidStateId: invalid.id }));
+  const states = required.flatMap(({ initialStateId, invalidStateId }) => [initialStateId, invalidStateId]);
+  const inputs = contracts.map(({ generation }) => ({ kind: 'form-projection' as const, path: generation.outDir + '/form-check.generated.json' }));
+  function config({ doctorConfig, root, submissionReport, browserReport }: NativeVerificationEvidence) {
+    return {
+      format: 'typehtml-verify/3' as const, ...(root === undefined ? {} : { root }),
+      generation: contracts.map(({ generation }) => ({ ...generation })),
+      comparisons: contracts.map(({ comparison }) => ({ ...comparison })),
+      doctor: { config: nonemptyPath(doctorConfig, 'Doctor config'), states: [...states] },
+      contracts: contracts.map(({ actionId, formId, states, generation, comparison }) => ({ generation: generation.id, comparison: comparison.id,
+        actions: states.map((stateId) => ({ stateId, formId, actionId })),
+      })),
+      ...(submissionReport === undefined ? {} : { submissionSuites: [{
+        path: nonemptyPath(submissionReport, 'submission report'),
+        required: required.map(({ id, formId, actionId }) => ({ id, formId, actionId, statuses: fullSubmissionSteps.map(({ status }) => status) })),
+      }] }),
+      ...(browserReport === undefined ? {} : { browserEvidence: {
+        path: nonemptyPath(browserReport, 'browser report'), required: required.map((rule) => ({ ...rule })),
+      } }),
+    };
+  }
+  const plan = { scenarios, inputs, config };
+  planContracts.set(plan, contracts);
+  return plan;
+}
+
+export type NativeFormVerificationPlan = ReturnType<typeof verificationPlan>;
+
 /** Derive fixture selections and named CI links from the actions the application already renders. */
-export function defineNativeFormVerification(primary: NativeFormActionTarget, native: NativeFormActions, options: NativeFormVerificationOptions) {
+export function defineNativeFormVerification(primary: NativeFormActionTarget, native: NativeFormActions, options: NativeFormVerificationOptions): NativeFormVerificationPlan {
   const { binding, viewOptions: { additionalActions } } = native;
   validateFormAddress(primary);
   validateNativeFormActions(primary, additionalActions);
@@ -55,12 +99,13 @@ export function defineNativeFormVerification(primary: NativeFormActionTarget, na
   if (Object.keys(options.contracts).length !== targets.size || [...targets.keys()].some((id) => !Object.hasOwn(options.contracts, id))) {
     throw new TypeError('verification requires one explicit contract for each native action');
   }
+  const stepIds = new Set<string>();
   const contracts = [...targets.keys()].map((actionId, index) => {
     const mapping = options.contracts[actionId]!;
     const source = nonemptyPath(mapping.source, 'contract source');
     const outDir = nonemptyPath(mapping.outDir, 'generation output');
     const before = nonemptyPath(mapping.baseline, 'baseline contract');
-    const id = 'action-' + (index + 1);
+    const id = uniqueBrowserEvidenceId(mapping.stepId ?? 'action-' + (index + 1), stepIds, 'verification step ID');
     return { actionId, generation: { id, source, outDir },
       comparison: { id, before, after: source, failOn: mapping.failOn ?? 'any-risk', profile: mapping.profile ?? 'v5' } };
   });
@@ -79,30 +124,47 @@ export function defineNativeFormVerification(primary: NativeFormActionTarget, na
     return {
       id, formId: binding.formId, action: { id: actionId, path: target.path }, submitter: target.submitter, skipValidation: target.skipValidation,
       initial: { ...initial, bindings: [binding] }, invalid: { ...invalid, bindings: [binding] }, corrected: { ...corrected },
-    } satisfies FormSubmissionScenario;
+    } satisfies RecoveryScenario;
   });
-  const required = planned.map(({ id, formId, action, initial, invalid }) =>
-    ({ id, formId, actionId: action.id, initialStateId: initial.id, invalidStateId: invalid.id }));
-  const states = required.flatMap(({ initialStateId, invalidStateId }) => [initialStateId, invalidStateId]);
-  const inputs = contracts.map(({ generation }) => ({ kind: 'form-projection' as const, path: generation.outDir + '/form-check.generated.json' }));
-  function config({ doctorConfig, root, submissionReport, browserReport }: NativeVerificationEvidence) {
-    return {
-      format: 'typehtml-verify/3' as const, ...(root === undefined ? {} : { root }),
-      generation: contracts.map(({ generation }) => ({ ...generation })),
-      comparisons: contracts.map(({ comparison }) => ({ ...comparison })),
-      doctor: { config: nonemptyPath(doctorConfig, 'Doctor config'), states: [...states] },
-      contracts: contracts.map(({ actionId, generation, comparison }) => ({ generation: generation.id, comparison: comparison.id,
-        actions: states.map((stateId) => ({ stateId, formId: binding.formId, actionId })),
-      })),
-      ...(submissionReport === undefined ? {} : { submissionSuites: [{
-        path: nonemptyPath(submissionReport, 'submission report'),
-        required: required.map(({ id, formId, actionId }) => ({ id, formId, actionId, statuses: fullSubmissionSteps.map(({ status }) => status) })),
-      }] }),
-      ...(browserReport === undefined ? {} : { browserEvidence: {
-        path: nonemptyPath(browserReport, 'browser report'), required: required.map((rule) => ({ ...rule })),
-      } }),
-    };
+  const states = planned.flatMap(({ initial, invalid }) => [initial.id, invalid.id]);
+  return verificationPlan(contracts.map((contract) => ({ ...contract, formId: binding.formId, states })), planned);
+}
+
+/** Combine plans with caller-chosen step namespaces in one app's existing verify/3 format. */
+export function composeNativeFormVerification(plans: Readonly<Record<string, NativeFormVerificationPlan>>): NativeFormVerificationPlan {
+  const namespaces = new Set<string>();
+  const scenarioIds = new Set<string>();
+  const captureIds = new Set<string>();
+  const stepIds = new Set<string>();
+  const actionIds = new Set<string>();
+  const outputs: string[] = [];
+  const contracts: VerificationContract[] = [];
+  const scenarios: RecoveryScenario[] = [];
+
+  for (const [namespace, plan] of Object.entries(plans)) {
+    uniqueBrowserEvidenceId(namespace, namespaces, 'verification namespace');
+    const actions = planContracts.get(plan);
+    if (actions === undefined) throw new TypeError('expected a native form verification plan for ' + namespace);
+    for (const { generation, comparison, actionId, ...contract } of actions) {
+      // A portable plan must keep generated directories distinct on case-insensitive filesystems too.
+      const directory = win32.normalize(generation.outDir).replace(/\\+$/u, '').toLowerCase() + '\\';
+      const output = directory === '.\\' ? '' : directory;
+      if (outputs.some((path) => path.startsWith(output) || output.startsWith(path))) {
+        throw new TypeError('overlapping verification generation output: ' + generation.outDir);
+      }
+      outputs.push(output);
+      if (actionIds.has(actionId)) throw new TypeError('duplicate verification action ID: ' + actionId);
+      actionIds.add(actionId);
+      const id = uniqueBrowserEvidenceId(namespace + '-' + generation.id, stepIds, 'composed verification step ID');
+      contracts.push({ ...contract, actionId, generation: { ...generation, id }, comparison: { ...comparison, id } });
+    }
+    for (const scenario of plan.scenarios) {
+      uniqueBrowserEvidenceId(scenario.id, scenarioIds, 'verification scenario ID');
+      uniqueBrowserEvidenceId(scenario.initial.id, captureIds, 'verification capture state ID');
+      uniqueBrowserEvidenceId(scenario.invalid.id, captureIds, 'verification capture state ID');
+      scenarios.push(scenario);
+    }
   }
-  const scenarios: readonly FormSubmissionScenario[] = planned;
-  return { scenarios, inputs, config };
+  if (scenarios.length < 1 || scenarios.length > MAX_SUBMISSION_SCENARIOS) throw new TypeError('invalid composed verification scenario count');
+  return verificationPlan(contracts, scenarios);
 }

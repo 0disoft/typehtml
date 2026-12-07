@@ -7,6 +7,26 @@ import { compareFormFiles } from '../../src/contract/form-diff.ts';
 const field = { type: 'string', required: true };
 const base = { format: 'typehtml-wire-form/1', id: 'profile.save', path: '/profile', fields: { name: field } };
 
+test('identical bytes preserve every comparison profile after declaration validation', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'typehtml-compare-identical-'));
+  try {
+    const before = join(directory, 'before.json');
+    const after = join(directory, 'after.json');
+    await writeFile(before, JSON.stringify(base));
+    const profiles = ['v1', 'v2', 'v3', 'v4', 'v5'] as const;
+    for (const profile of profiles) {
+      await writeFile(after, JSON.stringify(base, null, 2));
+      const differentBytes = await compareFormFiles(before, after, profile);
+      expect(differentBytes).toMatchObject({ format: `typehtml-form-diff/${profile.slice(1)}`, status: 'compatible', changes: [] });
+      await writeFile(after, JSON.stringify(base));
+      expect(await compareFormFiles(before, after, profile)).toEqual(differentBytes);
+    }
+    const invalid = JSON.stringify({ ...base, fields: {} });
+    await Promise.all([writeFile(before, invalid), writeFile(after, invalid)]);
+    await expect(compareFormFiles(before, after, 'v5')).rejects.toThrow('invalid field count');
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
 test('compares declared changes and keeps CLI enforcement opt-in', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'typehtml-compare-test-'));
   try {

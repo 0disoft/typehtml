@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { bindSchemaForm, defineNativeFormActions, defineNativeFormView, defineWireForm } from '../src/index.ts';
 import { generateFiles } from '../src/generate.ts';
-import { defineNativeFormVerification, writeBrowserSubmissionEvidence, type BrowserSubmissionEvidenceOptionsV2 } from '../src/testing/index.ts';
+import { composeNativeFormVerification, defineNativeFormVerification, writeBrowserSubmissionEvidence, type BrowserSubmissionEvidenceOptionsV2 } from '../src/testing/index.ts';
 import { verifyProject } from '../src/verify.ts';
 import { formatVerifyText } from '../src/verify-format.ts';
 import { verifyWorkspace } from '../src/verify-workspace.ts';
@@ -76,6 +76,64 @@ test('derives a secondary selection and every Doctor link from the native action
   expect(config.submissionSuites?.[0]?.required[0]).toEqual({ id: 'preview', formId: save.id, actionId: preview.id, statuses: [200, 422, 303] });
   expect(Object.hasOwn(config, 'browserEvidence')).toBe(false);
   expect(() => defineNativeFormVerification(save, native, { contracts: { [save.id]: contracts[save.id]! }, scenarios })).toThrow('explicit contract');
+});
+
+const newsletter = defineWireForm({ id: 'newsletter.save', path: '/newsletter', fields: { name: { type: 'string' } } });
+function newsletterPlan(outDir = 'generated-newsletter', id = 'newsletter', initialId = 'newsletter-initial') {
+  return defineNativeFormVerification(newsletter, defineNativeFormActions(newsletter), {
+    contracts: { [newsletter.id]: { source: 'newsletter.json', baseline: 'newsletter.json', outDir, stepId: 'save' } },
+    scenarios: [{ ...scenarios[0]!, id, actionId: newsletter.id, initial: { id: initialId, path: '/subscribe' }, invalid: {
+      ...scenarios[0]!.invalid, id: 'newsletter-invalid',
+    } }],
+  });
+}
+
+test('composes scoped steps, keeping links attached to the originating form and evidence IDs unchanged', () => {
+  const profile = defineNativeFormVerification(save, native, { contracts, scenarios });
+  const subscription = newsletterPlan();
+  const plan = composeNativeFormVerification({ profile, subscription });
+  const options = { root: '..', doctorConfig: 'capture/doctor.config.json', submissionReport: 'capture/submission-fixture.json',
+    browserReport: 'capture/browser-submissions.json' };
+  const config = plan.config(options);
+  expect(config.format).toBe('typehtml-verify/3');
+  expect(config.root).toBe('..');
+  const ids = ['profile-action-1', 'profile-action-2', 'subscription-save'] as const;
+  expect(config.generation.map(({ id }) => id)).toEqual([...ids]);
+  expect(config.comparisons.map(({ id }) => id)).toEqual([...ids]);
+  expect(composeNativeFormVerification({ subscription, profile }).config(options).generation.map(({ id }) => id))
+    .toEqual([ids[2], ids[0], ids[1]]);
+  expect(plan.inputs.map(({ path }) => path)).toEqual([
+    'generated-save/form-check.generated.json', 'generated-preview/form-check.generated.json', 'generated-newsletter/form-check.generated.json',
+  ]);
+  expect(plan.scenarios.map(({ id, submitter }) => [id, submitter])).toEqual([['preview', 'secondary'], ['newsletter', 'primary']]);
+  expect(config.contracts.map(({ generation, comparison, actions }) => [generation, comparison,
+    actions.map(({ stateId, formId, actionId }) => [stateId, formId, actionId])])).toEqual([
+    [ids[0], ids[0], [['initial', save.id, save.id], ['invalid', save.id, save.id]]],
+    [ids[1], ids[1], [['initial', save.id, preview.id], ['invalid', save.id, preview.id]]],
+    [ids[2], ids[2], [['newsletter-initial', newsletter.id, newsletter.id], ['newsletter-invalid', newsletter.id, newsletter.id]]],
+  ]);
+  expect(config.submissionSuites?.[0]?.required.map(({ id, statuses }) => [id, statuses])).toEqual([
+    ['preview', [200, 422, 303]], ['newsletter', [200, 422, 303]],
+  ]);
+  expect(config.browserEvidence?.required.map(({ id, initialStateId, invalidStateId }) => [id, initialStateId, invalidStateId])).toEqual([
+    ['preview', 'initial', 'invalid'], ['newsletter', 'newsletter-initial', 'newsletter-invalid'],
+  ]);
+});
+
+test('rejects composed capture and output collisions before running any fixture', () => {
+  const profile = defineNativeFormVerification(save, native, { contracts, scenarios });
+  expect(() => composeNativeFormVerification({})).toThrow('scenario count');
+  expect(() => composeNativeFormVerification({ profile, Profile: newsletterPlan() })).toThrow('verification namespace');
+  expect(() => composeNativeFormVerification({ ['a'.repeat(100)]: profile })).toThrow('composed verification step ID');
+  expect(() => composeNativeFormVerification({ profile, subscription: newsletterPlan('tmp\\..\\Generated-Preview\\') })).toThrow('generation output');
+  expect(() => composeNativeFormVerification({ profile, subscription: newsletterPlan('generated-preview/nested') })).toThrow('generation output');
+  expect(() => composeNativeFormVerification({ profile, subscription: newsletterPlan('generated-newsletter', 'Preview') })).toThrow('scenario ID');
+  expect(() => composeNativeFormVerification({ profile, subscription: newsletterPlan('generated-newsletter', 'newsletter', 'INITIAL') })).toThrow('capture state ID');
+  const duplicateAction = defineNativeFormVerification(newsletter, defineNativeFormActions(newsletter), {
+    contracts: { [newsletter.id]: { source: 'newsletter.json', baseline: 'newsletter.json', outDir: 'duplicate-newsletter' } },
+    scenarios: [{ ...scenarios[0]!, actionId: newsletter.id }],
+  });
+  expect(() => composeNativeFormVerification({ subscription: newsletterPlan(), duplicateAction })).toThrow('duplicate verification action ID');
 });
 
 test('checks portable browser evidence in a workspace and detects a semantic or digest mismatch', async () => fixture(async (parent, root) => {

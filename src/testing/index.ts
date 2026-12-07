@@ -8,4 +8,5 @@ export type { FormSubmissionReport, FormSubmissionSuiteReport, FormSubmissionSui
 export type { SubmissionRejectionStatus } from './submission-steps.ts';
 export { writeBrowserSubmissionEvidence, type BrowserSubmissionEvidenceOptions, type BrowserSubmissionEvidenceOptionsV2 } from './browser-submission.ts';
 export type { BrowserSubmissionReport, BrowserSubmissionScenario, BrowserSubmissionReportV2, BrowserSubmissionScenarioV2, BrowserSubmissionStep } from './browser-report.ts';
-export { defineNativeFormVerification, type NativeFormVerificationOptions, type NativeVerificationEvidence } from './native-verification.ts';
+export { composeNativeFormVerification, defineNativeFormVerification,
+  type NativeFormVerificationOptions, type NativeFormVerificationPlan, type NativeVerificationEvidence } from './native-verification.ts';

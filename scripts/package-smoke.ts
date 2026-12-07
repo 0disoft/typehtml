@@ -294,6 +294,7 @@ async function checkStarterVerify(directory: string, runtime: 'bun' | 'node', cl
     && result.links.length === 8 && result.links.every(({ status }: { status: string }) => status === 'verified')
     && suite?.kind === 'submission-suite' && suite.result.status === 'verified'
     && JSON.stringify(suite.result.scenarios.map(({ id }: { id: string }) => id)) === '["final","preview"]'
+    && JSON.stringify(result.steps.slice(0, 4).map(({ id }: { id: string }) => id)) === '["generated","generated-preview","generated","generated-preview"]'
     && result.steps.filter(({ kind }: { kind: string }) => kind === 'comparison').every(({ result }: { result: { format: string } }) =>
       result.format === 'typehtml-form-diff/4'), 'starter verify did not link the scenarios and select v4');
 

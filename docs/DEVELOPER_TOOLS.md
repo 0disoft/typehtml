@@ -696,6 +696,29 @@ Doctor bundle, and
 For browser evidence use `plan.config({ doctorConfig, browserReport })`.
 Pass `root` if the verification config lives below the app root.
 
+Pass a plan for each form to `composeNativeFormVerification` to verify both in one app.
+
+```ts
+import { composeNativeFormVerification } from '@0disoft/typehtml/testing';
+
+const plan = composeNativeFormVerification({ profile: profilePlan, newsletter: newsletterPlan });
+const config = plan.config({
+  doctorConfig: 'capture/doctor.config.json',
+  submissionReport: 'capture/submission-fixture.json',
+});
+```
+
+Pass the combined `plan.scenarios` and `plan.inputs` to the existing suite
+runner and writer. Each action links to the capture states from its own form.
+The caller's namespace prefixes each single-plan step ID, for example
+`profile-action-1`. Assign an optional `stepId` in an action's contract mapping
+to keep that action's generation and comparison IDs stable if its order changes.
+Scenario IDs and capture IDs are kept as supplied and must be unique across
+all plans, ignoring case. Each action ID must have its own projection, and
+generation directories must be distinct and non-overlapping. The composer
+checks directory names lexically. Keep outputs relative to the same app root,
+using ordinary directories without filesystem aliases.
+
 ### Verify multiple apps in CI
 
 ```sh
