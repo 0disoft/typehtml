@@ -1,11 +1,9 @@
 import type { ObjectSchema } from '../contract/types.ts';
+import { escapeHtml } from '../render/html-escape.ts';
 import type { InputIssue } from '../runtime/input.ts';
 import { createFormState, type FormStateOptions } from './state.ts';
 
-/** Encodes plain text for HTML text and quoted attribute contexts. */
-export function escapeHtml(value: string): string {
-  return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
-}
+export { escapeHtml } from '../render/html-escape.ts';
 
 export function renderFormErrors(path: string, schema: ObjectSchema, raw: Readonly<Record<string, string>>, issues: readonly InputIssue[], csrfToken: string,
   options?: FormStateOptions & Readonly<{ title?: string; summaryTitle?: string; submitLabel?: string }>, requestKey?: string,

@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { escapeHtml } from './html.ts';
+import { escapeHtml } from '../render/html-escape.ts';
 
 export type IdempotencyJson = null | boolean | number | string | readonly IdempotencyJson[] | { readonly [key: string]: IdempotencyJson };
 export interface IdempotencyIdentity { readonly scope: string; readonly key: string; readonly inputDigest: string }

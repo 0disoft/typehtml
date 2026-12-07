@@ -1,4 +1,4 @@
-import { escapeHtml } from './html.ts';
+import { escapeHtml } from '../render/html-escape.ts';
 import { renderNativeForm, type NativeFormOptions } from './native-render.ts';
 import type { DefinedSchemaForm } from './schema-form.ts';
 import { createFormState } from './state.ts';

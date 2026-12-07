@@ -1,6 +1,6 @@
 import { createHmac, randomBytes as platformRandomBytes, timingSafeEqual } from 'node:crypto';
 import { CsrfError } from '../runtime/csrf.ts';
-import { escapeHtml } from './html.ts';
+import { escapeHtml } from '../render/html-escape.ts';
 
 export interface SignedCsrfOptions {
   /** At least 32 secret bytes, supplied by the host's secret manager. */

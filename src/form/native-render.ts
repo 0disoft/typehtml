@@ -1,5 +1,5 @@
 import { getFormProps, getOptionProps, renderAttributes, type FieldControl, type HtmlAttributes } from './attributes.ts';
-import { escapeHtml } from './html.ts';
+import { escapeHtml } from '../render/html-escape.ts';
 import type { DefinedSchemaForm } from './schema-form.ts';
 import { getSchemaFieldId, getSchemaFieldProps } from './schema-field-props.ts';
 import { createFormState, renderErrorSummary, renderFieldErrors, type FormState } from './state.ts';

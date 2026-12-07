@@ -1,19 +1,13 @@
 import type { FormState, OrderPageView, PublicReceipt } from '../runtime/order.ts';
+import { escapeHtml } from './html-escape.ts';
+
+export { escapeHtml } from './html-escape.ts';
 
 export type FormConstraints = Readonly<{
   minQuantity: number;
   maxQuantity: number;
   productIdMaxLength: number;
 }>;
-
-export function escapeHtml(value: string): string {
-  return value
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;');
-}
 
 function page(title: string, body: string): string {
   return `<!doctype html>

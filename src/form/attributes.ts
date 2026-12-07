@@ -1,6 +1,6 @@
 import type { ObjectSchema } from '../contract/types.ts';
 import type { DefinedForm } from './definition.ts';
-import { escapeHtml } from './html.ts';
+import { escapeHtml } from '../render/html-escape.ts';
 import { formFieldId, type FormState } from './state.ts';
 
 export type HtmlAttributes = Readonly<Record<string, string | number | boolean | undefined>>;

@@ -1,5 +1,5 @@
 import type { InputIssue } from '../runtime/input.ts';
-import { escapeHtml } from './html.ts';
+import { escapeHtml } from '../render/html-escape.ts';
 
 export type FormRawValue = string | readonly string[];
 export type FormMessages = Readonly<Record<string, string | ((issue: InputIssue) => string)>>;
