@@ -4,6 +4,20 @@ import { parseHtmlDocument } from '../../src/doctor/html.ts';
 const URL = 'https://example.test/forms';
 
 describe('indexed HTML form facts', () => {
+  test('keeps nested disabled fieldset exceptions local to each first legend', () => {
+    const parsed = parseHtmlDocument(`<form><fieldset disabled>
+      <div><label><input name="before-legend"></label></div>
+      <legend><div><input name="outer-legend"><fieldset disabled>
+        <legend><label><input name="inner-legend"></label></legend>
+        <input name="inner-body"></fieldset></div></legend>
+      <fieldset disabled><legend><input name="outer-body"></legend></fieldset>
+      <input name="after-legend"></fieldset></form>`, URL);
+    expect(parsed.controls.map(({ name, disabled }) => [name, disabled])).toEqual([
+      ['before-legend', true], ['outer-legend', false], ['inner-legend', false],
+      ['inner-body', true], ['outer-body', true], ['after-legend', true],
+    ]);
+  });
+
   test('preserves document/control order, first-ID ownership, and duplicate form facts', () => {
     const parsed = parseHtmlDocument(`<input name="before" form="same">
       <form id="same"><input name="first"><input name="empty" form=""></form>

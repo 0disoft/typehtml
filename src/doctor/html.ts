@@ -118,25 +118,22 @@ function firstBaseUrl(documentUrl: string, elements: readonly P5Element[]): stri
   }
 }
 
-function isDisabledByFieldset(control: P5Element): boolean {
-  let parent = parentOf(control);
+function isDisabledByFieldset(control: P5Element, legends: Map<P5Element, P5Element | null>): boolean {
+  let child: P5Node = control;
+  let parent = parentOf(child);
   while (parent) {
     if (parent.nodeName === 'fieldset' && isElement(parent) && hasAttribute(parent, 'disabled')) {
-      const firstLegend = parent.childNodes.find(
-        (child): child is P5Element => isElement(child) && child.tagName === 'legend',
-      );
-      if (!firstLegend || !isInside(control, firstLegend)) return true;
+      let firstLegend = legends.get(parent);
+      if (firstLegend === undefined) {
+        firstLegend = parent.childNodes.find(
+          (node): node is P5Element => isElement(node) && node.tagName === 'legend',
+        ) ?? null;
+        legends.set(parent, firstLegend);
+      }
+      if (child !== firstLegend) return true;
     }
+    child = parent;
     parent = parentOf(parent);
-  }
-  return false;
-}
-
-function isInside(node: P5Node, ancestor: P5Node): boolean {
-  let current: P5Node | null = node;
-  while (current) {
-    if (current === ancestor) return true;
-    current = 'parentNode' in current ? current.parentNode : null;
   }
   return false;
 }
@@ -150,7 +147,7 @@ function nearestForm(element: P5Element): P5Element | null {
   return null;
 }
 
-function makeControl(element: P5Element, order: number, path: string): ControlFact {
+function makeControl(element: P5Element, order: number, path: string, legends: Map<P5Element, P5Element | null>): ControlFact {
   const tag = element.tagName;
   if (tag !== 'input' && tag !== 'select' && tag !== 'textarea' && tag !== 'button') {
     throw new Error('unsupported form control');
@@ -161,7 +158,7 @@ function makeControl(element: P5Element, order: number, path: string): ControlFa
     tagName: tag,
     type: normalizedControlType(element),
     name: name === null || name === '' ? null : name,
-    disabled: hasAttribute(element, 'disabled') || isDisabledByFieldset(element),
+    disabled: hasAttribute(element, 'disabled') || isDisabledByFieldset(element, legends),
     readonly: hasAttribute(element, 'readonly'),
     required: hasAttribute(element, 'required'),
     multiple: tag === 'select' && hasAttribute(element, 'multiple'),
@@ -235,9 +232,10 @@ export function parseHtmlDocument(html: string, documentUrl: string, path = '<ht
     if (element.tagName !== 'form') continue;
     forms.push(element);
   }
+  const legends = new Map<P5Element, P5Element | null>();
   const controls = elements
     .filter((element) => !insideDatalist(element) && ['input', 'select', 'textarea', 'button'].includes(element.tagName))
-    .map((element) => makeControl(element, order++, path));
+    .map((element) => makeControl(element, order++, path, legends));
   const controlByForm = new Map<P5Element, ControlFact[]>();
   for (const form of forms) controlByForm.set(form, []);
   for (const control of controls) {
