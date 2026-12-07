@@ -42,13 +42,14 @@ export async function generateFiles(
       const path = resolve(outDir, file);
       const selected = onInput === undefined && onCheck === undefined ? path : await realpath(path);
       const bytes = await readFile(selected);
-      const currentProjection = onCheck !== undefined && file.endsWith('form-check.generated.json') && bytes.equals(Buffer.from(content));
+      const current = bytes.equals(Buffer.from(content));
+      const currentProjection = onCheck !== undefined && file.endsWith('form-check.generated.json') && current;
       if (currentProjection || onInput !== undefined) {
         const sha256 = sourceSha256(bytes);
         onInput?.(selected, sha256);
         if (currentProjection) projections.push({ path: selected, sha256 });
       }
-      if (bytes.toString('utf8') !== content) stale.push(file);
+      if (!current) stale.push(file);
     } catch (error) {
       if (!isMissing(error)) throw error;
       stale.push(file);

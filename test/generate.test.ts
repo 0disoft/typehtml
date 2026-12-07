@@ -71,6 +71,36 @@ describe('generation delivery', () => {
     }
   });
 
+  it('rejects and regenerates invalid UTF-8 bytes that decode to the expected replacement character', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'typehtml-generation-bytes-'));
+    try {
+      const contractPath = join(directory, 'form.json');
+      const outDir = join(directory, 'generated');
+      const options = { contractPath, outDir, rootDir: directory };
+      await writeFile(contractPath, JSON.stringify({
+        format: 'typehtml-wire-form/1', id: 'sample.save', path: '/save',
+        fields: { label: { type: 'string', const: '\uFFFD' } },
+      }));
+      await generateFiles(options);
+      const path = join(outDir, 'form-check.generated.json');
+      const expected = await readFile(path);
+      const character = Buffer.from('\uFFFD');
+      const index = expected.indexOf(character);
+      expect(index).toBeGreaterThanOrEqual(0);
+      const damaged = Buffer.concat([expected.subarray(0, index), Buffer.from([0xff]), expected.subarray(index + character.length)]);
+      await writeFile(path, damaged);
+
+      expect(await generateFiles({ ...options, check: true })).toMatchObject({
+        status: 'stale', files: ['form-check.generated.json'],
+      });
+      expect(await readFile(path)).toEqual(damaged);
+      expect((await generateFiles(options)).status).toBe('written');
+      expect(await readFile(path)).toEqual(expected);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it('refuses to modify immutable design snapshots', async () => {
     await expect(generateFiles({ contractPath: CONTRACT, outDir: resolve(import.meta.dir, '../docs/design/v0.5/reference') }))
       .rejects.toThrow('immutable');
