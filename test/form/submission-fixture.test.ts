@@ -228,6 +228,20 @@ test('named submissions resolve reordered buttons, track uploads, redact evidenc
     tampered.scenarios[1].steps[1].sha256 = 'a'.repeat(64);
     await writeFile(saved.reportPath, JSON.stringify(tampered));
     expect((await verifyProject(config)).steps.at(-1)).toMatchObject({ exitCode: 2, result: { reason: 'capture-digest-or-status-mismatch', scenarioId: 'draft' } });
+
+    const untracked = JSON.parse(evidence);
+    const untrackedDraft = untracked.scenarios[1];
+    expect(untrackedDraft.id).toBe('draft');
+    delete untrackedDraft.uploadCleanup;
+    for (const step of untrackedDraft.steps) delete step.uploads;
+    await writeFile(saved.reportPath, JSON.stringify(untracked));
+    const missingCleanup = await verifyProject(config);
+    expect(missingCleanup.exitCode).toBe(3);
+    expect(missingCleanup.steps.slice(0, -1).map((step) => step.exitCode)).toEqual([0, 0, 0, 0, 0]);
+    expect(missingCleanup.steps.at(-1)).toMatchObject({
+      kind: 'submission-suite', exitCode: 3,
+      result: { status: 'incomplete', reason: 'upload-cleanup-unverified', scenarioId: 'draft' },
+    });
   } finally { await rm(root, { recursive: true, force: true }); }
 }, 60_000);
 
