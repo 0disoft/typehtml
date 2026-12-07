@@ -2,7 +2,7 @@ import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { collectRenderedHtml, writeRenderedCollection, type RenderedSnapshotSelection } from '../../src/doctor/capture.ts';
+import { collectRenderedHtml, collectSelectedHtml, writeRenderedCollection, type RenderedSnapshotSelection } from '../../src/doctor/capture.ts';
 
 const dirs: string[] = [];
 afterEach(async () => { for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true }); });
@@ -12,6 +12,29 @@ const selection = (id = 'page'): RenderedSnapshotSelection => ({ id, url: `https
 const options = { selections: [selection()], allowedOrigins: ['https://example.test'] };
 
 describe('explicit rendered HTML capture', () => {
+  test('records real selected HTTP status and writes only redacted HTML and provenance', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'typehtml-selected-capture-'));
+    dirs.push(dir);
+    const selected = { ...options, selections: [
+      { ...selection('initial'), expectedStatus: 200 },
+      { ...selection('invalid'), url: 'https://example.test/invalid?contact.name=private-name', expectedStatus: 422 },
+    ], redactFields: ['contact.name'] };
+    const render = ({ id }: RenderedSnapshotSelection) => new Response(
+      '<input name="_bc_csrf" value="private-token"><input name="contact.name" value="private-name"><input name="count" value="2">',
+      { status: id === 'initial' ? 200 : 422, headers: { 'Content-Type': 'text/html;charset=utf-8' } },
+    );
+    const result = await collectSelectedHtml({ ...selected, render });
+    const out = join(dir, 'capture');
+    await writeRenderedCollection(result, { directory: out, root: dir, inputs: [{ kind: 'form-projection', path: 'projection.json' }] });
+    const html = await readFile(join(out, 'invalid.html'), 'utf8');
+    const metadata = await readFile(join(out, 'capture-metadata.json'), 'utf8');
+    expect(html).toContain('name="count" value="2"');
+    expect(html + metadata).not.toMatch(/private-(?:name|token)/);
+    expect(JSON.parse(metadata).snapshots.map((snapshot: { httpStatus: number }) => snapshot.httpStatus)).toEqual([200, 422]);
+    expect(result.snapshots[1]?.document.sourceKind).toBe('redacted-snapshot');
+    await expect(collectRenderedHtml({ ...options, selections: [selection('invalid')], render })).rejects.toThrow('422');
+    await expect(collectSelectedHtml({ ...selected, render: () => '<p>no status</p>' })).rejects.toThrow('require a Response');
+  });
   test('bounds concurrency, preserves selected-state order and does not mutate selections', async () => {
     let active = 0;
     let peak = 0;

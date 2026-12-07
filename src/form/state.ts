@@ -19,6 +19,12 @@ export interface FormState {
   readonly formErrors: readonly string[];
 }
 
+const rawSnapshots = new WeakSet<FormState['rawValues']>();
+
+export function isFormRawSnapshot(raw: FormState['rawValues']): boolean {
+  return rawSnapshots.has(raw);
+}
+
 /** Snapshot raw values and localized messages for a custom UI without mutating host state. */
 export function createFormState(
   rawValues: Readonly<Record<string, FormRawValue>>, issues: readonly InputIssue[], options: FormStateOptions = {},
@@ -44,6 +50,7 @@ export function createFormState(
     return Object.freeze({ field: issue.field, code: issue.code, message });
   });
   for (const errors of Object.values(fieldErrors)) Object.freeze(errors);
+  rawSnapshots.add(values);
   return Object.freeze({
     locale, rawValues: Object.freeze(values), issues: Object.freeze(translated),
     fieldErrors: Object.freeze(fieldErrors), formErrors: Object.freeze(formErrors),

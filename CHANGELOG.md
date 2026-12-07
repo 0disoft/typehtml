@@ -1,5 +1,71 @@
 # Changelog
 
+## 0.13.0 — Native row recovery and submission fixtures
+
+- Opt in to host-owned collection ordering in a native view. Restore submitted values and errors by row key on a 422, focus the first invalid field and prompt the user to reselect files.
+- Use `@0disoft/typehtml/testing` for multipart requests and in-process submission fixtures. Exercise the rendered secondary action, its 422 and a corrected 303, and check temporary file cleanup.
+- Pass saved submission reports to `typehtml-verify/2` to check their capture digests and action links alongside generation and comparisons.
+
+## 0.12.0 — Active collection rows and richer compatibility checks
+
+- Rich form decoding and default native rendering traverse fixed fields and submitted collection rows. Expanded manifests, generated files, error order, and stable row IDs keep their existing behavior.
+- Opt in with `compare --format v3` to distinguish row and file count changes from changes between single-file and array inputs. A tighter count includes a previous accepted count when the comparison can establish one within the old transport limits.
+- Select v3 per comparison using `"profile": "v3"` in `typehtml-verify/2`. Existing comparison and verification defaults are preserved.
+
+## 0.11.0 — Verified contract links and capture replay
+
+- Opt in with `typehtml-verify/2` to link generated output and the comparison's current manifest to Doctor's verified state, form, action, and projection. The new report explains missing and conflicting links.
+- Watch and LSP reuse successful capture redaction checks after rereading and hashing the selected HTML and metadata. Both continue to validate the configured policy and rebuild their session caches during reconciliation.
+
+## 0.10.0 — Incremental Doctor and CI verification
+
+- Reuse Doctor binding analysis in watch and LSP sessions after rereading declared inputs. Reapply report ordering, budgets, and truncation on each run.
+- Run generation freshness, manifest comparison, and explicit capture-state checks with `typehtml verify --config verify.json`. The versioned report includes each check and the SHA-256 of the files it read.
+
+## 0.9.0 — Doctor evidence by captured state
+
+- Opt in to verify capture metadata against the selected HTML bytes, state ID, recorded HTTP status, and redaction policy. Masked values remain unknown to constraint checks.
+- Use `doctor --format json-v2` to inspect native action coverage by selected state, form, and action. Explicit capture and action requirements can make a run incomplete. Existing Doctor report formats remain available.
+
+## 0.8.0 — Shared native form views
+
+- Share native page layout, field presentation, and fixed submit buttons across initial and HTML 422 responses with `defineNativeFormView`. The rich starter demonstrates a secondary action and keyboard error recovery.
+- `bindTypedSchemaForm` preserves generated collection, row-member, and upload names for typed helpers. Both wire binders reuse validated, library-owned transport.
+
+## 0.7.0 — Fixed native form actions
+
+- Render one form with multiple fixed POST targets and bind each native activation to its own declared Doctor projection.
+- Doctor sessions overlap up to four bounded projection and source reads and apply results in configuration order.
+- Add installed-package production build and HTTP probes for Next.js Route Handlers and SvelteKit's Node adapter.
+
+## 0.6.0 — Doctor sessions and wire comparison
+
+- Doctor watch and LSP reuse bounded, exact-byte-verified projections and native activation facts. Findings and analysis budgets are rebuilt for each run.
+- `compare --format v2` distinguishes changes to accepted wire payloads from decoded input changes, including optional fields that decode to `false` or `[]` when omitted.
+
+## 0.5.0 — Contract snapshots and selected HTTP states
+
+- Generation, catalog ingestion, Doctor, and comparison validate one bounded byte snapshot per contract read.
+- `typehtml init --profile rich` binds Standard Schema validators to a generated wire form and demonstrates nested fields and HTML 422 responses.
+- Capture config `typehtml-capture/2` supports explicit HTTP 200 and 422 states, control-value redaction, and structured capture metadata. Framework adapters share the response and redaction checks.
+
+## 0.4.0 — Wire contract review
+
+- Compare two declared form contracts and optionally fail CI on wire compatibility risks.
+- Add a Next.js Node Route Handler example and an installed-package smoke fixture.
+- Extend the installed-package browser probe with optional Firefox and WebKit runs.
+
+## 0.3.0 — Repeated Doctor analysis and rich catalogs
+
+- Reuse verified HTML parses in the Doctor watch and language-server sessions, with the same analysis budgets and report ordering.
+- Opt in to `typehtml-catalog/2` to include flat and rich wire contracts with collection, upload, and multipart details.
+
+## 0.2.0 — Shared wire declarations
+
+- Use the same internal form metadata and transport preparation for static wire declarations and Standard Schema boundary handlers.
+- Bind input and output validators directly to a generated wire declaration with `bindSchemaForm`.
+- Check the installed CLI alias and byte-for-byte wire artifacts from `0.1.0-alpha.8`. Preserve the reference contract's source bytes across Windows checkouts.
+
 ## 0.1.0-alpha.8 — Browser hydration and accessibility verification
 
 - Expose the existing error-summary focus helper through the browser-safe React and Svelte entry points, avoiding Node crypto/storage imports in browser bundles; preserve the root export and behavior.

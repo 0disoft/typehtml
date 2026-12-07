@@ -25,7 +25,11 @@ bun run pack
 bun run package:smoke
 ```
 
-Reuse passing checks for unchanged source rather than repeatedly running identical suites. `pack` builds once and writes `artifacts/0disoft-typehtml-<version>.tgz`. `package:smoke` installs that archive into fresh npm/Bun consumers outside the repository and verifies runtime, declarations, CLI and native HTTP flows. For browser-facing changes, also run `bun scripts/browser-hydration-smoke.ts`; this needs installed Chrome and temporary framework dependencies.
+Reuse passing checks for unchanged source. `pack` builds once and writes `artifacts/0disoft-typehtml-<version>.tgz`. `package:smoke` installs that archive into fresh npm/Bun consumers and verifies runtime, declarations, CLI and native HTTP flows. Set `TYPEHTML_SMOKE_NODE` to a specific Node executable to verify the minimum supported Node release. Set `TYPEHTML_SMOKE_ARCHIVE` when verifying an existing archive at another path.
+
+Application CI can use `typehtml verify --config verify.json` to check generation, baseline manifest compatibility, and required render evidence in one run. Use the separate package smoke test for the installed archive. [Verification config and exit codes](DEVELOPER_TOOLS.md#verify-generated-files-manifests-and-captures-in-ci)
+
+For browser-facing changes, run `bun scripts/browser-hydration-smoke.ts`. To include additional engines, run `bun scripts/browser-hydration-smoke.ts --engines chrome,firefox,webkit --install`. Chrome uses the local Chrome installation. `--install` fetches the selected Playwright Firefox and WebKit builds. Run `bun scripts/next-route-smoke.ts` to verify native submissions in the supported Node Route Handler example against the current archive.
 
 Review a publish dry run using the **archive**, not a source-directory publish that could rebuild different bytes:
 

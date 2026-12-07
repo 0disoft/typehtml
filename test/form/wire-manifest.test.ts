@@ -3,7 +3,9 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { defineWireForm, schemaFormWireManifest, projectWireForm, loadWireForm, loadRichFormCheck, validateRichFormCheck, verifyWireFormSource, getRichFormTransport } from '../../src/form/wire-manifest.ts';
-import { defineSchemaForm } from '../../src/form/schema-form.ts';
+import { bindSchemaForm, bindTypedSchemaForm, defineSchemaForm } from '../../src/form/schema-form.ts';
+import { getPreparedFormTransport } from '../../src/form/transport.ts';
+import { createFormHelpers } from '../../src/form/helpers.ts';
 
 const make = () => defineWireForm({ id: 'rich.profile', path: '/profile', fields: {
   'person.name': { type: 'string', required: true, maxLength: 40 },
@@ -13,6 +15,27 @@ const make = () => defineWireForm({ id: 'rich.profile', path: '/profile', fields
 const project = () => projectWireForm(make(), { sourcePath: 'profile.wire.json', sourceSha256: 'a'.repeat(64) });
 
 describe('rich JSON wire manifests', () => {
+  test('reuses owned wire transport and rebuilds it for structural callers', () => {
+    const identity = { '~standard': { version: 1 as const, vendor: 'test', validate: (value: unknown) => ({ value }) } };
+    const validators = { input: identity, output: identity };
+    const wire = defineWireForm({ id: 'rich.bound', path: '/bound', fields: { name: { type: 'string' } },
+      collections: { items: { maxItems: 2, rowKey: 'rowId', fields: {
+        rowId: { type: 'string', required: true, minLength: 1, maxLength: 40 }, quantity: { type: 'integer' },
+      } } }, multipart: {}, uploads: { receipt: {} },
+    });
+    const typed = bindTypedSchemaForm(wire, validators);
+    expect(getPreparedFormTransport(typed.fields, typed.collections)).toBe(wire.prepared);
+    expect(getPreparedFormTransport(bindSchemaForm(wire, validators).fields)).toBe(wire.prepared);
+    const helpers = createFormHelpers(typed);
+    expect(helpers.field('receipt').type).toBe('file');
+    expect(helpers.row('items', 0, 'a').name('quantity')).toBe('items[0].quantity');
+    const external = { ...wire, definition: { ...wire.definition, fields: { replacement: { type: 'boolean' as const } } } };
+    const rebuilt = bindSchemaForm(external, validators);
+    expect(getPreparedFormTransport(rebuilt.fields, rebuilt.collections)).not.toBe(wire.prepared);
+    expect(Object.keys(rebuilt.fields)).toEqual(['replacement']);
+    expect(() => bindSchemaForm({ ...wire, definition: { ...wire.definition, path: 'relative' } }, validators)).toThrow('fixed canonical');
+    expect(() => bindTypedSchemaForm(wire, { ...validators, validationTimeoutMs: 0 })).toThrow('invalid validation timeout');
+  });
   test('preserves nested, boolean and repeated transport data without output-schema fiction', () => {
     const form = make();
     const projection = project();

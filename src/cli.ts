@@ -1,22 +1,24 @@
 #!/usr/bin/env node
-import { runDoctor, configErrorReport } from './doctor/analyze.ts';
+import { runDoctor, runDoctorEvidence, configErrorReport } from './doctor/analyze.ts';
 import { VERSION } from './version.ts';
 import { formatDoctorReport, type DoctorOutputFormat } from './doctor/format.ts';
 
 const HELP = `TypeHTML ${VERSION}
 
 Usage:
-  typehtml init <directory> [--runtime bun|node] [--package-manager bun|npm] [--package-source <local.tgz>]
-  typehtml doctor --config <file> [--format json|text|sarif] [--watch]
+  typehtml init <directory> [--profile plain|rich] [--runtime bun|node] [--package-manager bun|npm] [--package-source <local.tgz>]
+  typehtml doctor --config <file> [--format json|text|sarif|json-v2] [--watch]
   typehtml capture --config <file> --out-dir <new-directory>
   typehtml catalog --config <file> --out-dir <new-directory>
+  typehtml compare --before <manifest> --after <manifest> [--format v1|v2|v3] [--fail-on breaking|any-risk]
+  typehtml verify --config <file>
   typehtml lsp --config <file>
   typehtml generate --form <file> --out-dir <directory> [--root <directory>] [--check]
   typehtml generate --contract <file> --out-dir <directory> [--root <directory>] [--check]
   typehtml --help
   typehtml --version
 
-The CLI runs on Node.js 22+ or Bun 1.4+. The generated starter server requires Bun 1.4+.
+The CLI runs on Node.js 22+ or Bun 1.4+. Select the starter server with --runtime bun|node.
 init writes files only; it does not install dependencies or start a server.
 `;
 
@@ -34,6 +36,42 @@ async function main(): Promise<void> {
   }
   if (args.length === 1 && ['--version', '-v'].includes(args[0]!)) {
     process.stdout.write(`${VERSION}\n`);
+    return;
+  }
+  if (args[0] === 'compare') {
+    let reportFormat = 'typehtml-form-diff/1';
+    try {
+      const values = new Map<string, string>();
+      for (let index = 1; index < args.length; index++) {
+        const flag = args[index]!;
+        const value = args[++index];
+        if (!['--before', '--after', '--fail-on', '--format'].includes(flag) || values.has(flag) || value === undefined || value.startsWith('--')) throw new TypeError('invalid compare arguments');
+        values.set(flag, value);
+      }
+      const before = values.get('--before');
+      const after = values.get('--after');
+      const gate = values.get('--fail-on');
+      const version = values.get('--format') ?? 'v1';
+      if (version === 'v2') reportFormat = 'typehtml-form-diff/2';
+      if (version === 'v3') reportFormat = 'typehtml-form-diff/3';
+      if (before === undefined || after === undefined || gate !== undefined && gate !== 'breaking' && gate !== 'any-risk' || version !== 'v1' && version !== 'v2' && version !== 'v3') throw new TypeError('usage: typehtml compare --before <manifest> --after <manifest> [--format v1|v2] [--fail-on breaking|any-risk]');
+      const { compareFormFiles, formDiffFailsGate } = await import('./contract/form-diff.ts');
+      const report = await compareFormFiles(before, after, version);
+      process.stdout.write(`${JSON.stringify(report)}\n`);
+      if (formDiffFailsGate(report, gate)) process.exitCode = 1;
+    } catch (error) {
+      process.stdout.write(`${JSON.stringify({ format: reportFormat, status: 'error', message: error instanceof Error ? error.message : 'comparison failed' })}\n`);
+      process.exitCode = 2;
+    }
+    return;
+  }
+  if (args[0] === 'verify') {
+    const { verifyProject, verifyUsageError } = await import('./verify.ts');
+    const file = args[2];
+    const report = args.length === 3 && args[1] === '--config' && file && !file.startsWith('--')
+      ? await verifyProject(file) : verifyUsageError();
+    process.stdout.write(JSON.stringify(report, null, 2) + '\n');
+    process.exitCode = report.exitCode;
     return;
   }
   if (args[0] === 'catalog') {
@@ -55,6 +93,7 @@ async function main(): Promise<void> {
     return;
   }
   if (args[0] === 'capture') {
+    let reportFormat = 'typehtml-rendered-snapshots/1';
     let configPath: string | undefined;
     let directory: string | undefined;
     const seen = new Set<string>();
@@ -71,21 +110,28 @@ async function main(): Promise<void> {
     if (configPath === undefined || directory === undefined) usage();
     try {
       const { readStrictJson } = await import('./contract/strict-json.ts');
-      const { collectRenderedHtml, writeRenderedCollection } = await import('./doctor/capture.ts');
+      const { collectRenderedHtml, collectSelectedHtml, writeRenderedCollection } = await import('./doctor/capture.ts');
       const { dirname, resolve } = await import('node:path');
       const value = await readStrictJson(configPath);
-      if (value === null || typeof value !== 'object' || Array.isArray(value) || value.format !== 'typehtml-capture/1') throw new TypeError('unsupported capture config');
+      if (value === null || typeof value !== 'object' || Array.isArray(value) || value.format !== 'typehtml-capture/1' && value.format !== 'typehtml-capture/2') throw new TypeError('unsupported capture config');
+      const selected = value.format === 'typehtml-capture/2';
+      if (selected) reportFormat = 'typehtml-rendered-snapshots/2';
       const allowed = new Set(['format', 'root', 'inputs', 'selections', 'allowedOrigins', 'timeoutMs', 'concurrency', 'maxBytes', 'maxTotalBytes', 'maxSnapshots']);
+      if (selected) { allowed.add('redactFields'); allowed.add('verifyEvidence'); }
       for (const key of Object.keys(value)) if (!allowed.has(key)) throw new TypeError(`unknown capture option: ${key}`);
-      const { format: _, root: configuredRoot, inputs, ...capture } = value;
+      const { format: _, root: configuredRoot, inputs, verifyEvidence, ...capture } = value;
+      if (verifyEvidence !== undefined && typeof verifyEvidence !== 'boolean') throw new TypeError('verifyEvidence must be a boolean');
       if (configuredRoot !== undefined && typeof configuredRoot !== 'string') throw new TypeError('capture root must be a path');
       if (!Array.isArray(inputs) || inputs.some((input) => input === null || typeof input !== 'object' || Array.isArray(input) || input.kind !== 'form-projection' || typeof input.path !== 'string')) throw new TypeError('capture inputs must be form projections');
       const root = resolve(configuredRoot ?? dirname(resolve(configPath)));
-      const collection = await collectRenderedHtml(capture as unknown as Parameters<typeof collectRenderedHtml>[0]);
-      const result = await writeRenderedCollection(collection, { directory, root, inputs: inputs as unknown as Parameters<typeof writeRenderedCollection>[1]['inputs'] });
+      const collection = selected
+        ? await collectSelectedHtml(capture as unknown as Parameters<typeof collectSelectedHtml>[0])
+        : await collectRenderedHtml(capture as unknown as Parameters<typeof collectRenderedHtml>[0]);
+      const result = await writeRenderedCollection(collection, { directory, root, verifyEvidence,
+        inputs: inputs as unknown as Parameters<typeof writeRenderedCollection>[1]['inputs'] });
       process.stdout.write(`${JSON.stringify({ format: collection.format, configPath: result.configPath, snapshots: collection.snapshots.length, applicationCompleteness: 'not-evaluated' })}\n`);
     } catch (error) {
-      process.stdout.write(`${JSON.stringify({ format: 'typehtml-rendered-snapshots/1', status: 'error', message: error instanceof Error ? error.message : 'capture failed' })}\n`);
+      process.stdout.write(`${JSON.stringify({ format: reportFormat, status: 'error', message: error instanceof Error ? error.message : 'capture failed' })}\n`);
       process.exitCode = 2;
     }
     return;
@@ -95,6 +141,7 @@ async function main(): Promise<void> {
     let packageManager: 'bun' | 'npm' = 'bun';
     let runtime: 'bun' | 'node' = 'bun';
     let packageSource: string | undefined;
+    let profile: 'plain' | 'rich' | undefined;
     let selectedManager = false;
     let selectedRuntime = false;
     for (let index = 1; index < args.length; index++) {
@@ -111,6 +158,11 @@ async function main(): Promise<void> {
         const value = args[++index];
         if (value !== 'bun' && value !== 'npm') usage();
         packageManager = value;
+      } else if (argument === '--profile') {
+        if (profile !== undefined) usage();
+        const value = args[++index];
+        if (value !== 'plain' && value !== 'rich') usage();
+        profile = value;
       } else if (argument === '--package-source') {
         if (packageSource !== undefined) usage();
         const value = args[++index];
@@ -125,7 +177,7 @@ async function main(): Promise<void> {
     if (directory === undefined || directory === '') usage();
     try {
       const { initProject } = await import('./init.ts');
-      process.stdout.write(`${JSON.stringify(await initProject({ directory, packageManager, packageSource, runtime }), null, 2)}\n`);
+      process.stdout.write(`${JSON.stringify(await initProject({ directory, packageManager, packageSource, runtime, profile }), null, 2)}\n`);
     } catch (error) {
       process.stdout.write(`${JSON.stringify({ format: 'typehtml-init/1', status: 'error', message: error instanceof Error ? error.message : 'starter creation failed' })}\n`);
       process.exitCode = 2;
@@ -167,7 +219,7 @@ async function main(): Promise<void> {
   }
   if (args.length === 0 || !['doctor', 'lsp'].includes(args[0]!)) usage();
   let configPath: string | null = null;
-  let format: DoctorOutputFormat = 'json';
+  let format: DoctorOutputFormat | 'json-v2' = 'json';
   let watch = false;
   const seen = new Set<string>();
   for (let index = 1; index < args.length; index += 1) {
@@ -177,7 +229,7 @@ async function main(): Promise<void> {
     if (flag === '--watch' && args[0] === 'doctor') { watch = true; continue; }
     if (flag === '--format' && args[0] === 'doctor') {
       const value = args[++index];
-      if (value !== 'json' && value !== 'text' && value !== 'sarif') usage();
+      if (value !== 'json' && value !== 'text' && value !== 'sarif' && value !== 'json-v2') usage();
       format = value;
       continue;
     }
@@ -198,16 +250,28 @@ async function main(): Promise<void> {
     return;
   }
   if (watch) {
-    const { watchDoctor } = await import('./doctor/watch.ts');
+    const { watchDoctor, watchDoctorEvidence } = await import('./doctor/watch.ts');
     const controller = new AbortController();
     const stop = () => controller.abort();
     process.on('SIGINT', stop);
     process.on('SIGTERM', stop);
-    try { await watchDoctor(configPath, { signal: controller.signal, onReport: (report) => {
-      process.stdout.write(formatDoctorReport(report, format));
-      process.exitCode = report.exitCode;
-    } }); }
+    try {
+      if (format === 'json-v2') await watchDoctorEvidence(configPath, { signal: controller.signal, onReport: (report) => {
+        process.stdout.write(JSON.stringify(report, null, 2) + '\n');
+        process.exitCode = report.exitCode;
+      } });
+      else await watchDoctor(configPath, { signal: controller.signal, onReport: (report) => {
+        process.stdout.write(formatDoctorReport(report, format));
+        process.exitCode = report.exitCode;
+      } });
+    }
     finally { process.removeListener('SIGINT', stop); process.removeListener('SIGTERM', stop); }
+    return;
+  }
+  if (format === 'json-v2') {
+    const report = await runDoctorEvidence(configPath);
+    process.stdout.write(JSON.stringify(report, null, 2) + '\n');
+    process.exitCode = report.exitCode;
     return;
   }
   const report = await runDoctor(configPath);

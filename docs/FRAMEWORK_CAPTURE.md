@@ -49,11 +49,46 @@ For example, an already-running, explicitly selected Astro or SvelteKit developm
 
 The collection is redacted before it is returned or passed to the atomic writer. `_bc_csrf`, `_bc_request`, password inputs, and exact names in `redactFields` are covered. Input/button values, textarea/output text, and selected field options/datalist values and labels become `[REDACTED]`. Duplicate raw value attributes are removed when a sensitive start tag is regenerated. Structural flags such as `name`, `checked`, `selected`, `disabled`, `required`, and `multiple` remain intact. Corresponding query parameters in the saved document URL are also redacted. Incomplete tags that cannot be safely processed are rejected. Byte limits are checked again after redaction.
 
+The HTTP CLI shares these checks with the framework adapters when a capture
+config selects `typehtml-capture/2`. Add `expectedStatus: 200` or
+`expectedStatus: 422` to each selection and list optional exact field names in
+`redactFields` at the top level. The selected URL must return that status to a
+GET request. The output directory includes `capture-metadata.json` with the
+status, redacted URL, redacted control count, and stored HTML digest for each
+snapshot. The existing `typehtml-capture/1` path retains its output format and
+response policy.
+
 Each saved document has `sourceKind: 'redacted-snapshot'` and redacted field names in its execution assumptions. Doctor treats value-dependent constraints as unknown: a marker is never evidence for an enum, checkbox token, numeric bound, row-key equality, or application validator. Structural findings still describe the selected HTML state, and application completeness remains `not-evaluated`. The hash covers the redacted artifact rather than the original response.
 
 This is control-value redaction, not a general secret scanner. Unnamed text, scripts, arbitrary data attributes, URLs inside markup, server logs, and application-specific metadata may contain other data. Use synthetic values and explicitly list every private named field. Do not save real credentials or rely on this helper to sanitize an arbitrary production page.
 
 `redactCapturedHtml(html, fields?)` is also available for a host-owned pipeline. It returns immutable field metadata and the number of affected controls. It performs no file writes. Use the standard `writeRenderedCollection` to create a new artifact directory without overwriting existing application files.
+
+## Verify capture evidence in Doctor
+
+Set `"verifyEvidence": true` at the top level of a `typehtml-capture/2` config, or pass `verifyEvidence: true` to `writeRenderedCollection`. The generated Doctor config will link each redacted document to its metadata. Doctor verifies the state ID and filename, expected HTTP status, redacted URL, exact SHA-256, configured redaction fields, and the recorded number of masked controls.
+
+For an existing capture, add this field to the document entry in `doctor.config.json`. Resolve `metadata` from the Doctor root. Save `invalid.html` beside its metadata file.
+
+```json
+{
+  "captureEvidence": {
+    "metadata": "snapshots/capture-metadata.json",
+    "stateId": "invalid",
+    "expectedStatus": 422,
+    "redactFields": ["contact.name"],
+    "required": true
+  }
+}
+```
+
+Use `sourceKind: "redacted-snapshot"` and unique state IDs within the config. Set `redactFields` to pin the policy beyond the built-in fields. Omit it to verify against the policy recorded in metadata. Set `required: true` to fail with exit 3 when capture evidence is missing, unavailable, or inconsistent and the run has no execution error or confirmed blocking defect. The generated config defaults to optional verification.
+
+```sh
+typehtml doctor --config snapshots/doctor.config.json --format json-v2
+```
+
+This checks agreement between two local files and the Doctor config. Anyone who can change both files can recompute the digest. Evidence establishes neither the provenance of the HTTP response nor what a server would return now. A host test may pass a real GET 200 and a real POST 422 `Response` to `collectSelectedHtml` through its `render` callback. The HTTP CLI only issues GET requests. See [Doctor action coverage](DEVELOPER_TOOLS.md#check-actions-across-selected-captures) for a policy spanning both states.
 
 ## Run actual framework SSR verification
 

@@ -51,13 +51,13 @@ function hasValueConstraints(codec: ScalarFormField): boolean {
  * Cardinality uses native count intervals and never enumerates combinations of choices.
  */
 export function analyzeRichForm(options: Readonly<{
-  form: FormFact; check: RichFormCheck; submitter: ControlFact | null; skipValidation?: boolean;
+  form: FormFact; check: RichFormCheck; submitter: ControlFact | null; collection?: RichCollectionResult; skipValidation?: boolean;
   constraintSeverity?: Severity;
   redactedValues?: boolean;
 }>): RichAnalysisResult {
   const { form, check, submitter } = options;
   const prepared = getRichFormTransport(check);
-  const collection = collectRichFormControls(form, submitter, options.skipValidation ?? false, options.redactedValues ?? false);
+  const collection = options.collection ?? collectRichFormControls(form, submitter, options.skipValidation ?? false, options.redactedValues ?? false);
   const findings: RichDiagnostic[] = [];
   let supplyStatus: AnalysisStatus = 'checked';
   let cardinalityStatus: AnalysisStatus = 'checked';

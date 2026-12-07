@@ -1,18 +1,21 @@
 import { createServer } from 'node:net';
 import { createHash } from 'node:crypto';
-import { access, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { access, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import type { DoctorConfig, DoctorEvidenceReport, RenderedSnapshotSelection } from '../src/doctor/index.ts';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const manifest = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
-const artifact = join(root, 'artifacts', `${manifest.name.replace(/^@/, '').replaceAll('/', '-')}-${manifest.version}.tgz`);
+const archiveOverride = process.env.TYPEHTML_SMOKE_ARCHIVE;
+const artifact = archiveOverride ? resolve(archiveOverride) : join(root, 'artifacts', `${manifest.name.replace(/^@/, '').replaceAll('/', '-')}-${manifest.version}.tgz`);
 const bun = process.execPath;
-const node = Bun.which('node');
+const systemNode = Bun.which('node');
+const node = process.env.TYPEHTML_SMOKE_NODE || systemNode;
 const npmExecutable = Bun.which(process.platform === 'win32' ? 'npm.cmd' : 'npm');
 const npm = process.platform === 'win32'
-  ? [node ?? 'node', join(dirname(npmExecutable ?? 'npm.cmd'), 'node_modules/npm/bin/npm-cli.js')]
+  ? [systemNode ?? 'node', join(dirname(npmExecutable ?? 'npm.cmd'), 'node_modules/npm/bin/npm-cli.js')]
   : [npmExecutable ?? 'npm'];
 const checks: string[] = [];
 const args = process.argv.slice(2);
@@ -34,10 +37,12 @@ function expect(condition: unknown, message: string): asserts condition {
 async function consumer(directory: string, manager: 'npm' | 'bun'): Promise<void> {
   await mkdir(directory);
   await writeFile(join(directory, 'package.json'), JSON.stringify({ name: `typehtml-${manager}-consumer`, private: true, type: 'module' }));
+  const localArchive = `./${basename(artifact)}`;
+  await copyFile(artifact, join(directory, localArchive));
   const install = manager === 'npm'
-    ? [...npm, 'install', artifact, '--ignore-scripts', '--no-audit', '--no-fund']
-    : [bun, 'add', artifact, '--ignore-scripts'];
-  await run(`${manager} fresh tarball install`, install, directory);
+    ? [...npm, 'install', localArchive, '--ignore-scripts', '--no-audit', '--no-fund']
+    : [bun, 'add', localArchive, '--ignore-scripts'];
+  await run(`${manager} fresh tarball install`, install, directory, 300_000);
   const installed = join(directory, 'node_modules/@0disoft/typehtml');
   const packageInfo = JSON.parse(await readFile(join(installed, 'package.json'), 'utf8'));
   expect(packageInfo.version === manifest.version, `${manager}: installed package version differs`);
@@ -56,8 +61,13 @@ async function consumer(directory: string, manager: 'npm' | 'bun'): Promise<void
   const shimHelp = await run(`${manager} installed CLI via Bun`, [bun, '--bun', 'run', 'typehtml', '--help'], directory);
   expect(shimHelp.includes('typehtml init <directory>'), `${manager}: Bun CLI help is missing init`);
   const cli = join(installed, 'dist/cli.js');
+  const alias = manager === 'npm'
+    ? [...npm, 'exec', '--offline', '--', 'boundary', '--version']
+    : [bun, '--bun', 'run', 'boundary', '--version'];
+  expect(await run(`${manager} boundary alias`, alias, directory) === manifest.version, `${manager}: boundary alias version differs`);
   expect((await run(`${manager} direct Node CLI help`, [node!, cli, '--help'], directory)).includes('--form <file>'), `${manager}: Node help missing generic form command`);
   expect((await run(`${manager} direct Bun CLI version`, [bun, cli, '--version'], directory)) === manifest.version, `${manager}: Bun version mismatch`);
+  await checkAlphaWireArtifacts(directory, cli);
   await writeFile(join(directory, 'portable.mjs'), PORTABLE_PROBE);
   for (const [runtime, executable] of [['node', node], ['bun', bun]] as const) {
     const result = JSON.parse(await run(`${manager}/${runtime} imports and native handler`, [executable!, 'portable.mjs'], directory));
@@ -84,6 +94,12 @@ async function consumer(directory: string, manager: 'npm' | 'bun'): Promise<void
     expect(JSON.parse(await run(`${manager}/${runtime} installed rich forms`, [executable!, 'rich-form.mjs'], directory)).passed === true, `${manager}/${runtime}: rich form mismatch`);
     checks.push(`${manager}/${runtime}: installed collections, streaming uploads/cleanup/limits, shared native UI, rich projection and adapter exports`);
   }
+  await writeFile(join(directory, 'submission-fixture.mjs'), await readFile(join(root, 'scripts/probes/submission-fixture.mjs'), 'utf8'));
+  for (const [runtime, executable] of [['node', node], ['bun', bun]] as const) {
+    expect(JSON.parse(await run(`${manager}/${runtime} submission fixture`, [executable!, 'submission-fixture.mjs'], directory)).passed === true,
+      `${manager}/${runtime}: installed submission fixture mismatch`);
+    checks.push(`${manager}/${runtime}: multipart 200/422/303 fixture, action and cleanup failures, saved verify linkage`);
+  }
   for (const document of ['UPLOADS.md', 'FORM_UX.md', 'FRAMEWORK_CAPTURE.md']) await access(join(installed, 'docs', document));
   await writeFile(join(directory, 'reference.mjs'), REFERENCE_PROBE);
   expect(JSON.parse(await run(`${manager} Node reference rejection`, [node!, 'reference.mjs'], directory)).unsupported === true, `${manager}: Node reference did not reject`);
@@ -96,6 +112,24 @@ async function consumer(directory: string, manager: 'npm' | 'bun'): Promise<void
   }, files: ['inference.ts'] }));
   await run(`${manager} installed declarations and inferred types`, [bun, join(root, 'node_modules/typescript/bin/tsc'), '-p', join(directory, 'tsconfig.json')], directory);
   checks.push(`${manager}: installed declarations and positive/negative inference with skipLibCheck=false`);
+}
+
+async function checkAlphaWireArtifacts(directory: string, cli: string): Promise<void> {
+  // Byte digests produced by the published 0.1.0-alpha.8 CLI with this exact fixture.
+  const expected = {
+    'contract-digests.generated.json': 'c4abd73567f2586358be1649db05ee92ef34b4231264f0ada3a2008ac47863a1',
+    'form-check.generated.json': '1a847d2c89b5e170a25d9bde3f9c80b7057dcfa6f8de5726196381619b719d1f',
+    'form-definition.ts': 'aefd09f9b6e61caad0017f6e149bebfd575bc9a028d014d218d60900a0908e00',
+  };
+  await writeFile(join(directory, 'form.json'), await readFile(join(root, 'scripts/probes/alpha8-wire.json')));
+  const generate = [node!, cli, 'generate', '--contract', 'form.json', '--out-dir', 'alpha8-generated', '--root', directory];
+  await run('legacy wire manifest generation', generate, directory);
+  for (const [name, digest] of Object.entries(expected)) {
+    const contents = await readFile(join(directory, 'alpha8-generated', name));
+    expect(createHash('sha256').update(contents).digest('hex') === digest, `alpha.8 compatibility: generated bytes changed for ${name}`);
+  }
+  await run('legacy wire manifest generate --check', [...generate, '--check'], directory);
+  checks.push(`${basename(directory)}: alpha.8 wire generation bytes and boundary alias`);
 }
 
 async function freePort(): Promise<number> {
@@ -111,28 +145,98 @@ async function freePort(): Promise<number> {
   return port;
 }
 
-async function starter(directory: string, installedCli: string, runtime: 'node' | 'bun'): Promise<void> {
-  const created = JSON.parse(await run('installed CLI init', [node!, installedCli, 'init', directory, '--package-manager', 'npm', '--runtime', runtime, '--package-source', artifact], dirname(directory)));
+async function checkCapturedStarter(
+  directory: string, cli: string, runtime: 'node' | 'bun', origin: string, initial: Response, invalid: Response,
+): Promise<void> {
+  const installed = await import(pathToFileURL(join(dirname(cli), 'doctor/index.js')).href) as typeof import('../src/doctor/index.ts');
+  const config = JSON.parse(await readFile(join(directory, 'doctor.config.json'), 'utf8')) as DoctorConfig;
+  const bindings = config.documents[0]!.bindings;
+  const collection = await installed.collectSelectedHtml({
+    allowedOrigins: [origin],
+    redactFields: ['contact.name'],
+    selections: [
+      { id: 'initial', url: origin + '/', expectedStatus: 200, bindings },
+      { id: 'invalid', url: origin + '/preview', expectedStatus: 422, bindings },
+    ],
+    render: ({ id }: RenderedSnapshotSelection) => id === 'initial' ? initial : invalid,
+  });
+  const capture = await installed.writeRenderedCollection(collection, {
+    root: directory, directory: join(directory, 'captured'), inputs: config.inputs, verifyEvidence: true,
+  });
+  const stateIds = ['initial', 'invalid'];
+  const actionIds = ['greeting.create', 'greeting.preview'];
+  const requiredActionEvidence = stateIds.flatMap((stateId) => actionIds.map((actionId) => ({ stateId, formId: bindings[0]!.formId, actionId })));
+  await writeFile(capture.configPath, JSON.stringify({ ...capture.config, audit: { requiredActionEvidence } }));
+  const report = JSON.parse(await run('installed Doctor on captured starter', [runtime === 'bun' ? bun : node!, cli,
+    'doctor', '--config', capture.configPath, '--format', 'json-v2'], directory)) as DoctorEvidenceReport;
+  expect(report.format === 'boundary-doctor-report/0.2-draft' && report.exitCode === 0
+    && report.states.map(({ capture }) => capture?.recordedStatus).join(',') === '200,422'
+    && report.states.every(({ capture }) => capture?.status === 'verified')
+    && report.actionRequirements.length === 4 && report.actionRequirements.every(({ status }) => status === 'verified')
+    && report.actionCoverage.every(({ activations }) => activations.every(({ ruleGroups }) => ruleGroups.constraints === 'unknown')),
+  'installed Doctor did not verify both native actions and redacted captures in both HTTP states');
+  checks.push(`standalone rich ${runtime}: captured GET200/POST422 evidence, four required actions, masked constraints unknown`);
+  const forms = [['form.json', 'generated'], ['preview.form.json', 'generated-preview']] as const;
+  for (const [source] of forms) await copyFile(join(directory, source), join(directory, `baseline-${source}`));
+  const verifyConfig = {
+    format: 'typehtml-verify/1',
+    generation: forms.map(([source, outDir]) => ({ source, outDir })),
+    comparisons: forms.map(([source]) => ({ before: `baseline-${source}`, after: source, failOn: 'any-risk' })),
+    doctor: { config: capture.configPath, states: stateIds },
+  };
+  await writeFile(join(directory, 'verify.json'), JSON.stringify(verifyConfig));
+  const verifyCommand = [runtime === 'bun' ? bun : node!, cli, 'verify', '--config', 'verify.json'];
+  const verification = JSON.parse(await run('installed CI verification', verifyCommand, directory));
+  expect(verification.format === 'typehtml-verify-report/1' && verification.exitCode === 0 && verification.steps.length === 5
+    && verification.steps.every((step: { exitCode: number; inputs: unknown[] }) => step.exitCode === 0 && step.inputs.length > 0),
+  'installed CI verification did not report all check results and input digests');
+  checks.push(`standalone rich ${runtime}: installed verify gate with generation, comparison and capture digests`);
+  await writeFile(join(directory, 'verify.json'), JSON.stringify({
+    ...verifyConfig, format: 'typehtml-verify/2',
+    comparisons: verifyConfig.comparisons.map((step, index) => index === 0 ? { ...step, profile: 'v3' } : step),
+    contracts: actionIds.map((actionId, index) => ({
+      generation: index, comparison: index, actions: requiredActionEvidence.filter((action) => action.actionId === actionId),
+    })),
+  }));
+  const linked = JSON.parse(await run('installed CI contract links', verifyCommand, directory));
+  expect(linked.format === 'typehtml-verify-report/2' && linked.exitCode === 0 && linked.links.length === 4
+    && linked.links.every((link: { status: string }) => link.status === 'verified')
+    && linked.steps[2].result.format === 'typehtml-form-diff/3' && linked.steps[3].result.format === 'typehtml-form-diff/2',
+    'installed verify/2 did not link both generated and compared contracts to both captured states');
+  checks.push(`standalone rich ${runtime}: installed verify/2 links primary and secondary contracts to both captured states`);
+  checks.push(`standalone rich ${runtime}: installed verify/2 comparison v3 opt-in with v2 default`);
+}
+
+async function starter(directory: string, installedCli: string, runtime: 'node' | 'bun', profile: 'plain' | 'rich' = 'plain'): Promise<void> {
+  const rich = profile === 'rich';
+  const manager = rich ? 'bun' : 'npm';
+  const created = JSON.parse(await run('installed CLI init', [node!, installedCli, 'init', directory, '--package-manager', manager, '--runtime', runtime, '--package-source', artifact, ...(rich ? ['--profile', profile] : [])], dirname(directory)));
   expect(created.status === 'created', 'installed init did not create the starter');
   const appPackagePath = join(directory, 'package.json');
   const appPackage = JSON.parse(await readFile(appPackagePath, 'utf8'));
   expect(appPackage.dependencies['@0disoft/typehtml'] === 'file:./vendor/typehtml.tgz', 'starter local dependency was not written automatically');
-  await run('starter fresh npm install', [...npm, 'install', '--ignore-scripts', '--no-audit', '--no-fund'], directory);
+  const install = rich ? [bun, 'install', '--ignore-scripts'] : [...npm, 'install', '--ignore-scripts', '--no-audit', '--no-fund'];
+  await run(`starter fresh ${manager} install`, install, directory, 300_000);
   const cli = join(directory, 'node_modules/@0disoft/typehtml/dist/cli.js');
-  const generate = ['generate', '--form', 'form.json', '--out-dir', 'generated', '--root', '.'];
-  expect(JSON.parse(await run('starter Node generate', [node!, cli, ...generate], directory)).status === 'written', 'starter generation failed');
-  expect(JSON.parse(await run('starter Node generate check', [node!, cli, ...generate, '--check'], directory)).status === 'current', 'starter generation is stale');
+  const manifests = rich ? [['form.json', 'generated'], ['preview.form.json', 'generated-preview']] : [['form.json', 'generated']];
+  for (const [manifestPath, output] of manifests) {
+    const generate = ['generate', '--form', manifestPath!, '--out-dir', output!, '--root', '.'];
+    expect(JSON.parse(await run('starter Node generate', [node!, cli, ...generate], directory)).status === 'written', 'starter generation failed');
+    expect(JSON.parse(await run('starter Node generate check', [node!, cli, ...generate, '--check'], directory)).status === 'current', 'starter generation is stale');
+  }
   const report = JSON.parse(await run('starter Node Doctor', [node!, cli, 'doctor', '--config', 'doctor.config.json'], directory));
-  expect(report.exitCode === 0 && report.scope.paths === 1 && report.findings.length === 0, 'starter Doctor did not verify its form');
-  checks.push('standalone init: Node generation/check, source hashes, Doctor 1 path/0 findings');
-  await writeFile(join(directory, 'catalog.config.json'), JSON.stringify({ format: 'typehtml-catalog/1', forms: ['form.json'] }));
+  expect(report.exitCode === 0 && report.scope.paths === (rich ? 2 : 1) && (rich
+    ? report.findings.every((finding: { severity: string; analysisStatus: string }) => finding.severity === 'info' && finding.analysisStatus === 'unknown')
+    : report.findings.length === 0), 'starter Doctor did not verify its form');
+  checks.push(`standalone ${profile} init: Node generation/check, source hashes, Doctor ${rich ? 2 : 1} native paths`);
+  await writeFile(join(directory, 'catalog.config.json'), JSON.stringify({ format: `typehtml-catalog/${rich ? '2' : '1'}`, forms: ['form.json'] }));
   const catalog = JSON.parse(await run('installed Node static catalog', [node!, cli, 'catalog', '--config', 'catalog.config.json', '--out-dir', 'form catalog'], directory));
   expect(catalog.forms === 1 && catalog.status === 'written', 'installed static catalog failed');
   expect((await readFile(join(directory, 'form catalog', 'index.html'), 'utf8')).includes('greeting.create'), 'installed catalog HTML missing form');
   checks.push('installed Node catalog CLI: static JSON manifest to read-only HTML and JSON');
   const sarif = JSON.parse(await run('installed Node Doctor SARIF', [node!, cli, 'doctor', '--config', 'doctor.config.json', '--format', 'sarif'], directory));
   expect(sarif.version === '2.1.0' && sarif.runs.length === 1, 'installed Doctor SARIF mismatch');
-  if (runtime === 'node') await run('Node starter ESM build', [...npm, 'run', 'build'], directory);
+  if (runtime === 'node') await run('Node starter ESM build', [...(rich ? [bun] : npm), 'run', 'build'], directory);
   const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
   const server = Bun.spawn(runtime === 'bun' ? [bun, 'server.ts'] : [node!, 'build/server.js'], {
@@ -141,33 +245,48 @@ async function starter(directory: string, installedCli: string, runtime: 'node' 
   });
   const stdout = new Response(server.stdout).text();
   const stderr = new Response(server.stderr).text();
-  const deadline = setTimeout(() => server.kill('SIGKILL'), 25_000);
+  const deadline = setTimeout(() => server.kill('SIGKILL'), 60_000);
+  let captured: { initial: Response; invalid: Response } | undefined;
   try {
     let start: Response | undefined;
-    const until = performance.now() + 8_000;
+    const until = performance.now() + 30_000;
     while (performance.now() < until) {
       if (server.exitCode !== null) throw new Error('starter server exited before listening');
-      try { start = await fetch(origin, { signal: AbortSignal.timeout(300) }); break; } catch { await Bun.sleep(50); }
+      try { start = await fetch(origin, { signal: AbortSignal.timeout(1000) }); break; } catch { await Bun.sleep(50); }
     }
-    expect(start?.status === 200, 'starter server did not become ready');
+    expect(start?.status === 200, `starter server readiness failed (${start?.status ?? 'no HTTP response'})`);
+    const initialCapture = rich ? start.clone() : undefined;
     const body = await start.text();
     const cookie = start.headers.get('set-cookie')?.split(';')[0];
     const csrf = body.match(/name="_bc_csrf" value="([^"]+)"/)?.[1];
     expect(cookie && csrf, 'starter did not issue its local session and CSRF token');
-    const submit = (quantity: string) => fetch(`${origin}/greet`, {
+    const submit = (quantity: string, name = 'Ada', path = '/greet') => fetch(origin + path, {
       method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(2000),
       headers: { Cookie: cookie, Origin: origin, Accept: 'text/html', 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ _bc_csrf: csrf, name: 'Ada', quantity }),
+      body: new URLSearchParams({ _bc_csrf: csrf, [rich ? 'contact.name' : 'name']: name, quantity }),
     });
     const invalid = await submit('21');
     expect(invalid.status === 422 && (await invalid.text()).includes('value="21"'), 'starter did not return a preserving 422');
+    if (rich) {
+      const refinement = await submit('2', '   ', '/preview');
+      const invalidCapture = refinement.clone();
+      const markup = await refinement.text();
+      expect(refinement.status === 422 && markup.includes('name="contact.name"') && markup.includes('value="   "')
+        && markup.includes('Enter a name') && markup.includes('autofocus') && markup.includes('formaction="/preview"')
+        && markup.includes('action="/greet"'), 'rich starter did not preserve the shared view in its secondary 422');
+      const corrected = await submit('2', 'Ada', '/preview');
+      const redirect = corrected.headers.get('location');
+      expect(corrected.status === 303 && redirect !== null && new URL(redirect, origin).searchParams.get('preview') === '1', 'rich starter did not complete the corrected secondary action');
+      checks.push(`standalone rich ${runtime} secondary action: shared 422 and corrected 303`);
+      captured = { initial: initialCapture!, invalid: invalidCapture };
+    }
     const valid = await submit('2');
     const location = valid.headers.get('location');
     expect(valid.status === 303 && location !== null && location.startsWith('/thanks?'), 'starter did not redirect after success');
     const receipt = await fetch(new URL(location, origin), { headers: { Cookie: cookie }, signal: AbortSignal.timeout(2000) });
     const receiptBody = await receipt.text();
     expect(receipt.status === 200 && receiptBody.includes('Hello Ada! Quantity: 2') && !receiptBody.includes('not public'), 'starter public receipt mismatch');
-    checks.push(`standalone ${runtime} HTTP: GET200, invalid422/raw preservation, valid303, public receipt200`);
+    checks.push(`standalone ${profile} ${runtime} HTTP: GET200, invalid422/raw preservation, valid303, public receipt200`);
   } finally {
     clearTimeout(deadline);
     if (server.exitCode === null) server.kill('SIGTERM');
@@ -177,6 +296,7 @@ async function starter(directory: string, installedCli: string, runtime: 'node' 
     const output = (await stdout) + (await stderr);
     if (output.includes('error:')) process.stderr.write(output.slice(-4000));
   }
+  if (captured !== undefined) await checkCapturedStarter(directory, cli, runtime, origin, captured.initial, captured.invalid);
 }
 
 async function cleanup(directory: string, parent: string): Promise<void> {
@@ -199,6 +319,7 @@ async function main(): Promise<void> {
     expect(node !== null, 'Node.js is required for the portable package smoke test');
     expect(npmExecutable !== null, 'npm is required for the fresh npm consumer');
     expect(!args.some((argument) => argument !== '--pack') && args.length <= 1, 'usage: bun run package:smoke [--pack]');
+    expect(!archiveOverride || !args.includes('--pack'), 'TYPEHTML_SMOKE_ARCHIVE requires an existing archive');
     if (args.includes('--pack')) await run('package pack', [bun, 'run', 'pack'], root);
     artifactSha256 = hash(await readFile(artifact));
     fixtureParent = await realpath(tmpdir());
@@ -207,6 +328,7 @@ async function main(): Promise<void> {
     await consumer(npmConsumer, 'npm');
     await consumer(join(fixture, 'bun-consumer'), 'bun');
     for (const runtime of ['bun', 'node'] as const) await starter(join(fixture, `${runtime} starter app`), join(npmConsumer, 'node_modules/@0disoft/typehtml/dist/cli.js'), runtime);
+    for (const runtime of ['bun', 'node'] as const) await starter(join(fixture, `${runtime} rich starter`), join(npmConsumer, 'node_modules/@0disoft/typehtml/dist/cli.js'), runtime, 'rich');
     expect(hash(await readFile(artifact)) === artifactSha256, 'tarball changed while package smoke was running');
   } catch (error) {
     failure = error;
@@ -323,9 +445,9 @@ const catalog=createFormCatalog([form,rich],{title:'Developer <catalog>'});asser
 console.log(JSON.stringify({passed:true}));
 `;
 
-const TYPE_PROBE = `import { defineForm, createFormHandler, type InferInput } from '@0disoft/typehtml';
+const TYPE_PROBE = `import { defineForm, createFormHandler, defineNativeFormView, defineWireForm, bindTypedSchemaForm, bindSchemaForm, type InferInput } from '@0disoft/typehtml';
 import { createFormHelpers, createFormMessages, resolveFormLocale } from '@0disoft/typehtml';
-import { createFormRequest, createFormTestClient } from '@0disoft/typehtml/testing';
+import { createFormRequest, createFormTestClient, runFormSubmissionFixture, trackFixtureUploads, writeFormSubmissionFixture } from '@0disoft/typehtml/testing';
 import { createFormCatalog, renderFormCatalog } from '@0disoft/typehtml/catalog';
 import { defineSchemaForm, createSchemaFormHandler, type StandardSchemaV1, type SchemaFormInput } from '@0disoft/typehtml';
 import { toHono, toAstro } from '@0disoft/typehtml/adapters/web';
@@ -333,6 +455,16 @@ import { collectRenderedHtml, doctorToSarif, runDoctorLanguageServer } from '@0d
 void collectRenderedHtml;void doctorToSarif;void runDoctorLanguageServer;
 const schema: StandardSchemaV1<unknown,{name:string}> = {'~standard':{version:1,vendor:'consumer',validate:(value)=>({value:value as {name:string}})}};
 const rich=defineSchemaForm({id:'typed.rich',path:'/rich',fields:{name:{type:'string',required:true}},input:schema,output:schema});
+const wire=defineWireForm({id:'typed.bound',path:'/bound',fields:{name:{type:'string'}},multipart:{},uploads:{receipt:{}},collections:{items:{maxItems:2,rowKey:'rowId',fields:{rowId:{type:'string',required:true,minLength:1,maxLength:40},quantity:{type:'integer'}}}}});
+const boundHelpers=createFormHelpers(bindTypedSchemaForm(wire,{input:schema,output:schema}));
+boundHelpers.field('receipt');boundHelpers.row('items',0,'a').field('quantity');
+defineNativeFormView(bindTypedSchemaForm(wire,{input:schema,output:schema}),{collectionRows:()=>({items:[{key:'a',value:{quantity:'4'}}]})});
+createFormRequest(wire,{multipart:new FormData()});void runFormSubmissionFixture;void trackFixtureUploads;void writeFormSubmissionFixture;
+// @ts-expect-error undeclared upload names must fail
+boundHelpers.field('reciept');
+// @ts-expect-error undeclared row members must fail
+boundHelpers.row('items',0,'a').field('quanity');
+createFormHelpers(bindSchemaForm(wire,{input:schema,output:schema})).name('legacy-dynamic-name');
 const richValue: SchemaFormInput<typeof rich>={name:'Ada'};
 // @ts-expect-error vendor schema output inference must remain precise
 const badRich: SchemaFormInput<typeof rich>={name:2};

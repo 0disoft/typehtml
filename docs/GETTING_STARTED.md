@@ -45,7 +45,7 @@ bun run check
 bun run dev
 ```
 
-Open `http://127.0.0.1:3000/`. Use a new or empty target directory: `init` refuses to overwrite existing files and never installs dependencies or starts a server. Runtime/package-manager flags are explicit because the installed CLI retains its Bun default. Replace `@alpha` with `@0.1.0-alpha.8` to select this exact package release. Alpha releases may change their API; they are not a stable `1.0` contract.
+Open `http://127.0.0.1:3000/`. Choose a new or empty target directory. Runtime and package-manager flags are explicit because the installed CLI defaults to Bun. Replace `@alpha` with `@0.13.0` to pin this version. Alpha releases may change their API.
 
 ## Install from a local archive
 
@@ -68,7 +68,7 @@ Maintainers can also build an installable npm tarball from the public source rep
 # Run from the TypeHTML repository.
 bun install
 bun run pack
-node dist/cli.js init ../my-typehtml-app --package-manager bun --package-source artifacts/0disoft-typehtml-0.1.0-alpha.8.tgz
+node dist/cli.js init ../my-typehtml-app --package-manager bun --package-source artifacts/0disoft-typehtml-0.13.0.tgz
 ```
 
 The package artifact is copied into the generated project automatically:
@@ -85,7 +85,7 @@ For npm installation:
 
 ```sh
 # Run the initializer from the built TypeHTML checkout.
-node dist/cli.js init ../my-typehtml-app --runtime node --package-manager npm --package-source artifacts/0disoft-typehtml-0.1.0-alpha.8.tgz
+node dist/cli.js init ../my-typehtml-app --runtime node --package-manager npm --package-source artifacts/0disoft-typehtml-0.13.0.tgz
 cd ../my-typehtml-app
 npm install
 npm run generate
@@ -94,6 +94,13 @@ npm run dev
 ```
 
 Use a new or empty target directory. `init` refuses to overwrite an existing project's files and never runs package installation or a server for you. Paths containing spaces should be quoted using your shell's syntax.
+
+Add `--profile rich` to either local package command for a nested
+`contact.name` field and two generated wire contracts. The app binds Standard
+Schema validators with `bindTypedSchemaForm`. Submit a whitespace-only name
+using **Preview greeting** to see a native HTML 422 with both buttons and the
+original input. Follow the error link, correct the name, and submit again.
+The default profile is `plain`.
 
 Local archives remain supported alongside the npm alpha channel. Archives under `artifacts/` are generated files, not tracked Git files. The optional VSIX is built separately from source; it is not in the core npm package and has no Marketplace listing. See [developer tools](DEVELOPER_TOOLS.md) for its build/install path.
 

@@ -2,8 +2,10 @@ import type { DefinedForm } from '../form/definition.ts';
 import type { DefinedSchemaForm } from '../form/schema-form.ts';
 import type { FormField } from '../form/fields.ts';
 import type { FormReadLimits } from '../runtime/wire.ts';
+import type { DefinedWireForm, WireFormDefinition } from '../form/wire-manifest.ts';
 
 export const CATALOG_FORMAT = 'typehtml-catalog/1';
+export const RICH_CATALOG_FORMAT = 'typehtml-catalog/2';
 export const CATALOG_LIMITS = Object.freeze({ maxForms: 256, maxFields: 8_192, maxTitleLength: 200,
   maxBytes: 8 * 1_024 * 1_024, maxSourceBytes: 8 * 1_024 * 1_024 });
 export type CatalogForm = DefinedForm | DefinedSchemaForm;
@@ -29,42 +31,92 @@ export interface FormCatalog {
   readonly applicationCompleteness: 'not-evaluated';
 }
 
+export interface RichCatalogEntry extends Omit<CatalogEntry, 'encoding'> {
+  readonly encoding: CatalogEntry['encoding'] | 'multipart/form-data';
+  readonly collections?: WireFormDefinition['collections'];
+  readonly uploads?: WireFormDefinition['uploads'];
+  readonly multipart?: DefinedWireForm['definition']['multipart'];
+}
+
+export interface RichFormCatalog extends Omit<FormCatalog, 'format' | 'forms'> {
+  readonly format: typeof RICH_CATALOG_FORMAT;
+  readonly forms: readonly RichCatalogEntry[];
+}
+
 /** Explicit definitions only: never discover routes or introspect/execute vendor validators. */
 export function createFormCatalog(forms: readonly CatalogForm[], options: Readonly<{ title?: string }> = {}): FormCatalog {
+  return createCatalog(forms, CATALOG_FORMAT, options, describeLegacyForm);
+}
+
+function describeLegacyForm(form: CatalogForm): CatalogEntry {
+  const rich = 'kind' in form;
+  const declarations = rich ? form.fields : form.input.schema.properties;
+  return {
+    id: form.id, method: 'POST', path: form.path, encoding: 'application/x-www-form-urlencoded',
+    fields: fieldsOf(declarations, rich ? undefined : new Set(form.input.schema.required)),
+    protocolFields: protocolFields(rich ? form.protocol : form.definition.protocol),
+    limits: { ...form.limits }, validation: rich ? 'standard-schema-not-statically-analyzed' : 'static-json-profile',
+  };
+}
+
+/** Catalog version 2 consumes the same static wire data used by Doctor. */
+export function createRichFormCatalog(forms: readonly (DefinedForm | DefinedWireForm)[], options: Readonly<{ title?: string }> = {}): RichFormCatalog {
+  return createCatalog(forms, RICH_CATALOG_FORMAT, options, (form) => {
+    if (!('prepared' in form)) return describeLegacyForm(form);
+    const { collections, multipart, uploads, protocol, limits } = form.definition;
+    return {
+      id: form.id, method: 'POST', path: form.path,
+      encoding: multipart === undefined ? 'application/x-www-form-urlencoded' : 'multipart/form-data',
+      fields: fieldsOf(form.prepared.fixedDeclarations), protocolFields: protocolFields(protocol), limits: { ...limits },
+      validation: 'standard-schema-not-statically-analyzed',
+      ...(collections === undefined ? {} : { collections }), ...(uploads === undefined ? {} : { uploads }),
+      ...(multipart === undefined ? {} : { multipart }),
+    } satisfies RichCatalogEntry;
+  });
+}
+
+function fieldsOf(declarations: Readonly<Record<string, FormField>>, required?: ReadonlySet<string>): CatalogField[] {
+  return Object.entries(declarations).map(([name, schema]) => ({ name, required: required?.has(name) ?? (schema.required === true), schema }));
+}
+
+function protocolFields(protocol: WireFormDefinition['protocol']): readonly string[] {
+  return protocol?.requestKey === 'required' ? ['_bc_csrf', '_bc_request'] : ['_bc_csrf'];
+}
+
+function catalogFieldCount(form: CatalogForm | DefinedWireForm): number {
+  if ('prepared' in form) {
+    const collections = Object.values(form.definition.collections ?? {});
+    return Object.keys(form.prepared.fixedDeclarations).length + Object.keys(form.definition.uploads ?? {}).length
+      + collections.reduce((count, group) => count + Object.keys(group.fields).length, 0);
+  }
+  return Object.keys('kind' in form ? form.fields : form.input.schema.properties).length;
+}
+
+function createCatalog<Source extends CatalogForm | DefinedWireForm, Format extends FormCatalog['format'] | RichFormCatalog['format'], Entry extends RichCatalogEntry>(
+  forms: readonly Source[], format: Format, options: Readonly<{ title?: string }>, describe: (form: Source) => Entry,
+): Readonly<{ format: Format; title: string; forms: readonly Entry[]; applicationCompleteness: 'not-evaluated' }> {
   if (!Array.isArray(forms) || forms.length === 0 || forms.length > CATALOG_LIMITS.maxForms) throw new TypeError('invalid catalog form count');
   const title = options.title ?? 'TypeHTML form catalog';
   if (typeof title !== 'string' || title.trim().length === 0 || title.length > CATALOG_LIMITS.maxTitleLength) throw new TypeError('invalid catalog title');
   const ids = new Set<string>();
   const routes = new Set<string>();
   let fieldCount = 0;
-  const catalog: FormCatalog = { format: CATALOG_FORMAT, title, forms: [], applicationCompleteness: 'not-evaluated' };
-  let bytes = new TextEncoder().encode(serializeFormCatalog(catalog)).byteLength;
-  const entries: CatalogEntry[] = [];
+  const catalog = { format, title, forms: [], applicationCompleteness: 'not-evaluated' } as const;
+  const encoder = new TextEncoder();
+  let bytes = encoder.encode(`${JSON.stringify(catalog, null, 2)}\n`).byteLength;
+  const entries: Entry[] = [];
   for (const form of forms) {
     if (ids.has(form.id) || routes.has(form.path)) throw new TypeError('duplicate catalog form ID or route');
     ids.add(form.id); routes.add(form.path);
-    const rich = 'kind' in form;
-    const required = new Set(rich ? [] : form.input.schema.required);
-    const declarations: Readonly<Record<string, FormField>> = rich ? form.fields : form.input.schema.properties;
-    const names = Object.keys(declarations);
-    fieldCount += names.length;
+    fieldCount += catalogFieldCount(form);
     if (fieldCount > CATALOG_LIMITS.maxFields) throw new TypeError('catalog field limit exceeded');
-    const fields = names.map((name) => ({
-      name, required: rich ? declarations[name]!.required === true : required.has(name),
-      schema: declarations[name]!,
-    }));
-    const protocol = rich ? form.protocol : form.definition.protocol;
-    const entry: CatalogEntry = {
-      id: form.id, method: 'POST', path: form.path, encoding: 'application/x-www-form-urlencoded', fields,
-      protocolFields: protocol?.requestKey === 'required' ? ['_bc_csrf', '_bc_request'] : ['_bc_csrf'],
-      limits: { ...form.limits }, validation: rich ? 'standard-schema-not-statically-analyzed' : 'static-json-profile',
-    };
+    const entry = describe(form);
     // Count the exact pretty-JSON contribution before cloning this entry or visiting later forms.
     // Entries are indented four spaces; the first replaces [] with [\n...\n  ], later ones add ,\n.
     const json = JSON.stringify(entry, null, 2);
     let lines = 1;
     for (let index = 0; index < json.length; index++) if (json[index] === '\n') lines++;
-    bytes += new TextEncoder().encode(json).byteLength + 4 * lines + (entries.length === 0 ? 4 : 2);
+    bytes += encoder.encode(json).byteLength + 4 * lines + (entries.length === 0 ? 4 : 2);
     if (bytes > CATALOG_LIMITS.maxBytes) throw new TypeError('catalog byte limit exceeded');
     entries.push(structuredClone(entry));
   }
@@ -79,7 +131,7 @@ function freeze<T>(value: T): T {
   return value;
 }
 
-export function serializeFormCatalog(catalog: FormCatalog): string {
+export function serializeFormCatalog(catalog: FormCatalog | RichFormCatalog): string {
   const json = `${JSON.stringify(catalog, null, 2)}\n`;
   if (new TextEncoder().encode(json).byteLength > CATALOG_LIMITS.maxBytes) throw new TypeError('catalog byte limit exceeded');
   return json;
@@ -121,7 +173,7 @@ function presence(field: CatalogField): string {
 }
 
 /** Read-only HTML, with no scripts, active forms, remote assets, or hidden sections. */
-export function renderFormCatalog(catalog: FormCatalog): string {
+export function renderFormCatalog(catalog: FormCatalog | RichFormCatalog): string {
   serializeFormCatalog(catalog);
   const html = new CatalogHtml();
   html.append(`<!doctype html>
@@ -155,7 +207,17 @@ export function renderFormCatalog(catalog: FormCatalog): string {
       html.append('</pre></td></tr>');
     }
     html.append('</tbody></table>\n<h3>Transport limits</h3><pre>');
-    html.text(JSON.stringify(form.limits, null, 2)); html.append('</pre></section>');
+    html.text(JSON.stringify(form.limits, null, 2)); html.append('</pre>');
+    for (const [label, value] of [
+      ['Collections', 'collections' in form ? form.collections : undefined],
+      ['File fields', 'uploads' in form ? form.uploads : undefined],
+      ['Multipart limits', 'multipart' in form ? form.multipart : undefined],
+    ] as const) {
+      if (value === undefined) continue;
+      html.append('<h3>'); html.text(label); html.append('</h3><pre>');
+      html.text(JSON.stringify(value, null, 2)); html.append('</pre>');
+    }
+    html.append('</section>');
   }
   html.append('</body></html>\n');
   return html.finish();

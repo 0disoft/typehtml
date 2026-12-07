@@ -14,6 +14,11 @@ export interface UploadField {
 export type UploadFields = Readonly<Record<string, UploadField>>;
 export const UPLOAD_LIMITS = Object.freeze({ defaultMultipleCount: 4, maxFilesPerField: 64, maxAcceptHints: 32 });
 
+export function uploadCountBounds(field: UploadField): Readonly<{ min: number; max: number }> {
+  return { min: Math.max(field.required ? 1 : 0, field.minFiles ?? 0),
+    max: field.maxFiles ?? (field.multiple ? UPLOAD_LIMITS.defaultMultipleCount : 1) };
+}
+
 /** Files cannot alias text leaves or inhabit a dynamic collection's reserved domain. */
 export function assertUploadDomains(transport: PreparedFormTransport, uploads: UploadFields): void {
   const reserved = Object.values(transport.collections).reduce((sum, group) => sum + (group.maxItems === 0 ? Object.keys(group.fields).length : 0), 0);
@@ -52,9 +57,8 @@ export function prepareUploadFields(value: UploadFields = {}): UploadFields {
     const get = (key: string) => props[key]?.value;
     for (const key of ['required', 'multiple']) if (get(key) !== undefined && typeof get(key) !== 'boolean') throw new TypeError(`upload ${key} must be boolean`);
     for (const key of ['minFiles', 'maxFiles']) if (get(key) !== undefined && (!Number.isSafeInteger(get(key)) || get(key) < 0 || get(key) > UPLOAD_LIMITS.maxFilesPerField)) throw new TypeError('upload file count must be between zero and 64');
-    const minimum = Math.max(get('required') ? 1 : 0, get('minFiles') ?? 0);
-    const maximum = get('maxFiles') ?? (get('multiple') ? UPLOAD_LIMITS.defaultMultipleCount : 1);
-    if (minimum > maximum || !get('multiple') && maximum > 1) throw new TypeError('invalid upload count range');
+    const { min, max } = uploadCountBounds({ required: get('required'), multiple: get('multiple'), minFiles: get('minFiles'), maxFiles: get('maxFiles') });
+    if (min > max || !get('multiple') && max > 1) throw new TypeError('invalid upload count range');
     const accept = get('accept');
     const hints: string[] = [];
     if (accept !== undefined) {
@@ -88,7 +92,7 @@ export function decodeUploadFields(fields: UploadFields, files: ReadonlyMap<stri
     const selected = files.get(name) ?? [];
     if (field.required && selected.length === 0) issues.push({ field: name, code: 'REQUIRED', message: `${name} is required` });
     if (selected.length < (field.minFiles ?? 0)) issues.push({ field: name, code: 'MIN_FILES', message: `${name} has too few files` });
-    if (selected.length > (field.maxFiles ?? (field.multiple ? UPLOAD_LIMITS.defaultMultipleCount : 1))) issues.push({ field: name, code: 'MAX_FILES', message: `${name} has too many files` });
+    if (selected.length > uploadCountBounds(field).max) issues.push({ field: name, code: 'MAX_FILES', message: `${name} has too many files` });
     if (field.multiple) value[name] = Object.freeze([...selected]);
     else if (selected[0] !== undefined) value[name] = selected[0];
   }

@@ -1,15 +1,16 @@
 import { canonicalJson } from '../contract/canonical-json.ts';
-import { sha256Hex, sourceSha256 } from '../contract/behavior.ts';
+import { sha256Hex } from '../contract/behavior.ts';
 import { ProjectionError, type ProjectionOptions } from '../contract/project.ts';
-import { decodeStrictJson, readBoundedJsonBytes } from '../contract/strict-json.ts';
+import { readContractSnapshot, type ContractSnapshot } from '../contract/json-snapshot.ts';
 import { SUPPORTED_PARSER_PROFILE } from '../contract/types.ts';
 import type { FormReadLimits } from '../runtime/wire.ts';
-import { defineForm } from './definition.ts';
+import { prepareFormOptions } from './form-options.ts';
+import { prepareRichTransport } from './rich-transport.ts';
 import type { FormFields } from './fields.ts';
 import type { FormCollections, PreparedFormCollections } from './collections.ts';
-import { prepareFormTransport, type PreparedFormTransport } from './transport.ts';
-import { assertUploadDomains, prepareUploadFields, type UploadFields } from './uploads.ts';
-import { prepareMultipartLimits, type MultipartLimits } from './multipart.ts';
+import type { PreparedFormTransport } from './transport.ts';
+import type { UploadFields } from './uploads.ts';
+import type { MultipartLimits } from './multipart.ts';
 
 export const WIRE_FORM_FORMAT = 'typehtml-wire-form/1';
 export const RICH_FORM_CHECK_FORMAT = 'typehtml-form-check/1';
@@ -26,11 +27,14 @@ export interface WireFormDefinition {
   readonly protocol?: Readonly<{ requestKey: 'required' }>;
 }
 
-export interface DefinedWireForm {
+export interface DefinedWireForm<Fields extends FormFields = FormFields, Collections extends FormCollections = FormCollections, Uploads extends UploadFields = UploadFields> {
   readonly id: string;
   readonly path: string;
-  readonly definition: WireFormDefinition & Readonly<{
+  readonly definition: Omit<WireFormDefinition, 'collections' | 'uploads'> & Readonly<{
     format: typeof WIRE_FORM_FORMAT;
+    fields: Fields;
+    collections?: Collections;
+    uploads?: Uploads;
     limits: Required<FormReadLimits>;
     multipart?: MultipartLimits;
   }>;
@@ -41,6 +45,12 @@ export interface DefinedWireForm {
 /** The lookup index is regenerated, not duplicated or trusted in JSON artifacts. */
 export type TransportProjection = Omit<PreparedFormTransport, 'byName'>;
 const preparedChecks = new WeakMap<RichFormCheck, PreparedFormTransport>();
+const ownedWireTransport = new WeakMap<DefinedWireForm, ReturnType<typeof prepareRichTransport>>();
+
+/** Only objects created by this module can supply a reusable transport. */
+export function getOwnedWireTransport(form: DefinedWireForm): ReturnType<typeof prepareRichTransport> | undefined {
+  return ownedWireTransport.get(form);
+}
 
 export interface RichFormCheck {
   readonly format: typeof RICH_FORM_CHECK_FORMAT;
@@ -94,33 +104,35 @@ function record(value: unknown, label: string): Record<string, unknown> {
 }
 
 /** Static wire declarations only: no validators, output schema or application imports. */
+export function defineWireForm<const Definition extends WireFormDefinition>(
+  definition: Definition,
+): DefinedWireForm<Definition['fields'],
+  'collections' extends keyof Definition ? NonNullable<Definition['collections']> : Readonly<Record<never, never>>,
+  'uploads' extends keyof Definition ? NonNullable<Definition['uploads']> : Readonly<Record<never, never>>>;
+export function defineWireForm<const Fields extends FormFields, const Collections extends FormCollections = FormCollections, const Uploads extends UploadFields = UploadFields>(
+  definition: WireFormDefinition & Readonly<{ fields: Fields; collections?: Collections; uploads?: Uploads }>,
+): DefinedWireForm<Fields, Collections, Uploads>;
 export function defineWireForm(definition: WireFormDefinition): DefinedWireForm {
   assertJsonData(definition);
   const data = record(definition, 'wire manifest');
   for (const key of Object.keys(data)) if (!['format', 'id', 'path', 'fields', 'collections', 'uploads', 'multipart', 'limits', 'protocol'].includes(key)) throw new TypeError(`unknown wire manifest option: ${key}`);
   if (data.format !== undefined && data.format !== WIRE_FORM_FORMAT) throw new TypeError('unsupported wire manifest format');
-  const uploads = prepareUploadFields(definition.uploads);
-  if (Object.keys(uploads).length > 0 && definition.multipart === undefined) throw new TypeError('uploads require explicit multipart limits');
-  const multipart = definition.multipart === undefined ? undefined : prepareMultipartLimits(definition.multipart);
-  const prepared = prepareFormTransport(definition.fields, definition.collections, { allowEmpty: Object.keys(uploads).length > 0 });
-  assertUploadDomains(prepared, uploads);
-  // Reuse canonical identity/limit validation without exposing or inventing a public output schema.
-  const marker = { type: 'object', additionalProperties: false, required: [], properties: { marker: { type: 'string' } } } as const;
-  const base = defineForm({ id: definition.id, path: definition.path, input: marker, output: marker,
-    ...(definition.limits === undefined ? {} : { limits: definition.limits }),
-    ...(definition.protocol === undefined ? {} : { protocol: definition.protocol }),
-  });
+  const rich = prepareRichTransport(definition, 'uploads require explicit multipart limits');
+  const { transport: prepared, uploads, multipart } = rich;
+  const base = prepareFormOptions(definition);
   const normalized = freezeData({
     format: WIRE_FORM_FORMAT, id: base.id, path: base.path, fields: prepared.fixedDeclarations,
     ...(Object.keys(prepared.collections).length === 0 ? {} : { collections: collectionDefinitions(prepared.collections) }),
     limits: base.limits,
     ...(Object.keys(uploads).length === 0 ? {} : { uploads }),
     ...(multipart === undefined ? {} : { multipart }),
-    ...(base.definition.protocol === undefined ? {} : { protocol: base.definition.protocol }),
+    ...(base.protocol === undefined ? {} : { protocol: base.protocol }),
   } as const);
-  return Object.freeze({ id: base.id, path: base.path, definition: normalized, prepared,
+  const form = Object.freeze({ id: base.id, path: base.path, definition: normalized, prepared,
     behaviorSha256: sha256Hex(new TextEncoder().encode(canonicalJson(normalized))),
   });
+  ownedWireTransport.set(form, Object.freeze(rich));
+  return form;
 }
 
 /** Pick only public wire data; opaque Standard Schema validators are never inspected or called. */
@@ -150,10 +162,13 @@ export function schemaFormWireManifest(form: Readonly<{
 }
 
 export async function loadWireForm(path: string): Promise<Readonly<{ form: DefinedWireForm; sourceSha256: string }>> {
-  const bytes = await readBoundedJsonBytes(path);
-  const data = record(decodeStrictJson(bytes, { integerOnly: true }), 'wire manifest');
+  return wireFormFromSnapshot(await readContractSnapshot(path));
+}
+
+export function wireFormFromSnapshot(snapshot: ContractSnapshot): Readonly<{ form: DefinedWireForm; sourceSha256: string }> {
+  const data = record(snapshot.value, 'wire manifest');
   if (data.format !== WIRE_FORM_FORMAT) throw new TypeError(`expected a ${WIRE_FORM_FORMAT} manifest`);
-  return Object.freeze({ form: defineWireForm(data as unknown as WireFormDefinition), sourceSha256: sourceSha256(bytes) });
+  return Object.freeze({ form: defineWireForm(data as unknown as WireFormDefinition), sourceSha256: snapshot.sourceSha256 });
 }
 
 export function projectWireForm(form: DefinedWireForm, options: ProjectionOptions): RichFormCheck {
@@ -228,5 +243,5 @@ export function validateRichFormCheck(value: unknown): RichFormCheck {
 }
 
 export async function loadRichFormCheck(path: string): Promise<Readonly<{ formCheck: RichFormCheck }>> {
-  return Object.freeze({ formCheck: validateRichFormCheck(decodeStrictJson(await readBoundedJsonBytes(path), { integerOnly: true })) });
+  return Object.freeze({ formCheck: validateRichFormCheck((await readContractSnapshot(path)).value) });
 }

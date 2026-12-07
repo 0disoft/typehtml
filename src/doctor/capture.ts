@@ -1,6 +1,7 @@
 import { lstat, mkdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { sourceSha256 } from '../contract/behavior.ts';
+import { CAPTURE_STATE_ID, marker, redactCapturedHtml, redactionNames } from './capture-redaction.ts';
 import type { DoctorBindingConfig, DoctorConfig, DoctorDocumentConfig, DoctorInputConfig } from './types.ts';
 
 export interface RenderedSnapshotSelection {
@@ -21,6 +22,22 @@ export interface RenderedCollection {
   readonly format: 'typehtml-rendered-snapshots/1';
   readonly applicationCompleteness: 'not-evaluated';
   readonly snapshots: readonly RenderedSnapshot[];
+}
+
+export interface SelectedSnapshot extends RenderedSnapshot {
+  readonly capture: Readonly<{ httpStatus: number; controls: number }>;
+}
+
+export interface SelectedRenderedCollection {
+  readonly format: 'typehtml-rendered-snapshots/2';
+  readonly applicationCompleteness: 'not-evaluated';
+  readonly redactedFields: readonly string[];
+  readonly snapshots: readonly SelectedSnapshot[];
+}
+
+export interface CollectSelectedHtmlOptions extends CollectRenderedHtmlOptions {
+  readonly selections: readonly (RenderedSnapshotSelection & Readonly<{ expectedStatus: number }>)[];
+  readonly redactFields?: readonly string[];
 }
 
 export interface CollectRenderedHtmlOptions {
@@ -61,9 +78,10 @@ function validateOrigins(origins: readonly string[]): ReadonlySet<string> {
   return result;
 }
 
-async function boundedHtml(response: Response, maxBytes: number, signal: AbortSignal, assertActive: () => void): Promise<string> {
+export async function boundedHtml(response: Response, maxBytes: number, signal: AbortSignal, assertActive: () => void, expectedStatus?: number): Promise<string> {
   try {
-    if (!response.ok) throw new Error(`capture HTTP ${response.status}`);
+    if (expectedStatus !== undefined && response.status !== expectedStatus) throw new TypeError(`capture did not return declared HTTP ${expectedStatus}`);
+    if (expectedStatus === undefined && !response.ok) throw new Error(`capture HTTP ${response.status}`);
     const contentType = response.headers.get('content-type') ?? '';
     if (!/^text\/html(?:\s*;|$)/i.test(contentType)) throw new TypeError('capture response must be text/html');
     for (const charset of contentType.matchAll(/;\s*charset\s*=\s*"?([^";\s]+)/gi)) {
@@ -100,7 +118,7 @@ async function boundedHtml(response: Response, maxBytes: number, signal: AbortSi
   }
 }
 
-async function captureOne(selection: RenderedSnapshotSelection, callbacks: CaptureCallbacks, limits: CaptureLimits, parent: AbortSignal): Promise<RenderedSnapshot> {
+async function captureOne(selection: RenderedSnapshotSelection, callbacks: CaptureCallbacks, limits: CaptureLimits, parent: AbortSignal, expectedStatus?: number): Promise<RenderedSnapshot> {
   const controller = new AbortController();
   const signal = AbortSignal.any([parent, controller.signal]);
   const deadline = performance.now() + limits.timeoutMs;
@@ -124,7 +142,10 @@ async function captureOne(selection: RenderedSnapshotSelection, callbacks: Captu
       try {
         assertActive();
         if (rendered instanceof Response && rendered.url !== '' && new URL(rendered.url).origin !== new URL(selection.url).origin) throw new TypeError('capture response origin changed');
-        const html = typeof rendered === 'string' ? rendered : await boundedHtml(rendered, limits.maxBytes, signal, assertActive);
+        if (expectedStatus !== undefined && typeof rendered === 'string' && expectedStatus !== 200) {
+          throw new TypeError('non-200 selected states require a Response with the declared status');
+        }
+        const html = typeof rendered === 'string' ? rendered : await boundedHtml(rendered, limits.maxBytes, signal, assertActive, expectedStatus);
         assertActive();
         if (Buffer.byteLength(html) > limits.maxBytes) throw new RangeError('capture HTML exceeds maxBytes');
         if (new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(new TextEncoder().encode(html)) !== html) throw new TypeError('capture HTML contains invalid Unicode');
@@ -149,6 +170,49 @@ async function captureOne(selection: RenderedSnapshotSelection, callbacks: Captu
 
 /** Collect explicit rendered states with bounded fan-out; never discovers routes or executes scripts. */
 export async function collectRenderedHtml(options: CollectRenderedHtmlOptions): Promise<RenderedCollection> {
+  return Object.freeze({ format: 'typehtml-rendered-snapshots/1', applicationCompleteness: 'not-evaluated',
+    snapshots: await collectSnapshots(options) });
+}
+
+/** Collect explicitly selected HTTP states and redact control values before exposing or writing HTML. */
+export function collectSelectedHtml(options: CollectSelectedHtmlOptions): Promise<SelectedRenderedCollection> {
+  return collectRedactedHtml(options);
+}
+
+export async function collectRedactedHtml(options: CollectSelectedHtmlOptions, framework?: 'hono' | 'astro' | 'sveltekit'): Promise<SelectedRenderedCollection> {
+  const fields = redactionNames(options.redactFields);
+  const maxBytes = options.maxBytes ?? DEFAULTS.maxBytes;
+  const maxTotalBytes = options.maxTotalBytes ?? DEFAULTS.maxTotalBytes;
+  const statuses = new Map(options.selections.map(({ id, expectedStatus }) => {
+    if (!Number.isSafeInteger(expectedStatus) || (framework === undefined
+      ? expectedStatus !== 200 && expectedStatus !== 422 : expectedStatus < 200 || expectedStatus > 499)) {
+      throw new TypeError(framework === undefined ? 'capture expectedStatus must be 200 or 422' : 'capture expectedStatus must be between 200 and 499');
+    }
+    return [id, expectedStatus];
+  }));
+  const raw = await collectSnapshots(options, statuses);
+  let totalBytes = 0;
+  const snapshots = raw.map((snapshot) => {
+    const redacted = redactCapturedHtml(snapshot.html, fields);
+    const size = Buffer.byteLength(redacted.html);
+    totalBytes += size;
+    if (size > maxBytes || totalBytes > maxTotalBytes) throw new RangeError('redacted capture exceeds byte limits');
+    const url = new URL(snapshot.document.documentUrl);
+    for (const field of fields) if (url.searchParams.has(field)) url.searchParams.set(field, marker);
+    const httpStatus = statuses.get(snapshot.id)!;
+    const provenance = framework === undefined ? '' : `; framework:${framework}; original-http-status:${httpStatus}`;
+    return Object.freeze({ ...snapshot, html: redacted.html, sha256: sourceSha256(Buffer.from(redacted.html)),
+      capture: Object.freeze({ httpStatus, controls: redacted.controls }),
+      document: Object.freeze({ ...snapshot.document, documentUrl: url.href, sourceKind: 'redacted-snapshot' as const,
+        executionAssumption: `${snapshot.document.executionAssumption}${provenance}; redacted-fields:${JSON.stringify(fields)}; value-dependent-constraints-not-evaluated`,
+      }),
+    });
+  });
+  return Object.freeze({ format: 'typehtml-rendered-snapshots/2', applicationCompleteness: 'not-evaluated',
+    redactedFields: fields, snapshots: Object.freeze(snapshots) });
+}
+
+async function collectSnapshots(options: CollectRenderedHtmlOptions, statuses?: ReadonlyMap<string, number>): Promise<readonly RenderedSnapshot[]> {
   const callbacks: CaptureCallbacks = Object.freeze({ render: options.render, fetch: options.fetch ?? globalThis.fetch, receiver: options });
   const limits = { ...DEFAULTS };
   for (const key of Object.keys(DEFAULTS) as (keyof typeof DEFAULTS)[]) {
@@ -158,12 +222,14 @@ export async function collectRenderedHtml(options: CollectRenderedHtmlOptions): 
   if (options.selections.length === 0 || options.selections.length > limits.maxSnapshots) throw new RangeError('capture selection count exceeds bounds');
   const ids = new Set<string>();
   const selections = options.selections.map((item) => {
-    if (!/^[A-Za-z][A-Za-z0-9_-]{0,100}$/.test(item.id) || ids.has(item.id.toLowerCase())) throw new TypeError('capture ids must be unique safe filenames');
+    if (!CAPTURE_STATE_ID.test(item.id) || ids.has(item.id.toLowerCase())) throw new TypeError('capture ids must be unique safe filenames');
     ids.add(item.id.toLowerCase());
     const url = new URL(item.url);
     if (!origins.has(url.origin) || url.username || url.password || url.hash) throw new TypeError('capture URL is outside the allowed origin profile');
     if (item.bindings.length === 0) throw new TypeError('capture requires explicit form bindings for every state');
-    return Object.freeze({ id: item.id, url: url.href, bindings: Object.freeze(item.bindings.map((binding) => Object.freeze({ ...binding }))) });
+    return Object.freeze({ id: item.id, url: url.href, bindings: Object.freeze(item.bindings.map((binding) => Object.freeze({
+      ...binding, ...(binding.additionalActionIds === undefined ? {} : { additionalActionIds: Object.freeze([...binding.additionalActionIds]) }),
+    }))) });
   });
   const controller = new AbortController();
   const signal = options.signal === undefined ? controller.signal : AbortSignal.any([options.signal, controller.signal]);
@@ -176,7 +242,7 @@ export async function collectRenderedHtml(options: CollectRenderedHtmlOptions): 
       const index = next++;
       const selection = selections[index];
       if (!selection) return;
-      const snapshot = await captureOne(selection, callbacks, limits, signal);
+      const snapshot = await captureOne(selection, callbacks, limits, signal, statuses?.get(selection.id));
       totalBytes += Buffer.byteLength(snapshot.html);
       if (totalBytes > limits.maxTotalBytes) throw new RangeError('capture HTML exceeds maxTotalBytes');
       snapshots[index] = snapshot;
@@ -184,13 +250,22 @@ export async function collectRenderedHtml(options: CollectRenderedHtmlOptions): 
   };
   try { await Promise.all(Array.from({ length: Math.min(limits.concurrency, selections.length) }, worker)); }
   catch (error) { controller.abort(error); throw error; }
-  return Object.freeze({ format: 'typehtml-rendered-snapshots/1', applicationCompleteness: 'not-evaluated', snapshots: Object.freeze(snapshots) });
+  return Object.freeze(snapshots);
 }
 
 /** Write only to a new directory, staged atomically; never overwrites application or source files. */
-export async function writeRenderedCollection(collection: RenderedCollection, options: Readonly<{
-  directory: string; root: string; inputs: readonly DoctorInputConfig[];
-}>): Promise<Readonly<{ configPath: string; config: DoctorConfig }>> {
+export interface CaptureWriteOptions {
+  directory: string; root: string; inputs: readonly DoctorInputConfig[]; verifyEvidence?: boolean;
+}
+export const SUBMISSION_FIXTURE_FILE = 'submission-fixture.json';
+
+export function writeRenderedCollection(collection: RenderedCollection | SelectedRenderedCollection, options: Readonly<CaptureWriteOptions>) {
+  return writeCaptureBundle(collection, options);
+}
+
+export async function writeCaptureBundle(collection: RenderedCollection | SelectedRenderedCollection, options: Readonly<CaptureWriteOptions>,
+  submissionReport?: string,
+): Promise<Readonly<{ configPath: string; config: DoctorConfig }>> {
   const root = resolve(options.root);
   const directory = resolve(options.directory);
   const rel = relative(root, directory);
@@ -200,22 +275,35 @@ export async function writeRenderedCollection(collection: RenderedCollection, op
   const realRoot = await realpath(root);
   const realRel = relative(realRoot, realParent);
   if (realRel === '..' || realRel.startsWith('..\\') || realRel.startsWith('../') || isAbsolute(realRel)) throw new TypeError('capture directory resolves outside Doctor root');
-  for (const snapshot of collection.snapshots) {
-    if (!/^[A-Za-z][A-Za-z0-9_-]{0,100}$/.test(snapshot.id) || snapshot.document.path !== `${snapshot.id}.html`) throw new TypeError('invalid captured snapshot filename');
-  }
+  if (options.verifyEvidence && collection.format !== 'typehtml-rendered-snapshots/2') throw new TypeError('Doctor evidence requires redacted capture metadata');
+  const documents = collection.snapshots.map((snapshot): DoctorDocumentConfig => {
+    if (!CAPTURE_STATE_ID.test(snapshot.id) || snapshot.document.path !== `${snapshot.id}.html`) throw new TypeError('invalid captured snapshot filename');
+    const document = { ...snapshot.document, path: join(rel, snapshot.document.path) };
+    if (!options.verifyEvidence || collection.format !== 'typehtml-rendered-snapshots/2' || !('capture' in snapshot)) return document;
+    return { ...document, captureEvidence: {
+      metadata: join(rel, 'capture-metadata.json'), stateId: snapshot.id, expectedStatus: snapshot.capture.httpStatus,
+      redactFields: collection.redactedFields.filter((field) => field !== '_bc_csrf' && field !== '_bc_request'), required: false,
+    } };
+  });
   const config: DoctorConfig = {
     format: 'boundary-doctor/0.5-draft', root, inputs: options.inputs.map((input) => ({ ...input })),
-    documents: collection.snapshots.map((snapshot) => ({ ...snapshot.document, path: join(rel, snapshot.document.path) })),
+    documents,
     releaseRequiresCompleteDeclaredBoundary: true, releaseRequiredRuleGroups: ['binding', 'target', 'supply', 'cardinality'],
   };
   const stage = join(dirname(directory), `.typehtml-capture-${crypto.randomUUID()}`);
   await mkdir(stage);
   try {
     for (const snapshot of collection.snapshots) await writeFile(join(stage, snapshot.document.path), snapshot.html, { flag: 'wx' });
+    if (collection.format === 'typehtml-rendered-snapshots/2') {
+      const { format, applicationCompleteness, redactedFields } = collection;
+      const snapshots = collection.snapshots.map(({ id, sha256, document, capture }) => ({ id, sha256, url: document.documentUrl, ...capture }));
+      await writeFile(join(stage, 'capture-metadata.json'), JSON.stringify({ format, applicationCompleteness, redactedFields, snapshots }, null, 2), { flag: 'wx' });
+    }
     await writeFile(join(stage, 'doctor.config.json'), JSON.stringify({ ...config, audit: {
       releaseRequiresCompleteDeclaredBoundary: config.releaseRequiresCompleteDeclaredBoundary,
       releaseRequiredRuleGroups: config.releaseRequiredRuleGroups,
     } }, null, 2), { flag: 'wx' });
+    if (submissionReport !== undefined) await writeFile(join(stage, SUBMISSION_FIXTURE_FILE), submissionReport, { flag: 'wx' });
     // rename cannot replace a nonempty directory. Refuse even an existing empty target explicitly.
     try { await lstat(directory); throw new Error('capture output directory already exists'); }
     catch (error) { if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error; }

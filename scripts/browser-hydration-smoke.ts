@@ -11,6 +11,14 @@ const node = Bun.which('node');
 const npmPath = Bun.which(process.platform === 'win32' ? 'npm.cmd' : 'npm');
 if (!node || !npmPath) throw new Error('Node/npm required');
 const npm = process.platform === 'win32' ? [node, join(dirname(npmPath), 'node_modules/npm/bin/npm-cli.js')] : [npmPath];
+const args = process.argv.slice(2);
+const enginesFlag = args.indexOf('--engines');
+const selected = enginesFlag === -1 ? 'chrome' : args[enginesFlag + 1] ?? '';
+const engines = selected.split(',');
+const flags = args.filter((_, index) => enginesFlag === -1 || index !== enginesFlag && index !== enginesFlag + 1);
+if (flags.length > 1 || flags.some((flag) => flag !== '--install') || new Set(engines).size !== engines.length || engines.some((engine) => !['chrome', 'firefox', 'webkit'].includes(engine))) {
+  throw new Error('usage: bun scripts/browser-hydration-smoke.ts [--engines chrome,firefox,webkit] [--install]');
+}
 const parent = resolve(tmpdir());
 const fixture = await mkdtemp(join(parent, 'typehtml-browser-'));
 async function run(command: string[], timeoutMs = 120_000, mode = 'development'): Promise<string> {
@@ -27,8 +35,15 @@ async function main(): Promise<void> {
   const reports = [];
   try {
     await writeFile(join(fixture, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
+    const localArchive = `./${basename(artifact)}`;
+    await copyFile(artifact, join(fixture, localArchive));
     console.log('Installing disposable browser/hydration dependencies...');
-    await run([...npm, 'install', artifact, 'react@19', 'react-dom@19', 'svelte@5', 'playwright@1', 'axe-core@4', '--ignore-scripts', '--no-audit', '--no-fund']);
+    await run([...npm, 'install', localArchive, 'react@19', 'react-dom@19', 'svelte@5', 'playwright@1', 'axe-core@4', '--ignore-scripts', '--no-audit', '--no-fund'], 360_000);
+    const managedEngines = engines.filter((engine) => engine !== 'chrome');
+    if (flags.includes('--install') && managedEngines.length > 0) {
+      console.log(`Installing Playwright ${managedEngines.join(' and ')}...`);
+      await run([node!, 'node_modules/playwright/cli.js', 'install', ...managedEngines], 360_000);
+    }
     const api = await import(pathToFileURL(join(fixture, 'node_modules/@0disoft/typehtml/dist/index.js')).href);
     const identity = { '~standard': { version: 1, vendor: 'browser-fixture', validate: (value: unknown) => ({ value }) } };
     const form = api.defineSchemaForm({ id: 'edit', path: '/submit', fields: {
@@ -57,10 +72,12 @@ async function main(): Promise<void> {
         const built = await Bun.build({ entrypoints: [join(fixture, `${framework}-client.mjs`)], outdir: fixture, naming: `${framework}.js`, target: 'browser', format: 'esm', define: { 'process.env.NODE_ENV': JSON.stringify(mode) } });
         if (!built.success) throw new AggregateError(built.logs, `${framework} browser build`);
       }
-      const report = JSON.parse(await run([node!, ...(mode === 'development' ? ['--conditions=development'] : []), 'probe.mjs'], 90_000, mode));
-      if (report.status !== 'passed' || report.versions['@0disoft/typehtml'] !== metadata.version) throw new Error('browser probe did not verify the current package');
-      reports.push({ mode, ...report });
-      console.log(`${mode}: React/Svelte hydration and accessibility passed`);
+      for (const engine of engines) {
+        const report = JSON.parse(await run([node!, ...(mode === 'development' ? ['--conditions=development'] : []), 'probe.mjs', engine], 90_000, mode));
+        if (report.status !== 'passed' || report.versions['@0disoft/typehtml'] !== metadata.version) throw new Error('browser probe did not verify the current package');
+        reports.push({ mode, engine, ...report });
+        console.log(`${mode}/${engine}: React/Svelte hydration and accessibility passed`);
+      }
     }
   } finally {
     const scope = relative(parent, resolve(fixture));

@@ -1,10 +1,12 @@
 export * from './types.ts';
 export * from './html.ts';
-export * from './config.ts';
-export * from './analyze.ts';
+export { DoctorConfigError, MAX_DOCUMENT_BYTES, MAX_TOTAL_DOCUMENT_BYTES, loadDoctorConfig, readConfiguredDocument } from './config.ts';
+export { configErrorReport, runDoctor, runDoctorEvidence } from './analyze.ts';
 export { DEFAULT_ANALYSIS_LIMITS } from './budget.ts';
 export type { AnalysisLimits } from './budget.ts';
-export * from './capture.ts';
+export { collectRenderedHtml, collectSelectedHtml, writeRenderedCollection,
+  type RenderedSnapshotSelection, type RenderedSnapshot, type RenderedCollection, type CollectRenderedHtmlOptions,
+  type SelectedSnapshot, type SelectedRenderedCollection, type CollectSelectedHtmlOptions } from './capture.ts';
 export * from './format.ts';
 export * from './watch.ts';
 export * from './lsp.ts';

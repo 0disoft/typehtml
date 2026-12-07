@@ -10,6 +10,8 @@ export const DEFAULT_ANALYSIS_LIMITS: AnalysisLimits = Object.freeze({
   maxPaths: 1000, maxControlVisits: 100_000, maxSubmissionBytes: 4 * 1024 * 1024,
 });
 
+export type AnalysisCost = Readonly<{ paths: number; controls: number; submissions: number; bytes: number }>;
+
 /** Measures owned plain JSON without building the expanded report string. */
 function jsonBytes(value: unknown, available: number, sizes: WeakMap<object, number>, active: WeakSet<object>): number {
   if (available < 0) return Infinity;
@@ -75,6 +77,30 @@ export class AnalysisBudget {
 
   get exhausted(): boolean { return this.stoppedBy !== null; }
   get reason(): keyof AnalysisLimits | null { return this.stoppedBy; }
+
+  checkpoint(): AnalysisCost {
+    return { paths: this.paths, controls: this.controlVisits, submissions: this.submissions,
+      bytes: this.submissionBytes - 2 - Math.max(0, this.submissions - 1) };
+  }
+
+  since(start: AnalysisCost): AnalysisCost {
+    const end = this.checkpoint();
+    return { paths: end.paths - start.paths, controls: end.controls - start.controls,
+      submissions: end.submissions - start.submissions, bytes: end.bytes - start.bytes };
+  }
+
+  /** On failure leave the budget untouched so the live binding stops at its exact original boundary. */
+  replay(cost: AnalysisCost): boolean {
+    const commas = cost.submissions - (this.submissions === 0 && cost.submissions > 0 ? 1 : 0);
+    if (this.exhausted || this.paths + cost.paths > this.limits.maxPaths ||
+        this.controlVisits + cost.controls > this.limits.maxControlVisits ||
+        this.submissionBytes + cost.bytes + commas > this.limits.maxSubmissionBytes) return false;
+    this.paths += cost.paths;
+    this.controlVisits += cost.controls;
+    this.submissions += cost.submissions;
+    this.submissionBytes += cost.bytes + commas;
+    return true;
+  }
 
   private stop(reason: keyof AnalysisLimits): false {
     this.stoppedBy = reason;

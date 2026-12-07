@@ -112,6 +112,8 @@ describe('bounded object row collections', () => {
     expect(getSchemaFieldProps(form, 'items[0].quantity', { state })['aria-describedby']).toBe(`${id}-error`);
     const duplicateKeys = createFormState({ 'items[0].rowId': 'same', 'items[1].rowId': 'same' }, []);
     expect(getSchemaFieldId(form, 'items[0].quantity', duplicateKeys)).not.toBe(getSchemaFieldId(form, 'items[1].quantity', duplicateKeys));
+    const customState = { ...state, rawValues: Object.create({ 'items[0].rowId': 'first' }) };
+    expect(getSchemaFieldId(form, 'items[0].quantity', customState)).toBe(id);
   });
 
   test('typed row helpers preserve member names and stable DOM identity across reorder', () => {

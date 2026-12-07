@@ -1,3 +1,5 @@
+import { readUpTo } from '../file-bytes.ts';
+
 export type JsonPrimitive = null | boolean | number | string;
 export type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue };
 export type JsonObject = { [key: string]: JsonValue };
@@ -358,17 +360,11 @@ export async function readBoundedJsonBytes(
   }
   const handle = await open(path, "r");
   try {
-    const buffer = Buffer.alloc(maxBytes + 1);
-    let bytesRead = 0;
-    while (bytesRead < buffer.byteLength) {
-      const result = await handle.read(buffer, bytesRead, buffer.byteLength - bytesRead, bytesRead);
-      if (result.bytesRead === 0) break;
-      bytesRead += result.bytesRead;
-    }
-    if (bytesRead > maxBytes) {
+    const bytes = await readUpTo(handle, maxBytes + 1);
+    if (bytes.length > maxBytes) {
       throw new StrictJsonError("JSON_TOO_LARGE");
     }
-    return buffer.subarray(0, bytesRead);
+    return bytes;
   } finally {
     await handle.close();
   }

@@ -1,8 +1,10 @@
 import { generateContractArtifacts, generateSchemaType } from './contract/generate.ts';
-import { loadBoundaryContract } from './contract/load.ts';
-import { readStrictJson } from './contract/strict-json.ts';
-import { FORM_FORMAT, loadForm, projectForm } from './form/index.ts';
-import { WIRE_FORM_FORMAT, loadWireForm, projectWireForm } from './form/wire-manifest.ts';
+import { boundaryFromSnapshot } from './contract/load.ts';
+import { readContractSnapshot } from './contract/json-snapshot.ts';
+import { FORM_FORMAT } from './form/definition.ts';
+import { formFromSnapshot, projectForm } from './form/manifest.ts';
+import { WIRE_FORM_FORMAT, wireFormFromSnapshot, projectWireForm } from './form/wire-manifest.ts';
+import type { InputDigestSink } from './contract/behavior.ts';
 
 export interface ArtifactBundle {
   readonly sourceSha256: string;
@@ -12,10 +14,10 @@ export interface ArtifactBundle {
 const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
 
 /** Static data artifacts only. Neither manifest format imports application code. */
-export async function createArtifactBundle(sourcePath: string, sourceLabel: string): Promise<ArtifactBundle> {
-  const value = await readStrictJson(sourcePath, { integerOnly: true });
-  if (value !== null && typeof value === 'object' && !Array.isArray(value) && value.format === WIRE_FORM_FORMAT) {
-    const loaded = await loadWireForm(sourcePath);
+export async function createArtifactBundle(sourcePath: string, sourceLabel: string, onInput?: InputDigestSink): Promise<ArtifactBundle> {
+  const snapshot = await readContractSnapshot(sourcePath, onInput);
+  if (snapshot.format === WIRE_FORM_FORMAT) {
+    const loaded = wireFormFromSnapshot(snapshot);
     const projection = projectWireForm(loaded.form, { sourcePath: sourceLabel, sourceSha256: loaded.sourceSha256 });
     const header = `// GENERATED from ${sourceLabel}; do not edit.\n// Source SHA256: ${loaded.sourceSha256}\n`;
     const definition = `${header}import { defineWireForm } from '@0disoft/typehtml';\n\n// Static transport data only. Bind real input/output validators with defineSchemaForm.\nexport const wireForm = defineWireForm(${JSON.stringify(loaded.form.definition, null, 2)} as const);\n`;
@@ -24,8 +26,8 @@ export async function createArtifactBundle(sourcePath: string, sourceLabel: stri
       ['contract-digests.generated.json', json({ format: 'typehtml-wire-form-digests/1', sourceSha256: loaded.sourceSha256, behaviorSha256: loaded.form.behaviorSha256 })],
     ]) };
   }
-  if (value !== null && typeof value === 'object' && !Array.isArray(value) && value.format === FORM_FORMAT) {
-    const loaded = await loadForm(sourcePath);
+  if (snapshot.format === FORM_FORMAT) {
+    const loaded = formFromSnapshot(snapshot);
     const projection = projectForm(loaded.form, { sourcePath: sourceLabel, sourceSha256: loaded.sourceSha256 });
     const header = `// GENERATED from ${sourceLabel}; do not edit.\n// Source SHA256: ${loaded.sourceSha256}\n`;
     const types = header + generateSchemaType('FormInput', loaded.form.input.schema, '/input') +
@@ -37,7 +39,7 @@ export async function createArtifactBundle(sourcePath: string, sourceLabel: stri
       ['contract-digests.generated.json', json({ format: 'typehtml-form-digests/1', sourceSha256: loaded.sourceSha256, behaviorSha256: loaded.form.behaviorSha256 })],
     ]) };
   }
-  const loaded = await loadBoundaryContract(sourcePath);
+  const loaded = boundaryFromSnapshot(snapshot);
   const artifacts = generateContractArtifacts(loaded, { sourcePath: sourceLabel, sourceSha256: loaded.sourceSha256 });
   return { sourceSha256: loaded.sourceSha256, files: new Map([
     ['order-contract.ts', artifacts.types], ['form-check.generated.json', json(artifacts.formCheck)],

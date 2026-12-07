@@ -1,10 +1,14 @@
 import { mkdir, mkdtemp, open, readdir, rename, rm, rmdir, writeFile, lstat } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import { VERSION } from './version.ts';
+import { bindSchemaForm } from './form/schema-form.ts';
+import { defineNativeFormView } from './form/native-view.ts';
+import { createFormState } from './form/state.ts';
+import { defineWireForm, WIRE_FORM_FORMAT } from './form/wire-manifest.ts';
 
 export type PackageManager = 'bun' | 'npm';
 export type StarterRuntime = 'bun' | 'node';
-export type InitOptions = Readonly<{ directory: string; packageManager?: PackageManager; packageSource?: string; runtime?: StarterRuntime }>;
+export type InitOptions = Readonly<{ directory: string; packageManager?: PackageManager; packageSource?: string; runtime?: StarterRuntime; profile?: 'plain' | 'rich' }>;
 export type InitResult = Readonly<{
   format: 'typehtml-init/1';
   status: 'created';
@@ -27,6 +31,7 @@ export async function initProject(options: InitOptions): Promise<InitResult> {
   if (packageManager !== 'bun' && packageManager !== 'npm') throw new Error('package manager must be bun or npm');
   const runtime = options.runtime ?? 'bun';
   if (runtime !== 'bun' && runtime !== 'node') throw new Error('runtime must be bun or node');
+  if (options.profile !== undefined && options.profile !== 'plain' && options.profile !== 'rich') throw new Error('profile must be plain or rich');
   let existed = false;
   try {
     const info = await lstat(directory);
@@ -38,7 +43,7 @@ export async function initProject(options: InitOptions): Promise<InitResult> {
   }
   const archive = options.packageSource === undefined ? undefined : await readPackageSource(options.packageSource);
   const files: Readonly<Record<string, string | Uint8Array>> = {
-    ...starterFiles(directory, packageManager, runtime, archive !== undefined),
+    ...starterFiles(directory, packageManager, runtime, archive !== undefined, options.profile === 'rich'),
     ...(archive === undefined ? {} : { [VENDORED_PACKAGE]: archive }),
   };
   await mkdir(parent, { recursive: true });
@@ -103,16 +108,19 @@ async function readPackageSource(source: string): Promise<Uint8Array> {
   }
 }
 
-function starterFiles(directory: string, packageManager: PackageManager, runtime: StarterRuntime, vendored = false): Readonly<Record<string, string>> {
+function starterFiles(directory: string, packageManager: PackageManager, runtime: StarterRuntime, vendored: boolean, rich: boolean): Readonly<Record<string, string>> {
   const name = basename(directory).toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^[-_]+|[-_]+$/g, '') || 'typehtml-app';
   const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
   const generate = 'typehtml generate --form form.json --out-dir generated --root .';
+  const generatePreview = 'typehtml generate --form preview.form.json --out-dir generated-preview --root .';
   const run = `${packageManager} run`;
   const scripts = {
     dev: runtime === 'bun' ? 'bun run generate && bun server.ts' : `${run} build && node build/server.js`,
     start: runtime === 'bun' ? 'bun run generate && bun server.ts' : `${run} build && node build/server.js`,
     ...(runtime === 'node' ? { build: `${run} generate && tsc` } : {}),
-    generate, 'generate:check': `${generate} --check`, typecheck: 'tsc --noEmit',
+    generate: rich ? `${generate} && ${generatePreview}` : generate,
+    'generate:check': rich ? `${generate} --check && ${generatePreview} --check` : `${generate} --check`,
+    typecheck: 'tsc --noEmit',
     doctor: 'typehtml doctor --config doctor.config.json',
     check: `${run} generate:check && ${run} typecheck && ${run} doctor`,
   };
@@ -127,22 +135,27 @@ function starterFiles(directory: string, packageManager: PackageManager, runtime
       moduleResolution: runtime === 'bun' ? 'bundler' : 'NodeNext',
       lib: ['ES2022', 'DOM', 'DOM.Iterable'], types: [runtime === 'bun' ? 'bun' : 'node'], strict: true, skipLibCheck: true,
       ...(runtime === 'bun' ? { noEmit: true, allowImportingTsExtensions: true } : { outDir: 'build', rootDir: '.', rewriteRelativeImportExtensions: true }),
-    }, include: ['server.ts', 'app.ts', 'generated/**/*.ts'] }),
-    'form.json': json({ format: 'typehtml-form/1', id: 'greeting.create', path: '/greet', input: {
+    }, include: ['server.ts', 'app.ts', 'generated/**/*.ts', ...(rich ? ['generated-preview/**/*.ts'] : [])] }),
+    'form.json': json(rich ? RICH_MANIFEST : { format: 'typehtml-form/1', id: 'greeting.create', path: '/greet', input: {
       type: 'object', additionalProperties: false, required: ['name', 'quantity'], properties: {
         name: { type: 'string', minLength: 1, maxLength: 80 }, quantity: { type: 'integer', minimum: 1, maximum: 20 },
       },
     }, output: { type: 'object', additionalProperties: false, required: ['message'], properties: { message: { type: 'string', minLength: 1, maxLength: 200 } } } }),
-    'doctor.config.json': json({ format: 'boundary-doctor/0.5-draft', root: '.', inputs: [{ kind: 'form-projection', path: 'generated/form-check.generated.json' }], documents: [{
+    ...(rich ? { 'preview.form.json': json(RICH_PREVIEW) } : {}),
+    'doctor.config.json': json({ format: 'boundary-doctor/0.5-draft', root: '.', inputs: [
+      { kind: 'form-projection', path: 'generated/form-check.generated.json' },
+      ...(rich ? [{ kind: 'form-projection', path: 'generated-preview/form-check.generated.json' }] : []),
+    ], documents: [{
       path: 'index.html', documentUrl: 'http://127.0.0.1:3000/', sourceKind: 'template-snapshot', executionAssumption: 'native-no-script-by-example', bindings: [{
-        formId: 'greeting', actionId: 'greeting.create', required: true, submitterPolicy: 'enumerate-native', constraintMismatchSeverity: 'warning',
+        formId: rich ? RICH_MANIFEST.id : 'greeting', actionId: 'greeting.create', required: true, submitterPolicy: 'enumerate-native', constraintMismatchSeverity: 'warning',
+        ...(rich ? { additionalActionIds: [RICH_PREVIEW.id] } : {}),
       }],
     }] }),
-    'index.html': INDEX_HTML,
-    'app.ts': APP_TS,
+    'index.html': rich ? richSnapshot() : INDEX_HTML,
+    'app.ts': starterApp(rich),
     'server.ts': runtime === 'bun' ? BUN_SERVER_TS : NODE_SERVER_TS,
     '.gitignore': 'node_modules/\nbuild/\n.env\n.env.*\n.DS_Store\n',
-    'README.md': `# ${name}\n\nA native HTML form using TypeHTML. ${runtime === 'bun' ? 'Bun 1.4+' : 'Node.js 22+'} runs the server; ${packageManager} installs dependencies and runs the scripts.\n\n\`\`\`sh\n${packageManager} install\n${packageManager} run generate\n${packageManager} run check\n${packageManager} run dev\n\`\`\`\n\nOpen http://127.0.0.1:3000/. Set PORT and ALLOWED_ORIGIN together when changing the local address.\n\nEdit form.json as the single source of input/output constraints. Run generate after schema changes. The check command verifies generated artifacts, TypeScript, and the HTML contract. Doctor compares index.html with the generated form projection; it does not test authentication or database behavior.\n\n${runtime === 'node' ? 'The build command compiles TypeScript to ESM JavaScript in build/. The Node server runs this JavaScript and does not require native TypeScript stripping.\n\n' : ''}The local example uses anonymous in-memory sessions and synchronizer CSRF tokens. It has no user accounts, persistent storage, transaction coordinator, or idempotency protection. Connect real application ports before handling durable writes. The server binds to 127.0.0.1.\n`,
+    'README.md': `# ${name}\n\nA native HTML form using TypeHTML. ${runtime === 'bun' ? 'Bun 1.4+' : 'Node.js 22+'} runs the server; ${packageManager} installs dependencies and runs the scripts.\n\n\`\`\`sh\n${packageManager} install\n${packageManager} run generate\n${packageManager} run check\n${packageManager} run dev\n\`\`\`\n\nOpen http://127.0.0.1:3000/. Set PORT and ALLOWED_ORIGIN together when changing the local address.\n\n${rich ? 'Edit form.json and preview.form.json together for shared wire fields. Edit app.ts for Standard Schema validation. Run generate after wire changes and keep the index.html snapshot up to date for Doctor. Click Preview greeting with a whitespace-only name to see the same page with an HTML 422 error and both submit buttons. Follow the error link, correct the name, and submit again. Doctor checks the declared wire format and snapshot structure.' : 'Edit form.json as the single source of input/output constraints. Run generate after schema changes. The check command verifies generated artifacts, TypeScript, and the HTML contract. Doctor compares index.html with the generated form projection; it does not test authentication or database behavior.'}\n\n${runtime === 'node' ? 'The build command compiles TypeScript to ESM JavaScript in build/. The Node server runs this JavaScript and does not require native TypeScript stripping.\n\n' : ''}The local example uses anonymous in-memory sessions and synchronizer CSRF tokens. It has no user accounts, persistent storage, transaction coordinator, or idempotency protection. Connect real application ports before handling durable writes. The server binds to 127.0.0.1.\n`,
   };
 }
 
@@ -161,8 +174,90 @@ const INDEX_HTML = `<!doctype html>
 </form></main></body></html>
 `;
 
-const APP_TS = `import { createFormHandler } from '@0disoft/typehtml';
+const RICH_MANIFEST = { format: WIRE_FORM_FORMAT, id: 'greeting.create', path: '/greet', fields: {
+  'contact.name': { type: 'string', required: true, minLength: 1, maxLength: 80 },
+  quantity: { type: 'integer', required: true, minimum: 1, maximum: 20 },
+} } as const;
+const RICH_PREVIEW = { ...RICH_MANIFEST, id: 'greeting.preview', path: '/preview' } as const;
+const RICH_LABELS = { 'contact.name': { label: 'Name' }, quantity: { label: 'Quantity' } };
+const RICH_HTML = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>TypeHTML starter</title></head>
+<body><main><h1>TypeHTML starter</h1>
+<!-- typehtml:form -->
+</main></body></html>
+`;
+
+function richSnapshot(): string {
+  const identity = { '~standard': { version: 1 as const, vendor: 'typehtml-starter', validate: (value: unknown) => ({ value }) } };
+  const form = bindSchemaForm(defineWireForm(RICH_MANIFEST), { input: identity, output: identity });
+  const preview = bindSchemaForm(defineWireForm(RICH_PREVIEW), { input: identity, output: identity });
+  const view = defineNativeFormView(form, {
+    fields: RICH_LABELS, submitLabel: 'Send greeting',
+    additionalActions: [{ form: preview, label: 'Preview greeting' }],
+    document: (markup) => RICH_HTML.replace('<!-- typehtml:form -->', () => '<!-- typehtml:form -->' + markup + '<!-- /typehtml:form -->'),
+  });
+  return view.render('snapshot-token', { state: createFormState({ quantity: '2' }, []) });
+}
+
+const RICH_SETUP = `import { bindTypedSchemaForm, createSchemaFormHandler, createFormState, defineNativeFormView, type DefinedSchemaForm, type FormFields, type StandardSchemaV1 } from '@0disoft/typehtml';
+import { wireForm } from './generated/form-definition.ts';
+import { wireForm as wirePreview } from './generated-preview/form-definition.ts';
+
+type Greeting = { contact: { name: string }; quantity: number };
+type Receipt = { message: string };
+const input: StandardSchemaV1<unknown, Greeting> = { '~standard': {
+  version: 1, vendor: 'starter', validate(value) {
+    const candidate = value as Partial<Greeting> | null;
+    if (typeof candidate?.contact?.name !== 'string' || typeof candidate.quantity !== 'number') return { issues: [{ message: 'Enter a name and quantity' }] };
+    const name = candidate.contact.name.trim();
+    if (!name) return { issues: [{ message: 'Enter a name', path: ['contact', 'name'] }] };
+    return { value: { contact: { name }, quantity: candidate.quantity } };
+  },
+} };
+const output: StandardSchemaV1<Receipt> = { '~standard': {
+  version: 1, vendor: 'starter', validate(value) {
+    const message = (value as Partial<Receipt> | null)?.message;
+    return typeof message === 'string' && message.length <= 200 ? { value: { message } } : { issues: [{ message: 'Invalid receipt' }] };
+  },
+} };
+const form = bindTypedSchemaForm(wireForm, { input, output });
+const preview = bindTypedSchemaForm(wirePreview, { input, output });
+`;
+
+const RICH_RENDER = `const view = defineNativeFormView(form, {
+  fields: ${JSON.stringify(RICH_LABELS)},
+  submitLabel: 'Send greeting',
+  additionalActions: [{ form: preview, label: 'Preview greeting' }],
+  summaryAutofocus: true,
+  document: (markup) => template.replace(/<!-- typehtml:form -->[\\s\\S]*?<!-- \\/typehtml:form -->/, () => markup),
+});
+function render(csrfToken: string): string {
+  return view.render(csrfToken, { state: createFormState({ quantity: '2' }, []) });
+}
+`;
+
+const PLAIN_RENDER = `function render(csrfToken: string, raw: Readonly<Record<string, string>> = {}, issues: readonly { field: string | null; message: string }[] = []): string {
+  const values: Record<string, string> = {
+    csrf: escape(csrfToken), name: escape(raw.name ?? ''), quantity: escape(raw.quantity ?? '2'),
+    summary: issues.length === 0 ? '' : '<section role="alert"><h2>Please check your input</h2><ul>' + issues.map((issue) => '<li>' + escape(issue.message) + '</li>').join('') + '</ul></section>',
+    'name-error': issues.filter((issue) => issue.field === 'name').map((issue) => escape(issue.message)).join(', '),
+    'quantity-error': issues.filter((issue) => issue.field === 'quantity').map((issue) => escape(issue.message)).join(', '),
+  };
+  return template.replace(/\\{\\{([a-z-]+)\\}\\}/g, (_match, key: string) => values[key] ?? '');
+}
+`;
+
+const PLAIN_SETUP = `import { createFormHandler } from '@0disoft/typehtml';
 import { form } from './generated/form-definition.ts';
+`;
+
+function starterApp(rich: boolean): string {
+  const name = rich ? 'input.contact.name' : 'input.name';
+  const invalid = rich ? '  errors: { view },' : '  invalid: ({ rawValues, issues, csrfToken }) => render(csrfToken, rawValues, issues),';
+  const handler = rich
+    ? 'const forAction = (target: DefinedSchemaForm<FormFields, typeof input, typeof output>, isPreview: boolean) => createSchemaFormHandler(target, {'
+    : 'const submit = createFormHandler(form, {';
+  return `${rich ? RICH_SETUP : PLAIN_SETUP}
 
 export const port = Number(process.env.PORT ?? 3000);
 if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw new Error('Invalid PORT');
@@ -189,26 +284,18 @@ function html(body: string, status = 200): Response {
     'Content-Security-Policy': "default-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
   } });
 }
-function render(csrfToken: string, raw: Readonly<Record<string, string>> = {}, issues: readonly { field: string | null; message: string }[] = []): string {
-  const values: Record<string, string> = {
-    csrf: escape(csrfToken), name: escape(raw.name ?? ''), quantity: escape(raw.quantity ?? '2'),
-    summary: issues.length === 0 ? '' : '<section role="alert"><h2>Please check your input</h2><ul>' + issues.map((issue) => '<li>' + escape(issue.message) + '</li>').join('') + '</ul></section>',
-    'name-error': issues.filter((issue) => issue.field === 'name').map((issue) => escape(issue.message)).join(', '),
-    'quantity-error': issues.filter((issue) => issue.field === 'quantity').map((issue) => escape(issue.message)).join(', '),
-  };
-  return template.replace(/\\{\\{([a-z-]+)\\}\\}/g, (_match, key: string) => values[key] ?? '');
-}
+${rich ? RICH_RENDER : PLAIN_RENDER}
 
-const submit = createFormHandler(form, {
+${handler}
   allowedOrigins: [origin],
   authenticate: (request) => sessionFor(request),
   csrfToken: ({ principal }) => principal.csrfToken,
   authorize: () => true, // This local example is an anonymous public form, not user authentication.
-  execute: ({ input }) => ({ message: 'Hello ' + input.name + '! Quantity: ' + input.quantity, internal: 'not public' }),
+  execute: ({ input }) => ({ message: 'Hello ' + ${name} + '! Quantity: ' + input.quantity, internal: 'not public' }),
   project: (result) => ({ message: result.message }),
-  success: (output) => ({ location: '/thanks?message=' + encodeURIComponent(output.message) }),
-  invalid: ({ rawValues, issues, csrfToken }) => render(csrfToken, rawValues, issues),
-});
+  success: (output) => ({ location: '/thanks?message=' + encodeURIComponent(output.message)${rich ? " + (isPreview ? '&preview=1' : '')" : ''} }),
+${invalid}
+});${rich ? '\nconst submit = forAction(form, false);\nconst submitPreview = forAction(preview, true);' : ''}
 
 return async (request: Request): Promise<Response> => {
   const url = new URL(request.url);
@@ -224,16 +311,17 @@ return async (request: Request): Promise<Response> => {
     response.headers.set('Set-Cookie', 'typehtml_session=' + session.id + '; Path=/; HttpOnly; SameSite=Strict' + (new URL(origin).protocol === 'https:' ? '; Secure' : ''));
     return response;
   }
-  if (url.pathname === form.path) return submit(request);
+  if (url.pathname === form.path) return submit(request);${rich ? '\n  if (url.pathname === preview.path) return submitPreview(request);' : ''}
   if (request.method === 'GET' && url.pathname === '/thanks') {
     if (sessionFor(request) === null) return html('<h1>Session expired</h1>', 401);
     const message = (url.searchParams.get('message') ?? '').slice(0, 200);
-    return html('<!doctype html><html lang="en"><meta charset="utf-8"><title>Greeting sent</title><main><h1>' + escape(message) + '</h1><a href="/">Start again</a></main></html>');
+    return html('<!doctype html><html lang="en"><meta charset="utf-8"><title>Greeting sent</title><main><h1>' + ${rich ? "(url.searchParams.get('preview') === '1' ? 'Preview: ' : '') + " : ''}escape(message) + '</h1><a href="/">Start again</a></main></html>');
   }
   return html('<h1>Not found</h1>', 404);
 };
 }
 `;
+}
 
 const BUN_SERVER_TS = `import { readFile } from 'node:fs/promises';
 import { createApp, port, origin } from './app.ts';

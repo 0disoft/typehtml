@@ -102,9 +102,70 @@ export interface DoctorReport {
   readonly error?: string;
 }
 
+export interface DoctorCaptureEvidenceConfig {
+  readonly metadata: string;
+  readonly stateId: string;
+  readonly expectedStatus: number;
+  readonly redactFields?: readonly string[];
+  readonly required: boolean;
+}
+
+export interface DoctorActionEvidenceKey {
+  readonly stateId: string;
+  readonly formId: string;
+  readonly actionId: string;
+}
+
+export interface DoctorStateEvidence {
+  readonly documentIndex: number;
+  readonly path: string;
+  readonly stateId: string | null;
+  readonly capture: {
+    readonly status: 'verified' | 'missing' | 'mismatch' | 'unavailable';
+    readonly expectedStatus: number;
+    readonly recordedStatus?: number;
+    readonly sha256?: string;
+    readonly redactedFields?: readonly string[];
+    readonly reason?: string;
+    readonly required: boolean;
+  } | null;
+}
+
+export interface DoctorActionActivation {
+  /** Index into this report's submissions array. */
+  readonly submissionIndex: number;
+  /** Indices into the retained findings for this activation. */
+  readonly findingIndices: readonly number[];
+  readonly ruleGroups: Readonly<Record<'target' | 'supply' | 'cardinality' | 'constraints', AnalysisStatus>>;
+  readonly status: 'verified' | 'defect' | 'incomplete';
+}
+
+export interface DoctorActionEvidence {
+  readonly documentIndex: number;
+  readonly bindingIndex: number;
+  readonly stateId: string | null;
+  readonly formId: string;
+  readonly actionId: string;
+  readonly status: 'verified' | 'defect' | 'incomplete' | 'missing';
+  readonly activations: readonly DoctorActionActivation[];
+}
+
+export interface DoctorActionRequirement extends DoctorActionEvidenceKey {
+  readonly status: 'verified' | 'state-missing' | 'capture-unverified' | 'action-missing' | 'action-unverified';
+}
+
+export interface DoctorEvidenceReport extends Omit<DoctorReport, 'format'> {
+  readonly format: 'boundary-doctor-report/0.2-draft';
+  readonly states: readonly DoctorStateEvidence[];
+  readonly actionCoverage: readonly DoctorActionEvidence[];
+  readonly actionRequirements: readonly DoctorActionRequirement[];
+}
+
 export interface DoctorBindingConfig {
   readonly formId: string;
   readonly actionId: string;
+  /** Fixed alternative native targets for this same form. */
+  readonly additionalActionIds?: readonly string[];
   readonly required: boolean;
   readonly submitterPolicy: 'enumerate-native' | 'implicit-only';
   readonly constraintMismatchSeverity: Severity;
@@ -116,6 +177,7 @@ export interface DoctorDocumentConfig {
   readonly sourceKind: string;
   readonly executionAssumption: string;
   readonly bindings: readonly DoctorBindingConfig[];
+  readonly captureEvidence?: DoctorCaptureEvidenceConfig;
 }
 
 export interface DoctorInputConfig {
@@ -130,6 +192,7 @@ export interface DoctorConfig {
   readonly documents: readonly DoctorDocumentConfig[];
   readonly releaseRequiresCompleteDeclaredBoundary: boolean;
   readonly releaseRequiredRuleGroups: readonly CoverageRow['ruleGroup'][];
+  readonly requiredActionEvidence?: readonly DoctorActionEvidenceKey[];
 }
 
 export interface LoadedDoctorConfig {

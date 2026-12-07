@@ -1,0 +1,137 @@
+import { expect, test } from 'bun:test';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createSchemaFormHandler, createTemporaryUploadStore, defineNativeFormView, defineSchemaForm, schemaFormWireManifest } from '../../src/index.ts';
+import { generateFiles } from '../../src/generate.ts';
+import { createFormRequest, runFormSubmissionFixture, trackFixtureUploads, writeFormSubmissionFixture } from '../../src/testing/index.ts';
+import { verifyProject } from '../../src/verify.ts';
+
+const origin = 'https://fixture.test';
+const token = 'local-fixture-token';
+const validator = { '~standard': { version: 1 as const, vendor: 'test', validate: (value: unknown) => ({ value }) } };
+const form = (id: string, path: string) => defineSchemaForm({
+  id, path, fields: { title: { type: 'string', required: true, minLength: 2 } },
+  multipart: {}, uploads: { attachment: { required: true } }, input: validator, output: validator,
+});
+const primary = form('files.save', '/save');
+const secondary = form('files.preview', '/preview');
+const binding = { formId: primary.id, actionId: primary.id, additionalActionIds: [secondary.id],
+  required: true, submitterPolicy: 'enumerate-native', constraintMismatchSeverity: 'warning' } as const;
+
+function scenario(options: Readonly<{ wrong?: 'initial' | 'invalid'; missing422?: boolean; cleanupFailure?: boolean }> = {}) {
+  const storage = createTemporaryUploadStore();
+  const uploads = trackFixtureUploads(options.cleanupFailure ? {
+    async open(metadata, signal) {
+      const handle = await storage.open(metadata, signal);
+      return { ...handle, async dispose() { await handle.dispose(); throw new Error('synthetic cleanup error'); } };
+    },
+  } : storage);
+  const view = (target: typeof secondary) => defineNativeFormView(primary, { additionalActions: [{ form: target, label: 'Preview' }] });
+  const normal = view(secondary);
+  const wrong = view(form('wrong.preview', '/wrong'));
+  let executions = 0;
+  const preview = createSchemaFormHandler(secondary, {
+    allowedOrigins: [origin], uploadStore: uploads.store, csrfToken: () => token, authenticate: () => ({}), authorize: () => true,
+    execute: () => { executions++; return 'ok'; }, project: (value) => value, success: () => ({ location: '/done' }),
+    errors: { view: normal },
+    ...(options.wrong === 'invalid' ? { invalid: () => wrong.render(token) } : {}),
+  });
+  const files = [{ field: 'attachment', contents: new Blob(['synthetic file contents']), filename: 'synthetic-file.txt' }];
+  const fixture = () => runFormSubmissionFixture({
+    origin, formId: primary.id, action: secondary, submitter: 1, uploads, redactFields: ['title'],
+    initial: { path: '/edit', id: 'initial', bindings: [binding] },
+    invalid: { id: 'invalid', entries: [['title', 'x']], files, bindings: [binding] },
+    corrected: { entries: [['title', 'fixed']], files, location: '/done' },
+    handler: (request) => request.method === 'GET'
+      ? new Response((options.wrong === 'initial' ? wrong : normal).render(token), { headers: { 'content-type': 'text/html' } })
+      : options.missing422 ? preview(request).then(reply => {
+        void reply.body?.cancel();
+        return new Response(null, { status: 303, headers: { location: '/done' } });
+      }) : preview(request),
+  });
+  return { fixture, outcome: () => ({ executions, ...uploads.snapshot() }) };
+}
+
+test('runs real multipart validation, cleanup and replay, then links saved observations in verify/2', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'typehtml-submission-test-'));
+  try {
+    const { fixture, outcome } = scenario();
+    const result = await fixture();
+    expect(result.report).toMatchObject({ status: 'passed', action: { path: '/preview' }, steps: [
+      { phase: 'initial', httpStatus: 200, stateId: 'initial' },
+      { phase: 'invalid', httpStatus: 422, stateId: 'invalid', uploads: 1 },
+      { phase: 'corrected', httpStatus: 303, uploads: 1 },
+    ] });
+    expect(outcome()).toEqual({ executions: 1, opened: 2, disposed: 2, failed: 0 });
+    for (const [name, definition] of [['primary', primary], ['secondary', secondary]] as const) {
+      const contractPath = join(root, `${name}.json`);
+      await writeFile(contractPath, JSON.stringify(schemaFormWireManifest(definition)));
+      await generateFiles({ contractPath, outDir: join(root, name), rootDir: root });
+    }
+    const saved = await writeFormSubmissionFixture(result, { root, directory: join(root, 'capture'),
+      inputs: ['primary', 'secondary'].map((name) => ({ kind: 'form-projection', path: `${name}/form-check.generated.json` })),
+    });
+    const html = await readFile(join(root, 'capture', 'invalid.html'), 'utf8');
+    expect(html).not.toContain(token);
+    expect(html).not.toContain('synthetic-file.txt');
+    const bytes = await readFile(saved.reportPath, 'utf8');
+    expect(bytes).not.toContain('synthetic file');
+    expect(bytes).not.toContain(token);
+    const states = ['initial', 'invalid'];
+    const names = ['primary', 'secondary'];
+    const config = join(root, 'verify.json');
+    const selected = {
+      format: 'typehtml-verify/2', doctor: { config: saved.configPath, states },
+      generation: names.map((name) => ({ source: `${name}.json`, outDir: name })),
+      comparisons: names.map((name) => ({ before: `${name}.json`, after: `${name}.json` })),
+      contracts: [primary, secondary].map((action, index) => ({ generation: index, comparison: index,
+        actions: states.map((stateId) => ({ stateId, formId: primary.id, actionId: action.id })),
+      })),
+      submissionFixtures: [saved.reportPath],
+    };
+    await writeFile(config, JSON.stringify(selected));
+    const verified = await verifyProject(config);
+    expect(verified.steps.at(-1)).toMatchObject({ kind: 'submission', exitCode: 0, result: { status: 'verified' } });
+    expect(verified.exitCode).toBe(0);
+    const mutated = JSON.parse(bytes);
+    mutated.steps[1].sha256 = 'a'.repeat(64);
+    await writeFile(saved.reportPath, JSON.stringify(mutated));
+    expect((await verifyProject(config)).steps.at(-1)).toMatchObject({ exitCode: 2, result: { reason: 'capture-digest-or-status-mismatch' } });
+    mutated.steps[1].sha256 = JSON.parse(bytes).steps[1].sha256;
+    mutated.action.path = '/wrong';
+    await writeFile(saved.reportPath, JSON.stringify(mutated));
+    expect((await verifyProject(config)).steps.at(-1)).toMatchObject({ exitCode: 2, result: { reason: 'fixture-action-mismatch' } });
+    const { contracts: _contracts, ...v1 } = selected;
+    await writeFile(config, JSON.stringify({ ...v1, format: 'typehtml-verify/1' }));
+    expect(await verifyProject(config)).toMatchObject({ exitCode: 2, error: 'unknown verify option $.submissionFixtures' });
+  } finally { await rm(root, { recursive: true, force: true }); }
+}, 60_000);
+
+test('distinguishes wrong native actions, missing 422 and upload cleanup failures', async () => {
+  const cases = [
+    [{ wrong: 'initial' }, { phase: 'invalid', reason: 'wrong-secondary-action' }],
+    [{ wrong: 'invalid' }, { phase: 'corrected', reason: 'wrong-secondary-action' }],
+    [{ missing422: true }, { phase: 'invalid', reason: 'unexpected-status' }],
+    [{ cleanupFailure: true }, { phase: 'invalid', reason: 'upload-cleanup-failed' }],
+  ] as const;
+  for (const [options, failure] of cases) {
+    const { fixture, outcome } = scenario(options);
+    expect((await fixture()).report).toMatchObject({ status: 'failed', failure });
+    expect(outcome().executions).toBe(0);
+  }
+});
+
+test('test request forwards multipart duplicates and uses the generated boundary', async () => {
+  const data = new FormData();
+  data.append('field', 'one');
+  data.append('field', 'two');
+  data.append('attachment', new Blob(['bytes']), 'test.txt');
+  const request = createFormRequest(secondary, { multipart: data, csrfToken: token });
+  expect(request.headers.get('content-type')).toMatch(/^multipart\/form-data; boundary=/);
+  const submitted = await request.formData();
+  expect(submitted.getAll('field')).toEqual(['one', 'two']);
+  expect(submitted.get('_bc_csrf')).toBe(token);
+  expect(await (submitted.get('attachment') as File).text()).toBe('bytes');
+  expect(data.has('_bc_csrf')).toBe(false);
+});

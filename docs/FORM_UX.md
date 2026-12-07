@@ -14,6 +14,42 @@ const render = (state = createFormState({}, [])) => renderNativeForm(form, token
 
 Repeated arrays keep order and duplicate values. A select/checkbox choice set is used only when it can represent those values exactly; otherwise the renderer uses ordered text controls. Dynamic rows use declared concrete names and caller-supplied stable row keys, never generated random identity. File controls retain no file value after a 422. Labels, descriptions and summaries link to the same field IDs; duplicate invalid row keys fall back to distinct index IDs. `focusNativeErrorSummary(root)` optionally focuses the committed error summary after a host state update.
 
+## Restore reordered rows on a 422
+
+Use `collectionRows` when the application owns row ordering. Give the view a
+list of keys and member defaults per declared collection. Use wire strings or
+arrays of strings for the defaults. The row key itself comes from `key`.
+
+```ts
+import { defineNativeFormView } from '@0disoft/typehtml';
+
+const view = defineNativeFormView(saveOrder, {
+  additionalActions: [{ form: previewOrder, label: 'Preview' }],
+  collectionRows: () => ({
+    items: [
+      { key: 'second', value: { quantity: '2' } },
+      { key: 'first', value: { quantity: '1' } },
+    ],
+  }),
+  fileReselectHint: 'Choose the attachment again.',
+});
+// Use view.render(token) on GET, and pass { errors: { view } } to both handlers.
+```
+
+The callback receives `mode`, `locale`, `title` and form `state`. The app
+owns add, remove and reorder actions and may return a different row order on
+the next render. Matching submitted keys carry their values and field errors
+to the new indexes. Defaults fill new rows, and a removed row's error becomes
+a form-level message. A missing, duplicate or rejected submitted key keeps the
+collection in its original order with editable keys. Omitted collections follow
+the ordinary renderer. For a one-off fragment, pass the row map directly to
+`renderNativeForm`.
+
+On a 422, the opted-in view autofocuses the first rendered field with an error.
+`summaryAutofocus: true` gives the summary priority. File inputs display a
+reselection hint and remain empty. Custom `invalid` callbacks can render their
+own layout as before.
+
 In browser code, import `focusNativeErrorSummary` from `@0disoft/typehtml/adapters/react` or `@0disoft/typehtml/adapters/svelte`. Both expose the same DOM-only helper without importing server rendering, storage or Node crypto. The root export remains available for existing callers, but the package root includes server APIs and is not a browser entry point. Call the helper after the host has committed an invalid form, for example from a React effect or after Svelte's `tick()`; it does not move focus automatically.
 
 `createFormMessages('ko', { fields: form.fields, uploads: form.uploads, labels })` provides localizable TypeHTML messages, including file count and duplicate-row errors. Vendor `SCHEMA` issues retain their own text unless an application supplies a message mapping.

@@ -4,6 +4,7 @@ import { sha256Hex } from '../contract/behavior.ts';
 import { decodeStrictJson } from '../contract/strict-json.ts';
 import { validateInputContract, validateObjectSchema } from '../contract/validate.ts';
 import type { FormReadLimits } from '../runtime/wire.ts';
+import { prepareFormLimits, validateFormAddress } from './form-options.ts';
 
 export const FORM_FORMAT = 'typehtml-form/1';
 
@@ -49,10 +50,6 @@ function freezeData<T>(value: T): T {
   return value;
 }
 
-const LIMITS: Required<FormReadLimits> = {
-  maxBytes: 16_384, maxEntries: 16, maxKeyBytes: 64, maxValueBytes: 1_024, readTimeoutMs: 30_000,
-};
-
 /** Define one flat native HTML form. This does not create a server, database, or transaction. */
 export function defineForm<const I extends ObjectSchema, const O extends ObjectSchema>(
   definition: FormDefinition<I, O>,
@@ -63,13 +60,7 @@ export function defineForm<const I extends ObjectSchema, const O extends ObjectS
     if (!['format', 'id', 'path', 'input', 'output', 'limits', 'protocol'].includes(key)) throw new TypeError(`unknown form definition field: ${key}`);
   }
   if (data.format !== undefined && data.format !== FORM_FORMAT) throw new TypeError('unsupported form format');
-  if (data.protocol !== undefined && (data.protocol === null || typeof data.protocol !== 'object' || Array.isArray(data.protocol) || Object.keys(data.protocol).length !== 1 || data.protocol.requestKey !== 'required')) throw new TypeError('unsupported form protocol');
-  if (typeof data.id !== 'string' || !/^[A-Za-z][A-Za-z0-9_.]*$/.test(data.id)) throw new TypeError('form id must be a stable identifier');
-  if (typeof data.path !== 'string' || !data.path.startsWith('/') || data.path.startsWith('//') || /[\s\\?#:*{}]/.test(data.path) || /%(?:2f|5c)/i.test(data.path)) {
-    throw new TypeError('form path must be a fixed canonical absolute path');
-  }
-  const path = new URL(data.path, 'http://form.invalid');
-  if (path.origin !== 'http://form.invalid' || path.pathname !== data.path) throw new TypeError('form path must be canonical');
+  validateFormAddress(data);
   const schema = validateObjectSchema(data.input, '/input') as I;
   const output = validateObjectSchema(data.output, '/output') as O;
   const codecs: Record<string, 'text' | 'decimal-integer'> = Object.create(null);
@@ -83,13 +74,7 @@ export function defineForm<const I extends ObjectSchema, const O extends ObjectS
       schemaStringLength: 'unicode-code-points', validationMutatesData: false,
     },
   }) as InputContract & { readonly schema: I };
-  if (data.limits !== undefined && (data.limits === null || typeof data.limits !== 'object' || Array.isArray(data.limits))) {
-    throw new TypeError('form limits must be an object');
-  }
-  const limits = { ...LIMITS, ...data.limits };
-  for (const [key, value] of Object.entries(limits)) {
-    if (!Object.hasOwn(LIMITS, key) || !Number.isSafeInteger(value) || value <= 0) throw new TypeError(`invalid form limit: ${key}`);
-  }
+  const limits = prepareFormLimits(data.limits);
   const normalized = freezeData({ format: FORM_FORMAT, id: data.id, path: data.path, input: schema, output, limits, ...(data.protocol === undefined ? {} : { protocol: data.protocol }) } as const);
   return freezeData({
     id: data.id, path: data.path, input, output, limits, definition: normalized,

@@ -4,7 +4,7 @@ Typed contracts for native HTML forms and server boundaries.
 
 `@0disoft/typehtml` connects typed input schemas, native forms, and server handlers. Use a flat JSON contract or a Standard Schema validator with explicit transport fields. It provides bounded URL-encoded and opt-in multipart parsing, typed decoded input, public output validation, and a Doctor CLI that finds form/contract mismatches. It uses ordinary HTML and standard `Request`/`Response` routes.
 
-The current package is **`0.1.0-alpha.8`**, distributed through the npm **`alpha`** channel. Its public API can change before `1.0`. Use the scoped name `@0disoft/typehtml`; the unscoped npm package `typehtml` belongs to another project.
+This checkout contains **`0.13.0`**. The npm **`alpha`** channel uses the scoped name `@0disoft/typehtml`.
 
 For an existing project:
 
@@ -27,7 +27,7 @@ npm run doctor
 npm run dev
 ```
 
-The initializer writes a small editable project. It does not install dependencies or start a server. Open `http://127.0.0.1:3000/` after starting it. Use `@0disoft/typehtml@0.1.0-alpha.8` instead of `@alpha` when reproducing this exact release. See the [getting started guide](docs/GETTING_STARTED.md) for Bun commands, local archive installation, existing-project use, and the generated files.
+The initializer writes a small editable project. It does not install dependencies or start a server. Open `http://127.0.0.1:3000/` after starting it. Use `@0disoft/typehtml@0.13.0` instead of `@alpha` to pin this version. See the [getting started guide](docs/GETTING_STARTED.md) for Bun commands, local archive installation, existing-project use, and the generated files.
 
 ## Define a form
 
@@ -56,6 +56,8 @@ export const subscribe = defineForm({
 
 Input types are inferred from the literal schema. Length, integer bounds, and other supported constraints are still checked at runtime. Use `createFormHandler` to connect your authentication, CSRF token, authorization, business operation, public projector, and success location. The [API guide](docs/API.md) includes the complete handler and its responsibilities.
 
+Since `0.2.0`, a generated rich wire form can be passed directly to `bindSchemaForm` with your input and output validators. See [the shared wire declaration example](docs/FORM_INTEGRATIONS.md#bind-a-generated-wire-form).
+
 ## CLI
 
 ```sh
@@ -68,11 +70,17 @@ typehtml doctor --config doctor.config.json
 typehtml doctor --config doctor.config.json --format sarif
 typehtml doctor --config doctor.config.json --format text --watch
 typehtml capture --config capture.json --out-dir snapshots
+typehtml verify --config verify.json
 typehtml lsp --config doctor.config.json
 typehtml catalog --config catalog.config.json --out-dir form-catalog
+typehtml compare --before previous.wire.json --after current.wire.json --fail-on any-risk
 ```
 
 `boundary` is a compatibility alias for the same CLI. Generation emits data and TypeScript types; it does not generate a server. Doctor defaults to one JSON report and does not execute application modules. Capture fetches only explicitly selected HTML states; watch and LSP start only when requested. See the [integration guide](docs/FORM_INTEGRATIONS.md) for complete options and examples.
+
+Use `typehtml doctor --config snapshots/doctor.config.json --format json-v2` to inspect capture verification and native action coverage by state. See [Doctor action coverage](docs/DEVELOPER_TOOLS.md#check-actions-across-selected-captures).
+
+`typehtml verify --config verify.json` checks generated output, baseline manifests, and required capture states in one CI run. Opt in to `typehtml-verify/2` to require that generation, comparison, and Doctor use the same authoritative contract. Run `compare --format v3` or select `"profile": "v3"` on a verify/2 comparison to check collection and upload counts. [Verification config and exit codes](docs/DEVELOPER_TOOLS.md#verify-generated-files-manifests-and-captures-in-ci)
 
 The [developer tools guide](docs/DEVELOPER_TOOLS.md) covers opt-in field-name type checking, native Request/Response test helpers, English/Korean validation messages, the separately built VS Code extension for saved HTML, and read-only HTML/JSON form catalogs. The existing form APIs and default responses are preserved.
 

@@ -1,13 +1,13 @@
 import type { InputIssue } from '../runtime/input.ts';
 import { getFieldProps, type FieldPropsOptions, type HtmlAttributes } from './attributes.ts';
 import type { RawFormValues } from './boundary.ts';
-import { escapeHtml } from './html.ts';
 import type { DefinedSchemaForm } from './schema-form.ts';
 import { getUploadFieldProps } from './upload-html.ts';
-import { createFormState, formFieldId, type FormStateOptions } from './state.ts';
+import { createFormState, formFieldId, isFormRawSnapshot, type FormStateOptions } from './state.ts';
 import { getPreparedFormTransport, resolveTransportField, type PreparedFormTransport } from './transport.ts';
 import { collectionFieldId, collectionFieldName, COLLECTION_LIMITS } from './collections.ts';
 import { renderNativeForm } from './native-render.ts';
+import { renderNativeFormDocument, type NativeFormView } from './native-view.ts';
 
 const rowKeysByRaw = new WeakMap<RawFormValues, WeakMap<PreparedFormTransport, Readonly<Record<string, string>>>>();
 function stableRowKeys(transport: PreparedFormTransport, raw: RawFormValues): Readonly<Record<string, string>> {
@@ -15,14 +15,17 @@ function stableRowKeys(transport: PreparedFormTransport, raw: RawFormValues): Re
   if (cached !== undefined) return cached;
   const counts = new Map<string, number>();
   const candidates: { name: string; key: string; identity: string }[] = [];
-  for (const field of transport.fields) {
-    const row = field.row;
-    if (row === undefined || row.member !== transport.collections[row.collection]!.rowKey) continue;
-    const key = raw[field.name];
-    if (typeof key !== 'string' || Array.from(key).length < 1 || Array.from(key).length > COLLECTION_LIMITS.maxRowKeyLength) continue;
+  // Snapshots contain submitted values only. Custom state may expose values via property access.
+  const fields = isFormRawSnapshot(raw) ? Object.keys(raw).map((name) => resolveTransportField(transport, name)) : transport.fields;
+  for (const field of fields) {
+    if (field === null || field.row === undefined) continue;
+    const { row, name } = field;
+    if (row.member !== transport.collections[row.collection]!.rowKey) continue;
+    const key = raw[name];
+    if (typeof key !== 'string' || key.length === 0 || Array.from(key).length > COLLECTION_LIMITS.maxRowKeyLength) continue;
     const identity = JSON.stringify([row.collection, key]);
     counts.set(identity, (counts.get(identity) ?? 0) + 1);
-    candidates.push({ name: field.name, key, identity });
+    candidates.push({ name, key, identity });
   }
   const result: Record<string, string> = Object.create(null);
   for (const { name, key, identity } of candidates) if (counts.get(identity) === 1) result[name] = key;
@@ -78,15 +81,23 @@ export function getSchemaFieldProps(form: DefinedSchemaForm, name: string, optio
   return Object.freeze({ ...props, ...(field.type === 'array' && control === 'select' ? { multiple: true } : {}) });
 }
 
+export interface SchemaFormErrorOptions extends FormStateOptions {
+  readonly title?: string;
+  readonly summaryTitle?: string;
+  readonly submitLabel?: string;
+  readonly view?: NativeFormView;
+}
+
 export function renderSchemaFormErrors(
   form: DefinedSchemaForm, raw: RawFormValues, issues: readonly InputIssue[], csrfToken: string,
-  options: FormStateOptions & Readonly<{ title?: string; summaryTitle?: string; submitLabel?: string }> = {},
+  options: SchemaFormErrorOptions = {},
   requestKey?: string,
 ): string {
   const state = createFormState(raw, issues, options);
+  if (options.view !== undefined) return options.view.render(csrfToken, { state, mode: 'invalid', requestKey, title: options.title });
   const title = options.title ?? 'Check your form';
   const markup = renderNativeForm(form, csrfToken, { state, mode: 'invalid', requestKey,
     summaryTitle: options.summaryTitle, submitLabel: options.submitLabel,
   });
-  return `<!doctype html><html lang="${escapeHtml(state.locale)}"><head><meta charset="utf-8"><title>${escapeHtml(title)}</title></head><body><main><h1>${escapeHtml(title)}</h1>${markup}</main></body></html>`;
+  return renderNativeFormDocument(markup, { title, locale: state.locale, mode: 'invalid' });
 }

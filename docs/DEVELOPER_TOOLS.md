@@ -88,10 +88,58 @@ When no Content-Type is supplied with `rawBody`, it stays absent on both Node
 and Bun. The helper encodes it as UTF-8 bytes to prevent Fetch from silently
 adding `text/plain` to a string body.
 
+For multipart requests, pass `multipart: formData` in place of `entries` or
+`rawBody`. TypeHTML copies the entries and optional protocol values into a
+fresh body. Fetch supplies the Content-Type and boundary.
+
 The result is the original Response. Inspect its status, headers, and HTML body;
 errors are not converted into a new JSON wire format. Reading a response body
 consumes it as usual. External database or mail hooks remain your test fixture's
 responsibility and can execute if you supply real hooks.
+
+### Record a submission fixture
+
+Use `runFormSubmissionFixture` in an app-owned test. It calls the supplied
+handler for the initial GET, a rejected secondary submission and a corrected
+submission. It reads the secondary action, encoding, and protocol controls
+from the rendered form. The fixture supplies complete synthetic business
+entries and any files for both POSTs.
+
+```ts
+import { runFormSubmissionFixture, trackFixtureUploads, writeFormSubmissionFixture } from '@0disoft/typehtml/testing';
+
+const uploads = trackFixtureUploads();
+// Build the test app with uploads.store as the preview handler's uploadStore.
+const app = makeTestApp({ uploadStore: uploads.store });
+const bindings = [{
+  formId: 'order.save', actionId: 'order.save', additionalActionIds: ['order.preview'],
+  required: true, submitterPolicy: 'enumerate-native', constraintMismatchSeverity: 'warning',
+}] as const;
+const files = [{ field: 'attachment', filename: 'fixture.txt', contents: new Blob(['sample']) }];
+const fixture = await runFormSubmissionFixture({
+  handler: app.handle, formId: 'order.save', action: { id: 'order.preview', path: '/preview' },
+  submitter: 1, uploads, redactFields: ['title'],
+  initial: { id: 'order.initial', path: '/edit', bindings },
+  invalid: { id: 'order.invalid', bindings, entries: [['title', 'x']], files },
+  corrected: { entries: [['title', 'Corrected']], files, location: '/done' },
+});
+if (fixture.report.status !== 'passed') throw new Error(JSON.stringify(fixture.report));
+await writeFormSubmissionFixture(fixture, {
+  root: projectRoot, directory: captureDirectory, // use a new directory under projectRoot
+  inputs: [
+    { kind: 'form-projection', path: 'generated/form-check.generated.json' },
+    { kind: 'form-projection', path: 'preview-generated/form-check.generated.json' },
+  ],
+});
+```
+
+`submitter` is the zero-based index among enabled native submit buttons owned by
+the form. The same secondary action must be present on the GET and the 422.
+The report distinguishes a wrong button target, an unexpected status, and
+failed or missing temporary-file cleanup. Use a different tracker for each
+concurrent fixture. The writer stores the redacted HTML, Doctor configuration
+and `submission-fixture.json` in one directory. The JSON records statuses,
+action identifiers, upload counts and capture digests.
 
 ## Reuse English and Korean validation messages
 
@@ -222,6 +270,32 @@ keys, arrays that need values because of `minItems`, and absent optional arrays
 or checkboxes that decode to `[]` or `false`. The JSON `required` flag records the
 declaration; it is not a complete summary of every value constraint.
 
+### Include rich contracts
+
+Set `format` to `typehtml-catalog/2` in the catalog configuration and list any mix of flat `typehtml-form/1` and `typehtml-wire-form/1` manifests in `forms`. The version 2 HTML and JSON include collection declarations, file fields, encoding and multipart limits. Keep `typehtml-catalog/1` for consumers that need the original flat output.
+
+## Review wire changes before merging
+
+```sh
+typehtml compare --before previous.wire.json --after current.wire.json
+typehtml compare --before previous.wire.json --after current.wire.json --fail-on any-risk
+typehtml compare --before previous.wire.json --after current.wire.json --format v2 --fail-on any-risk
+typehtml compare --before previous.wire.json --after current.wire.json --format v3 --fail-on any-risk
+```
+
+The default report remains `typehtml-form-diff/1`. With `--format v2`, each
+change has a `wireEffect` and a `decodedShape` for payloads shared by the two
+declarations. For example, an added optional boolean accepts the old omitted
+field and now decodes it to `false`. The v2 comparison classifies simple string,
+integer, and repeated-count bounds. It reports unknown for unsupported codec
+and declaration changes. With v2, `--fail-on breaking` gates wire breakage and
+`--fail-on any-risk` also gates changed or unknown decoded shape. Standard
+Schema validators and application behavior remain outside this comparison.
+
+With `--format v3`, the `typehtml-form-diff/3` report also compares normalized collection row counts, upload field counts and the total multipart file count. Count changes include `counts.before` and `counts.after` with their `min` and `max`. A stricter interval is `breaking` when a bounded example passes the old declared transport checks. Its count appears as `counts.witnessCount`. Unproven tightening, changed row identities, and structural changes that need review are `unknown`. A single-file to array change can keep the wire compatible while changing decoded input. File picker hints affect the browser UI. Actual file content and validator behavior remain outside the comparison.
+
+The command reads two flat or rich static manifests. Reports exit with code 0 by default, code 1 when the chosen `--fail-on breaking` or `--fail-on any-risk` gate is triggered, and code 2 for invalid arguments or manifests.
+
 ## Check rich native transport contracts
 
 `schemaFormWireManifest(form)` exports the explicit wire data from a
@@ -289,3 +363,102 @@ remains unknown. Redacted placeholder values are never reported as real invalid
 tokens or duplicate identities. Use explicit rendered-state capture for important
 framework states; Doctor does not parse JSX/Astro/Svelte source as a new template
 language or analyze arbitrary application data flow.
+
+## Check actions across selected captures
+
+```sh
+typehtml doctor --config snapshots/doctor.config.json --format json-v2
+```
+
+`json-v2` emits `boundary-doctor-report/0.2-draft` and adds three arrays to the Doctor report. `states` describes each configured document and its optional [capture evidence](FRAMEWORK_CAPTURE.md#verify-capture-evidence-in-doctor). `actionCoverage` records each declared action for each selected form, with the native activations found in that document. `actionRequirements` records the outcome of each explicitly required state, form, and action tuple. Array indices are zero-based. Each activation links to its submission and any retained findings by index. Manual HTML documents have a `documentIndex` and a null `stateId`.
+
+An action is `verified` when its evaluated native activations check the target, field supply, and cardinality without a blocking finding. An action can also be `missing`, `incomplete`, or have a `defect`. The separate `capture.status` indicates whether the selected HTML matches its recorded metadata. Value-dependent constraints on redacted HTML remain `unknown`. Whole-application completeness remains `not-evaluated`.
+
+To require the rich starter's preview action on both the initial and validation-error screens, add this setting to the Doctor config's `audit` object. Configure both documents with capture evidence and bind `greeting.preview` through `additionalActionIds` wherever it is expected to render.
+
+```json
+{
+  "requiredActionEvidence": [
+    { "stateId": "initial", "formId": "greeting.create", "actionId": "greeting.preview" },
+    { "stateId": "invalid", "formId": "greeting.create", "actionId": "greeting.preview" }
+  ]
+}
+```
+
+Each tuple requires verified capture metadata and verified native action coverage. A preview action visible only on the initial screen cannot satisfy the invalid-screen tuple. Missing or unverified evidence yields exit 3 when a confirmed blocking defect or execution error has not already determined the exit code. This policy applies across output formats and works independently of `releaseRequiredRuleGroups`.
+
+Existing configs keep their default JSON, text, and SARIF output. Use `--watch --format json-v2` to update the report when selected files change, including the linked metadata. Library consumers can call `runDoctorEvidence` or `watchDoctorEvidence` from `@0disoft/typehtml/doctor`.
+
+## Verify generated files, manifests, and captures in CI
+
+```sh
+typehtml verify --config verify.json
+```
+
+Point the config to checked-in generated outputs, a baseline manifest from the version you support, the proposed manifest, and the saved Doctor config. List each capture state to require. The rich starter can add a generation and comparison entry for `preview.form.json` alongside the primary form.
+
+```json
+{
+  "format": "typehtml-verify/1",
+  "root": ".",
+  "generation": [{ "source": "form.json", "outDir": "generated" }],
+  "comparisons": [{ "before": "baseline/form.json", "after": "form.json", "failOn": "any-risk" }],
+  "doctor": { "config": "snapshots/doctor.config.json", "states": ["initial", "invalid"] }
+}
+```
+
+The root defaults to the directory containing `verify.json`. Resolve build, manifest and Doctor config paths from that root. Doctor resolves its own relative `root` from the same directory used for the verification root. Verify evaluates the full Doctor config, including existing action requirements, and also requires verified capture metadata for every ID in `doctor.states`.
+
+The command emits one `typehtml-verify-report/1` JSON report with each generation check, v2 manifest comparison and Doctor result, plus the SHA-256 digests of files each step read. Comparisons default to `breaking`. Set `any-risk` to also fail on uncertain wire compatibility or a changed or unknown decoded-input shape. Collection and upload changes retain the existing comparison's `unknown` result. When multiple checks fail, exit 2 takes precedence over 1, then 3.
+
+| Exit | Result |
+| --- | --- |
+| `0` | All checks passed. |
+| `1` | Generated output is stale, a comparison failed its gate, or Doctor confirmed a blocking defect. |
+| `2` | Configuration or execution failed, or a shared input was read with different bytes during the run. |
+| `3` | Required evidence is missing, inconsistent, or analysis is incomplete. |
+
+The command reads existing snapshots and generated files. Create those files in separate preparation steps.
+
+### Require the same contract across checks
+
+Select `typehtml-verify/2` and add a `contracts` array to link each selected Doctor state, form, and action to its generation and comparison steps. The step indices are zero-based. For the config above, the primary form can use the following links. Add a separate entry for the preview contract when the selected bindings declare that action.
+
+```json
+{
+  "format": "typehtml-verify/2",
+  "root": ".",
+  "generation": [{ "source": "form.json", "outDir": "generated" }],
+  "comparisons": [{ "before": "baseline/form.json", "after": "form.json", "failOn": "any-risk" }],
+  "doctor": { "config": "snapshots/doctor.config.json", "states": ["initial", "invalid"] },
+  "contracts": [
+    {
+      "generation": 0,
+      "comparison": 0,
+      "actions": [
+        { "stateId": "initial", "formId": "greeting.create", "actionId": "greeting.create" },
+        { "stateId": "invalid", "formId": "greeting.create", "actionId": "greeting.create" }
+      ]
+    }
+  ]
+}
+```
+
+Every declared action in the selected states needs one link. Each link checks that generation, the comparison's `after` file, and Doctor's projection use the same resolved authoritative file and exact source bytes. Doctor's action ID, route and behavior digest must agree with the comparison, and the projection bytes must match a checked generated projection. A byte-identical copy of the projection can be read from a different location. The selected capture and its native action coverage must both be verified.
+
+With `typehtml-verify/2`, add `"profile": "v3"` to any entry in `comparisons` to use the collection and upload rules. Each entry defaults to v2 and keeps its own `failOn` setting.
+
+To check saved submission evidence, set `"submissionFixtures": ["capture/submission-fixture.json"]`
+on a verify/2 configuration. Select the fixture's two capture states in
+`doctor.states` and link both form actions for each state through `contracts`.
+Verify checks the saved statuses and HTML digests against Doctor and matches the
+secondary action to the compared contract. This CI step reads files and leaves
+execution of the fixture in the app's tests.
+
+`typehtml-verify-report/2` retains the step results and adds `links` with the files and digests used, or the reason verification could not finish. Conflicting links and invalid mappings yield exit 2. Incomplete links yield exit 3 unless an execution error or a definite failure already takes precedence. `typehtml-verify/1` keeps its original output and exit behavior.
+
+## Doctor watch and LSP reuse
+
+Watch and LSP sessions reread selected inputs and replay completed binding analysis when document bytes, projection, and verified source state still match. Replayed results use the current report's ordering, budgets, and finding cap. Config changes rebuild the affected analysis, and both sessions periodically recheck persisted inputs from a fresh cache to recover missed notifications. Standalone Doctor performs a full analysis.
+
+The same sessions cache successful capture redaction checks by exact HTML and metadata digests and state ID. They still reread the files, check containment, and validate the current status, URL and redaction policy before using the cached result.

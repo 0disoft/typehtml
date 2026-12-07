@@ -1,13 +1,16 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { defineWireForm, type WireFormDefinition } from '../../src/form/wire-manifest.ts';
+import { z } from 'zod';
+import { defineWireForm, loadWireForm, schemaFormWireManifest, type WireFormDefinition } from '../../src/form/wire-manifest.ts';
+import { bindSchemaForm, createSchemaFormHandler } from '../../src/form/schema-form.ts';
 import { generateFiles } from '../../src/generate.ts';
-import { runDoctor } from '../../src/doctor/analyze.ts';
+import { createDoctorAnalysis, runDoctor } from '../../src/doctor/analyze.ts';
 import { formatDoctorReport } from '../../src/doctor/format.ts';
 import { runDoctorLanguageServer } from '../../src/doctor/lsp.ts';
 import { readLspFrames } from '../../src/doctor/lsp-frames.ts';
+import { renderNativeForm } from '../../src/form/native-render.ts';
 
 const scalar = { type: 'object', additionalProperties: false, required: [], properties: { title: { type: 'string' } } } as const;
 const rows = { items: { maxItems: 3, rowKey: 'rowId', fields: {
@@ -37,6 +40,100 @@ const form = (body: string, encoding = '') => `<form id="f" action="/send" metho
 const row = (index: number, key: string) => `<input type="hidden" name="items[${index}].rowId" value="${key}"><input type="hidden" name="items[${index}].quantity" value="1">`;
 
 describe('rich Doctor generation and analysis pipeline', () => {
+  test('a reusable analysis matches cold reports across HTML edits and resource budgets', async () => {
+    const run = await fixture({ id: 'rich.send', path: '/send', fields: { name: { type: 'string', required: true } } }, form('<input name="name">'));
+    try {
+      const analyze = createDoctorAnalysis(run.configPath);
+      for (const [html, limits] of [
+        [form('<input name="name">'), {}],
+        [form('<input name="name">'), { maxPaths: 1 }],
+        [form('<input name="other">'), {}],
+        [form('<input name="name">'), {}],
+      ] as const) {
+        await run.writeHtml(html);
+        expect((await analyze(limits)).report).toEqual(await runDoctor(run.configPath, limits));
+      }
+      const manifest = await readFile(run.sourcePath, 'utf8');
+      const times = await stat(run.sourcePath);
+      await writeFile(run.sourcePath, manifest.replace('rich.send', 'rich.edit'));
+      await utimes(run.sourcePath, times.atime, times.mtime);
+      const stale = (await analyze()).report;
+      expect(stale.findings.some((finding) => finding.subcode === 'stale-projection')).toBe(true);
+      expect(stale).toEqual(await runDoctor(run.configPath));
+      await writeFile(run.sourcePath, manifest);
+      expect((await analyze()).report).toEqual(await runDoctor(run.configPath));
+      await rm(join(run.directory, 'index.html'));
+      expect((await analyze()).report).toEqual(await runDoctor(run.configPath));
+    } finally { await run.dispose(); }
+  });
+
+  test('checks each fixed native POST against its own projection and keeps the first submitter for Enter', async () => {
+    const fields = { name: { type: 'string', required: true } } as const;
+    const primary = defineWireForm({ id: 'profile.save', path: '/profile', fields });
+    const secondary = defineWireForm({ id: 'profile.draft', path: '/draft', fields });
+    const identity = z.unknown();
+    const saved = bindSchemaForm(primary, { input: identity, output: identity });
+    const draft = bindSchemaForm(secondary, { input: identity, output: identity });
+    const markup = renderNativeForm(saved, 'fixture', { submitLabel: 'Save', additionalActions: [{ form: draft, label: 'Save draft' }] });
+    expect(markup).toContain('<button type="submit">Save</button><button type="submit" formaction="/draft"');
+    expect(() => renderNativeForm(saved, 'fixture', { additionalActions: [{ form: saved, label: 'Duplicate' }] })).toThrow('distinct');
+    expect(() => renderNativeForm(saved, 'fixture', { additionalActions: [{ form: { ...draft, path: '//elsewhere.test/draft' }, label: 'External' }] })).toThrow('canonical');
+    const run = await fixture(primary.definition, markup);
+    try {
+      const source = join(run.directory, 'draft.json');
+      await writeFile(source, JSON.stringify(secondary.definition));
+      await generateFiles({ contractPath: source, outDir: join(run.directory, 'draft'), rootDir: run.directory });
+      const config = JSON.parse(await readFile(run.configPath, 'utf8'));
+      config.inputs.push({ kind: 'form-projection', path: 'draft/form-check.generated.json' });
+      const binding = config.documents[0].bindings[0];
+      Object.assign(binding, { formId: saved.id, additionalActionIds: [draft.id] });
+      const writeConfig = () => writeFile(run.configPath, JSON.stringify(config));
+      await writeConfig();
+      const result = await runDoctor(run.configPath);
+      expect(result.exitCode).toBe(0);
+      expect(result.scope.paths).toBe(2);
+      expect(result.submissions.map((submission) => submission.intendedAction.id)).toEqual([saved.id, draft.id]);
+      binding.submitterPolicy = 'implicit-only';
+      await writeConfig();
+      expect((await runDoctor(run.configPath)).submissions.map((submission) => submission.intendedAction.id)).toEqual([saved.id]);
+      delete binding.submitterPolicy;
+      await writeConfig();
+      for (const [target, reason] of [['/other', 'undeclared-action'], ['/draft?mode=other', 'undeclared-action'], ['https://elsewhere.test/draft', 'external-origin']]) {
+        await run.writeHtml(markup.replace('formaction="/draft"', `formaction="${target}"`));
+        const invalid = await runDoctor(run.configPath);
+        expect(invalid.exitCode).toBe(1);
+        expect(invalid.findings.some((finding) => finding.subcode === reason)).toBe(true);
+        expect(invalid.findings.some((finding) => finding.subcode === 'declared-action-unreachable')).toBe(true);
+      }
+    } finally { await run.dispose(); }
+  });
+  test('binds runtime validators to the static contract used by Doctor', async () => {
+    const origin = 'https://example.test';
+    const body = form('<input name="person.name" required><input type="checkbox" name="newsletter">');
+    const run = await fixture({ id: 'rich.send', path: '/send', fields: {
+      'person.name': { type: 'string', required: true, minLength: 1 }, newsletter: { type: 'boolean' },
+    } }, body);
+    try {
+      const { form: wire } = await loadWireForm(run.sourcePath);
+      const input = z.object({ person: z.object({ name: z.string() }), newsletter: z.boolean() })
+        .transform(({ person, newsletter }) => ({ name: person.name, newsletter }));
+      const output = z.string();
+      const bound = bindSchemaForm(wire, { input, output });
+      expect(schemaFormWireManifest(bound)).toEqual(wire.definition);
+      const handle = createSchemaFormHandler(bound, {
+        allowedOrigins: [origin], authenticate: () => ({}), csrfToken: () => 'fixture', authorize: () => true,
+        execute: ({ input: parsed }) => { expect(parsed.newsletter).toBe(false); return parsed.name; },
+        project: (value) => value, success: () => ({ location: '/done' }),
+      });
+      const submit = (name: string) => handle(new Request(`${origin}/send`, {
+        method: 'POST', headers: { origin }, body: new URLSearchParams({ _bc_csrf: 'fixture', 'person.name': name }),
+      }));
+      expect((await runDoctor(run.configPath)).exitCode).toBe(0);
+      expect((await submit('Ada')).status).toBe(303);
+      expect((await submit('')).status).toBe(422);
+    } finally { await run.dispose(); }
+  });
+
   test('finds every expected corpus defect without rejecting valid repeated and nested values', async () => {
     const definition: WireFormDefinition = { id: 'rich.send', path: '/send', fields: {
       'person.name': { type: 'string', required: true }, accepted: { type: 'boolean' },

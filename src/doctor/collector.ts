@@ -13,8 +13,21 @@ export interface Collector {
   hasError(): boolean;
   isIncomplete(): boolean;
   scope(required: boolean, activation: string, target?: string): void;
+  observe(observer?: ActivationObserver): void;
+  record(write?: (event: CollectorEvent) => void): void;
   truncated(): boolean;
   completeBoundary(): void;
+}
+
+export type CollectorEvent =
+  | { kind: 'scope'; required: boolean; activation: string; target?: string }
+  | { kind: 'finding'; finding: Diagnostic }
+  | { kind: 'coverage'; row: CoverageRow }
+  | { kind: 'observe' | 'unobserve' };
+
+interface ActivationObserver {
+  add(finding: Diagnostic, index?: number): void;
+  cover(row: CoverageRow): void;
 }
 
 export function makeCollector(loaded: LoadedDoctorConfig): Collector {
@@ -39,11 +52,20 @@ export function makeCollector(loaded: LoadedDoctorConfig): Collector {
   let hasBlockingError = false;
   let findingsTruncated = false;
   let requiredTruncation = false;
+  let observer: ActivationObserver | undefined;
+  let record: ((event: CollectorEvent) => void) | undefined;
   const statusRank = (status: CoverageRow['actualStatus']) => status === 'unsupported' ? 4 : status === 'unknown' ? 3 : status === 'not-evaluated' ? 2 : 1;
   return {
     findings,
     coverage,
-    scope(required, path, target) { requiredBoundary = required; activation = path; if (target !== undefined) scopedTarget = target; },
+    scope(required, path, target) {
+      record?.({ kind: 'scope', required, activation: path, target });
+      requiredBoundary = required;
+      activation = path;
+      if (target !== undefined) scopedTarget = target;
+    },
+    observe(next) { record?.({ kind: next === undefined ? 'unobserve' : 'observe' }); observer = next; },
+    record(next) { record = next; },
     truncated() { return findingsTruncated; },
     completeBoundary() {
       const activations = [...(activationsByTarget.get(scopedTarget) ?? [])];
@@ -58,20 +80,30 @@ export function makeCollector(loaded: LoadedDoctorConfig): Collector {
       }
     },
     add(finding) {
+      record?.({ kind: 'finding', finding });
       hasBlockingError ||= finding.outcome === 'defect' && finding.severity === 'error';
       const scoped = { ...finding, scope: { ...finding.scope, target: scopedTarget, activation } };
       const key = [scopedTarget, finding.ruleId, finding.causeKey, finding.subcode ?? '', finding.evidenceRef?.path ?? '', finding.evidenceRef?.offset ?? ''].join('|');
       const index = byKey.get(key);
       if (index === undefined) {
-        if (findings.length >= MAX_REPORT_FINDINGS) { findingsTruncated = true; requiredTruncation ||= requiredBoundary; return; }
+        if (findings.length >= MAX_REPORT_FINDINGS) {
+          observer?.add(finding);
+          findingsTruncated = true;
+          requiredTruncation ||= requiredBoundary;
+          return;
+        }
+        observer?.add(finding, findings.length);
         byKey.set(key, findings.length);
         findings.push(scoped);
         return;
       }
+      observer?.add(finding, index);
       const current = findings[index];
       if (current && severityRank(finding.severity) > severityRank(current.severity)) findings[index] = scoped;
     },
     cover(row) {
+      record?.({ kind: 'coverage', row });
+      observer?.cover(row);
       const key = coverageKey(row.target, row.ruleGroup, activation);
       const scoped = { ...row, activation, requiredBoundary };
       const index = coverageKeys.get(key);

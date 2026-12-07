@@ -2,7 +2,7 @@ import { mkdir, readFile, readdir, rename, rm, rmdir, writeFile, lstat, realpath
 import { dirname, relative, resolve, basename, isAbsolute, sep } from 'node:path';
 import { createArtifactBundle } from './generate-artifacts.ts';
 import { readBoundedJsonBytes } from './contract/strict-json.ts';
-import { sourceSha256 } from './contract/behavior.ts';
+import { sourceSha256, type InputDigest, type InputDigestSink } from './contract/behavior.ts';
 
 export type GenerateOptions = Readonly<{ contractPath: string; outDir: string; rootDir?: string; check?: boolean }>;
 export type GenerationResult = Readonly<{
@@ -10,11 +10,14 @@ export type GenerationResult = Readonly<{
   status: 'current' | 'stale' | 'written';
   files: readonly string[];
 }>;
+export type GenerationEvidence = Readonly<{ source: InputDigest; projections: readonly InputDigest[] }>;
 
 const FILES = ['order-contract.ts', 'form-types.ts', 'form-definition.ts', 'form-check.generated.json', 'start-form-check.generated.json', 'contract-digests.generated.json'] as const;
 
 /** Replace only a dedicated generated directory, preserving unrelated files by refusing mixed output. */
-export async function generateFiles(options: GenerateOptions): Promise<GenerationResult> {
+export async function generateFiles(
+  options: GenerateOptions, onInput?: InputDigestSink, onCheck?: (evidence: GenerationEvidence) => void,
+): Promise<GenerationResult> {
   const sourcePath = await realpath(resolve(options.contractPath));
   const outDir = resolve(options.outDir);
   const rootDir = await realpath(resolve(options.rootDir ?? process.cwd()));
@@ -29,17 +32,30 @@ export async function generateFiles(options: GenerateOptions): Promise<Generatio
   }
   const sourceFromRoot = relative(rootDir, sourcePath);
   if (!isContained(sourceFromRoot)) throw new Error('authoritative source is outside --root');
-  const artifacts = await createArtifactBundle(sourcePath, sourceFromRoot.replaceAll('\\', '/'));
+  const artifacts = await createArtifactBundle(sourcePath, sourceFromRoot.replaceAll('\\', '/'), onInput);
   const stale: string[] = [];
+  const projections: InputDigest[] = [];
   for (const [file, content] of artifacts.files) {
     try {
-      if (await readFile(resolve(outDir, file), 'utf8') !== content) stale.push(file);
+      const path = resolve(outDir, file);
+      const selected = onInput === undefined && onCheck === undefined ? path : await realpath(path);
+      const bytes = await readFile(selected);
+      const currentProjection = onCheck !== undefined && file.endsWith('form-check.generated.json') && bytes.equals(Buffer.from(content));
+      if (currentProjection || onInput !== undefined) {
+        const sha256 = sourceSha256(bytes);
+        onInput?.(selected, sha256);
+        if (currentProjection) projections.push({ path: selected, sha256 });
+      }
+      if (bytes.toString('utf8') !== content) stale.push(file);
     } catch (error) {
       if (!isMissing(error)) throw error;
       stale.push(file);
     }
   }
-  if (options.check) return { format: 'boundary-generation/1', status: stale.length === 0 ? 'current' : 'stale', files: stale };
+  if (options.check) {
+    onCheck?.({ source: { path: sourcePath, sha256: artifacts.sourceSha256 }, projections });
+    return { format: 'boundary-generation/1', status: stale.length === 0 ? 'current' : 'stale', files: stale };
+  }
   if (stale.length === 0) return { format: 'boundary-generation/1', status: 'current', files: [] };
 
   await mkdir(dirname(outDir), { recursive: true });

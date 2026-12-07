@@ -1,6 +1,6 @@
 {
   "name": "@0disoft/typehtml",
-  "version": "0.1.0-alpha.8",
+  "version": "0.13.0",
   "type": "module",
   "description": "Typed native HTML forms, server validation, and form contract diagnostics",
   "license": "MIT",
@@ -111,6 +111,7 @@
     "starter:pack": "bun scripts/starter-kit.ts",
     "starter:smoke": "bun scripts/starter-kit-smoke.ts",
     "package:smoke": "bun scripts/package-smoke.ts",
+    "framework:smoke:production": "bun scripts/next-route-smoke.ts --production && bun scripts/next-route-smoke.ts --sveltekit",
     "doctor": "bun src/cli.ts doctor",
     "generate": "bun src/cli.ts generate --contract docs/design/v0.5/examples/order.boundary.json --out-dir src/generated",
     "generate:check": "bun run generate --check",

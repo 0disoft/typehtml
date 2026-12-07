@@ -1,6 +1,6 @@
 # Forms, framework integrations, and Doctor tooling
 
-This guide describes the additive `0.1.0-alpha.8` APIs. The existing `defineForm`, `createFormHandler`, JSON manifests, native 422 HTML responses, and successful 303 redirects remain supported. TypeHTML supplies a request boundary and diagnostics; your application supplies authentication, authorization, persistence, GET pages, and framework startup.
+This guide covers the existing flat API and additive rich-form APIs. The `bindSchemaForm` example requires `0.2.0` or later. TypeHTML supplies a request boundary and diagnostics; your application supplies authentication, authorization, persistence, GET pages, and framework startup.
 
 The core, adapters, and Doctor run on Node.js 22+ and Bun 1.4+. The optional SQLite idempotency adapter requires Bun 1.4+. No validator library, application server, browser runtime, or reactive form model is bundled by the new form APIs.
 
@@ -31,6 +31,43 @@ Use `@0disoft/typehtml@0.1.0-alpha.8` for this exact release, or a local `.tgz` 
 Existing `/contract`, `/runtime`, and `/reference/order` entry points remain separate. Import package entry points, not implementation files under `dist`.
 
 The [developer tools guide](DEVELOPER_TOOLS.md) documents typed wire-field helpers, reusable English/Korean messages and explicit locale negotiation, native boundary test helpers, the optional VS Code saved-HTML extension, and static catalogs. The original APIs and default English errors remain unchanged.
+
+## Bind a generated wire form
+
+Save this declaration as `profile.wire.json`.
+
+```json
+{
+  "format": "typehtml-wire-form/1",
+  "id": "profile.save",
+  "path": "/profile",
+  "fields": {
+    "person.name": { "type": "string", "required": true, "minLength": 1, "maxLength": 80 },
+    "newsletter": { "type": "boolean" }
+  }
+}
+```
+
+Run `typehtml generate --contract profile.wire.json --out-dir generated --root .`. Pass the generated `wireForm` and your validators to `bindSchemaForm`, then pass the result to `createSchemaFormHandler` with your application's hooks.
+
+```ts
+import { bindSchemaForm } from '@0disoft/typehtml';
+import { z } from 'zod';
+import { wireForm } from './generated/form-definition.js';
+
+export const profile = bindSchemaForm(wireForm, {
+  input: z.object({ person: z.object({ name: z.string().min(1) }), newsletter: z.boolean() }),
+  output: z.object({ status: z.literal('saved') }),
+});
+```
+
+Serve a native `POST /profile` form with ID `profile`, a hidden `_bc_csrf` input supplied by the host, a required text input named `person.name`, and a checkbox named `newsletter`. In the Doctor configuration, use `generated/form-check.generated.json` as a `form-projection` input and bind the HTML document's `formId: "profile"` to `actionId: "profile.save"`. Run `typehtml doctor --config doctor.config.json`. The handler uses the same names and limits that Doctor checks. The actual validator's refinements and transforms run on the server.
+
+Use `bindTypedSchemaForm(wireForm, validators)` to retain a generated contract's
+literal collection, row-member, and upload names for `createFormHelpers`.
+`bindSchemaForm` keeps its broader types for dynamic consumers. Both binders
+reuse transport prepared by this package and validate external declarations
+through the standard form definition path.
 
 ## Define a Standard Schema form
 
@@ -193,7 +230,55 @@ HTML hints remain subordinate to server validation. Contract string lengths coun
 
 The default invalid renderer already preserves escaped raw values and field errors. Rich-form fallback rendering uses repeated text controls for arrays so a 422 round trip preserves their order and duplicates. It avoids inserting empty optional scalar fields that were absent. Explicit boolean false tokens remain representable after failure. Use a custom `invalid` hook to render your application's original layout and controls. `renderSchemaFormErrors(form, raw, issues, csrfToken, options, requestKey?)` is the public complete-page fallback; `createFormState`, `renderErrorSummary`, and `renderFieldErrors` support host-owned UI fragments.
 
+## Submit one form to fixed POST endpoints
+
+Pass alternative form definitions to the native renderer. Each button uses
+its target definition's path and encoding. The primary button stays first for
+implicit submission.
+
+```ts
+renderNativeForm(saveForm, csrfToken, {
+  submitLabel: 'Save',
+  additionalActions: [{ form: draftForm, label: 'Save draft' }],
+});
+```
+
+Register a separate handler for each fixed path. Each handler applies its own
+authentication, authorization, CSRF policy, validation, and limits. Share a form
+only when all targets accept the same CSRF token and request-key field policy.
+Use a shared view to keep the same layout and controls on the initial and 422 pages.
+
+```ts
+const view = defineNativeFormView(saveForm, {
+  submitLabel: 'Save',
+  additionalActions: [{ form: draftForm, label: 'Save draft' }],
+  summaryAutofocus: true,
+});
+
+const initialPage = view.render(csrfToken);
+const save = createSchemaFormHandler(saveForm, { ...saveHooks, errors: { view } });
+const draft = createSchemaFormHandler(draftForm, { ...draftHooks, errors: { view } });
+```
+
+Both handlers should accept the fields rendered by the shared view. The view
+owns the field layout and submit buttons. An optional `document` function wraps
+the rendered markup for both states. Pass `requestKey` to the initial render
+when the handlers require it. The default invalid renderer carries the submitted
+request key forward. Applications can continue using a custom `invalid` callback,
+which takes precedence over the shared view.
+
+For Doctor, generate and include both projections under `inputs`. Set
+`actionId` to the primary declaration and `additionalActionIds` to the
+alternative IDs in the same document binding. `enumerate-native` verifies
+each selected submitter and flags declared paths without a native POST.
+`implicit-only` follows the first native submitter in document order.
+
 ## Framework bridges
+
+To verify the packed package against real Next.js and SvelteKit Node production
+builds, run `bun run pack` and `bun run framework:smoke:production`. The fixtures
+exercise native validation, fixed POST endpoints, redirects, and temporary
+upload cleanup. Dependencies are installed into disposable projects.
 
 Each bridge forwards the native Request/Response boundary. The TypeHTML form path must equal the exposed POST path. These helpers do not generate routes, read an already-parsed body object, translate native responses into framework-specific action data, or start a server. The snippets below use `handleProfile` from the first example.
 
@@ -241,6 +326,20 @@ export const POST = toSvelteKit(handleProfile);
 ```
 
 Use a dedicated POST endpoint and a native form action. This adapter is **not** a `+page.server.ts` form action and does not return SvelteKit `ActionResult`/`fail` data. Do not apply `use:enhance` expecting its action protocol. A separate GET page, for example `/profile/edit`, avoids ambiguity with page actions at the POST endpoint path.
+
+### Next.js App Router
+
+In a Route Handler that uses the Node.js runtime, forward the original Web `Request` directly. The boundary reads the request body itself, including bounded multipart data. Use your configured origin and application hooks when constructing `submitProfile`.
+
+```ts
+// app/profile/route.ts
+import { submitProfile } from '../../lib/profile.js';
+
+export const runtime = 'nodejs';
+export const POST = (request: Request) => submitProfile(request);
+```
+
+Set the native form's `method` to `post` and `action` to `/profile`. Add `enctype="multipart/form-data"` only for a TypeHTML form with multipart explicitly enabled. The Route Handler returns the boundary's response directly, including HTML status 422 or the status 303 redirect.
 
 ### Node and Express
 

@@ -1,10 +1,15 @@
 import { open, realpath, stat } from 'node:fs/promises';
+import { readUpTo } from '../file-bytes.ts';
 import { isAbsolute, relative, resolve } from 'node:path';
-import { readStrictJson } from '../contract/strict-json.ts';
-import { loadBoundaryContract, loadFormCheck } from '../contract/load.ts';
+import { decodeStrictJson, readBoundedJsonBytes } from '../contract/strict-json.ts';
+import { boundaryFromSnapshot, formCheckFromSnapshot } from '../contract/load.ts';
+import { decodeContractSnapshot, type ContractSnapshot } from '../contract/json-snapshot.ts';
+import { sourceSha256, type InputDigest, type InputDigestSink } from '../contract/behavior.ts';
 import { verifyFormCheckSource } from '../contract/project.ts';
-import { FORM_FORMAT, loadForm, verifyFormSource } from '../form/index.ts';
-import { RICH_FORM_CHECK_FORMAT, loadRichFormCheck, loadWireForm, verifyWireFormSource } from '../form/wire-manifest.ts';
+import { FORM_FORMAT } from '../form/definition.ts';
+import { formFromSnapshot, verifyFormSource } from '../form/manifest.ts';
+import { RICH_FORM_CHECK_FORMAT, validateRichFormCheck, wireFormFromSnapshot, verifyWireFormSource } from '../form/wire-manifest.ts';
+import { CAPTURE_STATE_ID, redactionNames } from './capture-redaction.ts';
 import type { JsonObject, JsonValue } from '../contract/strict-json.ts';
 import type {
   DoctorBindingConfig,
@@ -14,6 +19,8 @@ import type {
   LoadedDoctorConfig,
   CoverageRow,
   DoctorProjection,
+  DoctorActionEvidenceKey,
+  DoctorCaptureEvidenceConfig,
 } from './types.ts';
 
 export const MAX_DOCUMENT_BYTES = 2 * 1024 * 1024;
@@ -60,7 +67,7 @@ function severity(value: JsonValue | undefined, path: string): 'error' | 'warnin
   return text;
 }
 
-function withinRoot(rootDir: string, candidate: string): string {
+export function withinRoot(rootDir: string, candidate: string): string {
   const absoluteRoot = resolve(rootDir);
   const absolute = resolve(candidate);
   const rel = relative(absoluteRoot, absolute);
@@ -91,16 +98,48 @@ function parseBinding(item: JsonValue, path: string): DoctorBindingConfig {
   if (policy !== 'enumerate-native' && policy !== 'implicit-only') {
     throw new DoctorConfigError('CONFIG_SUBMITTER_POLICY', 'unsupported submitterPolicy');
   }
+  const formId = string(value.formId, `${path}.formId`);
+  const actionId = string(value.actionId, `${path}.actionId`);
+  const alternatives = value.additionalActionIds === undefined ? undefined : array(value.additionalActionIds, `${path}.additionalActionIds`);
+  if (alternatives !== undefined && (alternatives.length === 0 || alternatives.length > 7)) {
+    throw new DoctorConfigError('CONFIG_ACTIONS', 'additionalActionIds requires one to seven action IDs');
+  }
+  const additionalActionIds = alternatives?.map((id, index) => string(id, `${path}.additionalActionIds[${index}]`));
+  if (additionalActionIds !== undefined && new Set([actionId, ...additionalActionIds]).size !== additionalActionIds.length + 1) {
+    throw new DoctorConfigError('CONFIG_ACTIONS', 'action IDs must be unique within a binding');
+  }
   return {
-    formId: string(value.formId, `${path}.formId`),
-    actionId: string(value.actionId, `${path}.actionId`),
+    formId,
+    actionId,
+    ...(additionalActionIds === undefined ? {} : { additionalActionIds }),
     required: boolean(value.required ?? true, `${path}.required`),
     submitterPolicy: policy,
     constraintMismatchSeverity: severity(value.constraintMismatchSeverity ?? 'warning', `${path}.constraintMismatchSeverity`),
   };
 }
 
-function parseDocument(item: JsonValue, index: number): DoctorDocumentConfig {
+function stateId(value: JsonValue | undefined, path: string): string {
+  const id = string(value, path);
+  if (!CAPTURE_STATE_ID.test(id)) throw new DoctorConfigError('CONFIG_CAPTURE_EVIDENCE', `${path} must be a capture state ID`);
+  return id;
+}
+
+function parseCaptureEvidence(value: JsonValue, path: string, baseDir: string): DoctorCaptureEvidenceConfig {
+  const entry = object(value, path);
+  const metadata = string(entry.metadata, `${path}.metadata`);
+  withinRoot(baseDir, resolve(baseDir, metadata));
+  const { expectedStatus } = entry;
+  if (typeof expectedStatus !== 'number' || !Number.isInteger(expectedStatus) || expectedStatus < 200 || expectedStatus > 499) {
+    throw new DoctorConfigError('CONFIG_CAPTURE_EVIDENCE', `${path}.expectedStatus must be an integer from 200 through 499`);
+  }
+  const fields = entry.redactFields === undefined ? undefined : redactionNames(
+    array(entry.redactFields, `${path}.redactFields`).map((field) => string(field, `${path}.redactFields[]`)),
+  );
+  return { metadata, stateId: stateId(entry.stateId, `${path}.stateId`), expectedStatus,
+    required: boolean(entry.required ?? false, `${path}.required`), ...(fields === undefined ? {} : { redactFields: fields }) };
+}
+
+function parseDocument(item: JsonValue, index: number, baseDir: string): DoctorDocumentConfig {
   const path = `$.documents[${index}]`;
   const entry = object(item, path);
   const bindings = array(entry.bindings, `${path}.bindings`).map((binding, bindingIndex) => parseBinding(binding, `${path}.bindings[${bindingIndex}]`));
@@ -111,25 +150,51 @@ function parseDocument(item: JsonValue, index: number): DoctorDocumentConfig {
   } catch {
     throw new DoctorConfigError('CONFIG_DOCUMENT_URL', `invalid documentUrl: ${documentUrl}`);
   }
+  const sourceKind = string(entry.sourceKind, `${path}.sourceKind`);
+  const captureEvidence = entry.captureEvidence === undefined ? undefined : parseCaptureEvidence(entry.captureEvidence, `${path}.captureEvidence`, baseDir);
+  if (captureEvidence !== undefined && sourceKind !== 'redacted-snapshot') {
+    throw new DoctorConfigError('CONFIG_CAPTURE_EVIDENCE', `${path}.captureEvidence requires sourceKind redacted-snapshot`);
+  }
   return {
     path: string(entry.path, `${path}.path`),
     documentUrl,
-    sourceKind: string(entry.sourceKind, `${path}.sourceKind`),
+    sourceKind,
     executionAssumption: string(entry.executionAssumption, `${path}.executionAssumption`),
     bindings,
+    ...(captureEvidence === undefined ? {} : { captureEvidence }),
   };
 }
 
-function parseDocuments(value: JsonValue | undefined): DoctorDocumentConfig[] {
-  const documents = array(value, '$.documents').map(parseDocument);
+function parseDocuments(value: JsonValue | undefined, baseDir: string): DoctorDocumentConfig[] {
+  const documents = array(value, '$.documents').map((item, index) => parseDocument(item, index, baseDir));
   if (documents.length === 0) throw new DoctorConfigError('CONFIG_DOCUMENTS', 'at least one document is required');
   if (documents.every((document) => document.bindings.length === 0)) {
     throw new DoctorConfigError('CONFIG_ZERO_BINDINGS', 'explicit bindings are required');
   }
+  const states = new Set<string>();
+  for (const { captureEvidence } of documents) {
+    if (captureEvidence === undefined) continue;
+    if (states.has(captureEvidence.stateId)) throw new DoctorConfigError('CONFIG_CAPTURE_EVIDENCE', 'capture state IDs must be unique');
+    states.add(captureEvidence.stateId);
+  }
   return documents;
 }
 
-function parseAudit(value: JsonValue | undefined): Pick<DoctorConfig, 'releaseRequiresCompleteDeclaredBoundary' | 'releaseRequiredRuleGroups'> {
+function parseActionRequirements(value: JsonValue): DoctorActionEvidenceKey[] {
+  const path = '$.audit.requiredActionEvidence';
+  const entries = array(value, path).map((item, index) => {
+    const location = `${path}[${index}]`;
+    const entry = object(item, location);
+    return { stateId: stateId(entry.stateId, `${location}.stateId`),
+      formId: string(entry.formId, `${location}.formId`), actionId: string(entry.actionId, `${location}.actionId`) };
+  });
+  if (new Set(entries.map((entry) => JSON.stringify(entry))).size !== entries.length) {
+    throw new DoctorConfigError('CONFIG_CAPTURE_EVIDENCE', 'required action evidence entries must be unique');
+  }
+  return entries;
+}
+
+function parseAudit(value: JsonValue | undefined): Pick<DoctorConfig, 'releaseRequiresCompleteDeclaredBoundary' | 'releaseRequiredRuleGroups' | 'requiredActionEvidence'> {
   const audit = value === undefined ? undefined : object(value, '$.audit');
   const requiredGroups = audit?.releaseRequiredRuleGroups === undefined
     ? [...DEFAULT_REQUIRED_RULE_GROUPS]
@@ -141,10 +206,54 @@ function parseAudit(value: JsonValue | undefined): Pick<DoctorConfig, 'releaseRe
   return {
     releaseRequiresCompleteDeclaredBoundary: boolean(audit?.releaseRequiresCompleteDeclaredBoundary ?? true, '$.audit.releaseRequiresCompleteDeclaredBoundary'),
     releaseRequiredRuleGroups: requiredGroups,
+    ...(audit?.requiredActionEvidence === undefined ? {} : { requiredActionEvidence: parseActionRequirements(audit.requiredActionEvidence) }),
   };
 }
 
-async function readProjection(baseDir: string, realBaseDir: string, input: DoctorInputConfig): Promise<DoctorProjection> {
+/** Session-owned validated results; every lookup follows a fresh bounded read and path check. */
+export class DoctorProjectionCache {
+  private readonly checks = new Map<string, { check: DoctorProjection; bytes: number }>();
+  private readonly sources = new WeakMap<DoctorProjection, { digest: string; issue: string | null }>();
+  private bytes = 0;
+
+  projection(bytes: Uint8Array, read: (snapshot: ContractSnapshot) => DoctorProjection, digest = sourceSha256(bytes)): DoctorProjection {
+    const cached = this.checks.get(digest);
+    if (cached !== undefined) {
+      this.checks.delete(digest);
+      this.checks.set(digest, cached);
+      return cached.check;
+    }
+    const check = read(decodeContractSnapshot(bytes, digest));
+    const maxBytes = 4 * 1024 * 1024;
+    while (this.checks.size >= 128 || this.bytes + bytes.byteLength > maxBytes) {
+      const oldest = this.checks.keys().next().value!;
+      this.bytes -= this.checks.get(oldest)!.bytes;
+      this.checks.delete(oldest);
+    }
+    this.checks.set(digest, { check, bytes: bytes.byteLength });
+    this.bytes += bytes.byteLength;
+    return check;
+  }
+
+  source(check: DoctorProjection, bytes: Uint8Array): string | null {
+    const digest = sourceSha256(bytes);
+    const cached = this.sources.get(check);
+    if (cached?.digest === digest) return cached.issue;
+    let issue: string | null = null;
+    try { verifySource(check, decodeContractSnapshot(bytes, digest)); }
+    catch (error) { issue = error instanceof Error ? error.message : 'authoritative source cannot be verified'; }
+    if (issue === null || issue.length <= 1024) this.sources.set(check, { digest, issue });
+    return issue;
+  }
+}
+
+function projectionFromSnapshot(snapshot: ContractSnapshot): DoctorProjection {
+  return snapshot.format === RICH_FORM_CHECK_FORMAT ? validateRichFormCheck(snapshot.value) : formCheckFromSnapshot(snapshot).formCheck;
+}
+
+async function readProjection(
+  baseDir: string, realBaseDir: string, input: DoctorInputConfig, cache?: DoctorProjectionCache, onInput?: InputDigestSink,
+): Promise<{ check: DoctorProjection; input: InputDigest }> {
   const lexicalPath = withinRoot(baseDir, resolve(baseDir, input.path));
   let path: string;
   try {
@@ -155,30 +264,37 @@ async function readProjection(baseDir: string, realBaseDir: string, input: Docto
   withinRoot(realBaseDir, path);
   if ((await stat(path)).size > MAX_DOCUMENT_BYTES) throw new DoctorConfigError('CONFIG_INPUT_TOO_LARGE', 'form projection exceeds the file size limit');
   try {
-    const value = await readStrictJson(path, { integerOnly: true });
-    if (value !== null && typeof value === 'object' && !Array.isArray(value) && value.format === RICH_FORM_CHECK_FORMAT) return (await loadRichFormCheck(path)).formCheck;
-    return (await loadFormCheck(path)).formCheck;
+    const bytes = await readBoundedJsonBytes(path);
+    const sha256 = sourceSha256(bytes);
+    onInput?.(path, sha256);
+    const check = cache === undefined ? projectionFromSnapshot(decodeContractSnapshot(bytes, sha256)) : cache.projection(bytes, projectionFromSnapshot, sha256);
+    return { check, input: { path, sha256 } };
   } catch (error) {
     throw new DoctorConfigError('CONFIG_FORM_CHECK', error instanceof Error ? error.message : 'cannot load form projection');
   }
 }
 
-async function sourceIssue(baseDir: string, realBaseDir: string, check: DoctorProjection): Promise<string | null> {
+function verifySource(check: DoctorProjection, snapshot: ContractSnapshot): void {
+  if (check.format === RICH_FORM_CHECK_FORMAT) verifyWireFormSource(check, wireFormFromSnapshot(snapshot));
+  else if (snapshot.format === FORM_FORMAT) verifyFormSource(check, formFromSnapshot(snapshot));
+  else verifyFormCheckSource(check, boundaryFromSnapshot(snapshot));
+}
+
+async function sourceIssue(
+  baseDir: string, realBaseDir: string, check: DoctorProjection, cache?: DoctorProjectionCache, onInput?: InputDigestSink,
+  onVerified?: InputDigestSink,
+): Promise<string | null> {
   try {
     const sourcePath = withinRoot(baseDir, resolve(baseDir, check.source.path));
     const realSourcePath = await realpath(sourcePath);
     withinRoot(realBaseDir, realSourcePath);
     if ((await stat(realSourcePath)).size > MAX_DOCUMENT_BYTES) throw new Error('authoritative source exceeds the file size limit');
-    if (check.format === RICH_FORM_CHECK_FORMAT) {
-      verifyWireFormSource(check, await loadWireForm(realSourcePath));
-      return null;
-    }
-    const source = await readStrictJson(realSourcePath, { integerOnly: true });
-    if (source !== null && typeof source === 'object' && !Array.isArray(source) && source.format === FORM_FORMAT) {
-      verifyFormSource(check, await loadForm(realSourcePath));
-    } else {
-      verifyFormCheckSource(check, await loadBoundaryContract(realSourcePath));
-    }
+    const bytes = await readBoundedJsonBytes(realSourcePath);
+    const digest = onInput === undefined && onVerified === undefined ? undefined : sourceSha256(bytes);
+    if (digest !== undefined) onInput?.(realSourcePath, digest);
+    if (cache !== undefined) return cache.source(check, bytes);
+    verifySource(check, decodeContractSnapshot(bytes, digest));
+    if (digest !== undefined) onVerified?.(realSourcePath, digest);
     return null;
   } catch (error) {
     if (error instanceof DoctorConfigError) throw error;
@@ -186,7 +302,18 @@ async function sourceIssue(baseDir: string, realBaseDir: string, check: DoctorPr
   }
 }
 
-async function loadProjections(baseDir: string, inputs: readonly DoctorInputConfig[]) {
+export type VerifiedProjection = Readonly<{
+  actionId: string;
+  actionPath: string;
+  source: InputDigest & { behaviorSha256: string };
+  projection: InputDigest;
+}>;
+type VerifiedProjectionSink = (value: VerifiedProjection) => void;
+
+async function loadProjections(
+  baseDir: string, inputs: readonly DoctorInputConfig[], cache?: DoctorProjectionCache, onInput?: InputDigestSink,
+  onVerifiedProjection?: VerifiedProjectionSink,
+) {
   const formChecks = new Map<string, DoctorProjection>();
   const sourceIssues = new Map<string, string>();
   let realBaseDir: string;
@@ -195,23 +322,62 @@ async function loadProjections(baseDir: string, inputs: readonly DoctorInputConf
   } catch (error) {
     throw new DoctorConfigError('CONFIG_ROOT_UNREADABLE', error instanceof Error ? error.message : 'cannot read Doctor root');
   }
-  for (const input of inputs) {
-    const check = await readProjection(baseDir, realBaseDir, input);
+  const recordProjection = (check: DoctorProjection) => {
     if (formChecks.has(check.action.id)) {
       throw new DoctorConfigError('CONFIG_DUPLICATE_ACTION', `duplicate form projection for ${check.action.id}`);
     }
     formChecks.set(check.action.id, check);
-    const issue = await sourceIssue(baseDir, realBaseDir, check);
+  };
+  const recordIssue = (check: DoctorProjection, issue: string | null) => {
     if (issue !== null) sourceIssues.set(check.action.id, issue);
+  };
+  if (cache === undefined) {
+    for (const input of inputs) {
+      const { check, input: projection } = await readProjection(baseDir, realBaseDir, input, undefined, onInput);
+      recordProjection(check);
+      const onVerified: InputDigestSink | undefined = onVerifiedProjection && ((path, sha256) => onVerifiedProjection({
+        actionId: check.action.id, actionPath: check.action.path,
+        source: { path, sha256, behaviorSha256: check.source.behaviorSha256 }, projection,
+      }));
+      recordIssue(check, await sourceIssue(baseDir, realBaseDir, check, undefined, onInput, onVerified));
+    }
+  } else {
+    // Overlap bounded reads in a session. Observe all projection and source outcomes
+    // in declaration order, keeping duplicate checks ahead of source errors.
+    const width = 4;
+    for (let start = 0; start < inputs.length; start += width) {
+      const batch = await Promise.allSettled(inputs.slice(start, start + width).map(async (input) => {
+        const { check } = await readProjection(baseDir, realBaseDir, input, cache);
+        const [source] = await Promise.allSettled([sourceIssue(baseDir, realBaseDir, check, cache)]);
+        return { check, source };
+      }));
+      for (const result of batch) {
+        if (result.status === 'rejected') throw result.reason;
+        const { check, source } = result.value;
+        recordProjection(check);
+        if (source.status === 'rejected') throw source.reason;
+        recordIssue(check, source.value);
+      }
+    }
   }
   return { formChecks, sourceIssues };
 }
 
 export async function loadDoctorConfig(configPath: string): Promise<LoadedDoctorConfig> {
+  return readDoctorConfig(configPath);
+}
+
+export async function readDoctorConfig(
+  configPath: string, cache?: DoctorProjectionCache, onInput?: InputDigestSink, rootBase = process.cwd(),
+  onVerifiedProjection?: VerifiedProjectionSink,
+): Promise<LoadedDoctorConfig> {
   const absoluteConfig = resolve(configPath);
   let value: JsonValue;
   try {
-    value = await readStrictJson(absoluteConfig);
+    const selected = onInput === undefined ? absoluteConfig : await realpath(absoluteConfig);
+    const bytes = await readBoundedJsonBytes(selected);
+    onInput?.(selected, sourceSha256(bytes));
+    value = decodeStrictJson(bytes);
   } catch (error) {
     throw new DoctorConfigError('CONFIG_UNREADABLE', error instanceof Error ? error.message : 'cannot read Doctor config');
   }
@@ -220,10 +386,10 @@ export async function loadDoctorConfig(configPath: string): Promise<LoadedDoctor
     throw new DoctorConfigError('CONFIG_FORMAT', 'unsupported Doctor config format');
   }
   const rootPath = string(root.root ?? '.', '$.root');
-  const baseDir = resolve(rootPath);
+  const baseDir = resolve(rootBase, rootPath);
   const inputs = parseInputs(root.inputs);
-  const { formChecks, sourceIssues } = await loadProjections(baseDir, inputs);
-  const documents = parseDocuments(root.documents);
+  const { formChecks, sourceIssues } = await loadProjections(baseDir, inputs, cache, onInput, onVerifiedProjection);
+  const documents = parseDocuments(root.documents, baseDir);
   const audit = parseAudit(root.audit);
   const config: DoctorConfig = {
     format: 'boundary-doctor/0.5-draft',
@@ -236,6 +402,10 @@ export async function loadDoctorConfig(configPath: string): Promise<LoadedDoctor
 }
 
 export async function readConfiguredDocument(loaded: LoadedDoctorConfig, document: DoctorDocumentConfig): Promise<string> {
+  return (await readConfiguredDocumentSnapshot(loaded, document)).html;
+}
+
+export async function readConfiguredDocumentSnapshot(loaded: LoadedDoctorConfig, document: DoctorDocumentConfig) {
   const lexicalPath = withinRoot(loaded.baseDir, resolve(loaded.baseDir, document.path));
   let path: string;
   try {
@@ -248,16 +418,10 @@ export async function readConfiguredDocument(loaded: LoadedDoctorConfig, documen
     }
     const handle = await open(path, 'r');
     try {
-      const bytes = Buffer.alloc(MAX_DOCUMENT_BYTES + 1);
-      let size = 0;
-      while (size < bytes.length) {
-        const result = await handle.read(bytes, size, bytes.length - size, null);
-        if (result.bytesRead === 0) break;
-        size += result.bytesRead;
-      }
-      if (size > MAX_DOCUMENT_BYTES) throw new DoctorConfigError('CONFIG_DOCUMENT_TOO_LARGE', `document exceeds ${MAX_DOCUMENT_BYTES} bytes`);
-      // Preserve a UTF-8 BOM in the decoded snapshot so re-encoding hashes the original bytes.
-      return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, size));
+      const bytes = await readUpTo(handle, MAX_DOCUMENT_BYTES + 1, info.size);
+      if (bytes.length > MAX_DOCUMENT_BYTES) throw new DoctorConfigError('CONFIG_DOCUMENT_TOO_LARGE', `document exceeds ${MAX_DOCUMENT_BYTES} bytes`);
+      return { path, size: bytes.length, sha256: sourceSha256(bytes),
+        html: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) };
     } finally { await handle.close(); }
   } catch (error) {
     if (error instanceof DoctorConfigError) throw error;

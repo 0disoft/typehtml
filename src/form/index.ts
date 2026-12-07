@@ -1,12 +1,16 @@
 export * from './definition.ts';
-export * from './manifest.ts';
-export * from './wire-manifest.ts';
+export { loadForm, projectForm, verifyFormSource, type LoadedForm } from './manifest.ts';
+export { WIRE_FORM_FORMAT, RICH_FORM_CHECK_FORMAT, defineWireForm, schemaFormWireManifest, loadWireForm,
+  projectWireForm, getRichFormTransport, verifyWireFormSource, validateRichFormCheck, loadRichFormCheck,
+  type WireFormDefinition, type DefinedWireForm, type TransportProjection, type RichFormCheck } from './wire-manifest.ts';
 export * from './handler.ts';
 export { escapeHtml } from './html.ts';
 export * from './attributes.ts';
 export * from './state.ts';
 export * from './submission.ts';
 export * from './native-render.ts';
+export { defineNativeFormView, type NativeFormView, type NativeFormViewOptions } from './native-view.ts';
+export type { NativeCollectionRows } from './native-rows.ts';
 export * from './validation.ts';
 export * from './i18n.ts';
 export * from './standard-schema.ts';

@@ -1,6 +1,5 @@
 import { canonicalJson } from '../contract/canonical-json.ts';
-import { sourceSha256 } from '../contract/behavior.ts';
-import { decodeStrictJson, readBoundedJsonBytes } from '../contract/strict-json.ts';
+import { readContractSnapshot, type ContractSnapshot } from '../contract/json-snapshot.ts';
 import { FORM_CHECK_FORMAT, SUPPORTED_PARSER_PROFILE, type FormCheck } from '../contract/types.ts';
 import { ProjectionError } from '../contract/project.ts';
 import { defineForm, FORM_FORMAT, type DefinedForm, type FormDefinition } from './definition.ts';
@@ -12,12 +11,14 @@ export interface LoadedForm {
 
 /** Reads bounded static JSON only; application configuration and exporters are never executed. */
 export async function loadForm(path: string): Promise<LoadedForm> {
-  const bytes = await readBoundedJsonBytes(path);
-  const value = decodeStrictJson(bytes, { integerOnly: true });
-  if (value === null || typeof value !== 'object' || Array.isArray(value) || value.format !== FORM_FORMAT) {
+  return formFromSnapshot(await readContractSnapshot(path));
+}
+
+export function formFromSnapshot(snapshot: ContractSnapshot): LoadedForm {
+  if (snapshot.format !== FORM_FORMAT) {
     throw new TypeError(`expected a ${FORM_FORMAT} manifest`);
   }
-  return { form: defineForm(value as unknown as FormDefinition), sourceSha256: sourceSha256(bytes) };
+  return { form: defineForm(snapshot.value as unknown as FormDefinition), sourceSha256: snapshot.sourceSha256 };
 }
 
 /** Exact structural input projection compatible with the form-only Doctor. */

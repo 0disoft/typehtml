@@ -142,6 +142,27 @@ describe('read-only form catalog', () => {
 });
 
 describe('static catalog files and CLI', () => {
+  it('renders mixed manifests with richer transport details only in catalog version 2', async () => fixture(async (root, configPath) => {
+    const wire = {
+      format: 'typehtml-wire-form/1', id: 'attachments.save', path: '/attachments', fields: {},
+      collections: { rows: { maxItems: 2, rowKey: 'rowId', fields: { rowId: { type: 'string', required: true, minLength: 1, maxLength: 20 } } } },
+      uploads: { attachment: { required: true } }, multipart: { maxFileBytes: 512 },
+    };
+    await writeFile(join(root, 'wire.json'), JSON.stringify(wire));
+    const config = { forms: ['form.json', 'wire.json'] };
+    await writeFile(configPath, JSON.stringify({ ...config, format: 'typehtml-catalog/1' }));
+    await expect(writeFormCatalog({ configPath, directory: join(root, 'v1') })).rejects.toThrow('typehtml-form/1');
+    await writeFile(configPath, JSON.stringify({ ...config, format: 'typehtml-catalog/2' }));
+    const directory = join(root, 'v2');
+    expect((await writeFormCatalog({ configPath, directory })).format).toBe('typehtml-catalog/2');
+    const { forms } = JSON.parse(await readFile(join(directory, 'catalog.json'), 'utf8'));
+    expect(forms[0]).toEqual(createFormCatalog([form]).forms[0]);
+    expect(forms[1]).toMatchObject({ encoding: 'multipart/form-data', multipart: { maxFileBytes: 512 }, collections: { rows: { maxItems: 2 } } });
+    expect(forms[1].uploads).toHaveProperty('attachment');
+    const html = await readFile(join(directory, 'index.html'), 'utf8');
+    expect(html).toContain('Multipart limits');
+    expect(html).toContain('File fields');
+  }));
   async function fixture(run: (root: string, configPath: string) => Promise<void>) {
     const root = await mkdtemp(join(tmpdir(), 'typehtml-catalog-'));
     try {

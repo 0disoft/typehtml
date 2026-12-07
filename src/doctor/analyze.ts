@@ -3,7 +3,7 @@ import { AnalysisBudget, type AnalysisLimits } from './budget.ts';
 import type { FormCheck } from '../contract/types.ts';
 import { RICH_FORM_CHECK_FORMAT, type RichFormCheck } from '../form/wire-manifest.ts';
 import { analyzeRichForm } from './rich-analyze.ts';
-import { sourceSha256 } from '../contract/behavior.ts';
+import { collectRichFormControls, type RichCollectionResult } from './rich-controls.ts';
 import {
   canImplicitlySubmit,
   collectFormEntries,
@@ -13,10 +13,14 @@ import {
   attribute,
 } from './html.ts';
 import type { CollectionResult, ControlFact, EffectiveTarget, FormFact, ParsedDocument, TargetResult } from './html.ts';
-import { DoctorConfigError, loadDoctorConfig, readConfiguredDocument, MAX_TOTAL_DOCUMENT_BYTES } from './config.ts';
+import { DoctorProjectionCache, readDoctorConfig, readConfiguredDocumentSnapshot, MAX_TOTAL_DOCUMENT_BYTES, type VerifiedProjection } from './config.ts';
+import { ActivationEvidence, CaptureRedactionCache, DoctorEvidence, evidenceProfile, type BindingEvidence } from './evidence.ts';
+import { BindingTrace, IncrementalBindings, replayBinding } from './incremental.ts';
+import type { InputDigestSink } from '../contract/behavior.ts';
 import type { DoctorBindingConfig, DoctorDocumentConfig, DoctorProjection, LoadedDoctorConfig } from './types.ts';
 import type {
   Diagnostic,
+  DoctorEvidenceReport,
   DoctorReport,
   Severity,
   SourceLocation,
@@ -304,6 +308,9 @@ interface AnalysisState {
   readonly budget: AnalysisBudget;
   readonly submissions: SubmissionFact[];
   readonly executionErrors: string[];
+  readonly cache?: DocumentParseCache;
+  readonly evidence?: DoctorEvidence;
+  readonly onInput?: InputDigestSink;
   totalBytes: number;
   documents: number;
   forms: number;
@@ -324,41 +331,158 @@ type BoundForm = Readonly<{
   check: DoctorProjection;
 }>;
 
-async function analyzeLoaded(loaded: LoadedDoctorConfig, limits: Partial<AnalysisLimits>): Promise<DoctorReport> {
+type ParsedSnapshot = Readonly<{ hash: string; bytes: number; parsed: ParsedDocument }>;
+type ExtractedActivation = {
+  readonly resolved: TargetResult;
+  flat?: ReturnType<typeof flatEntries>;
+  rich?: RichCollectionResult;
+  redacted?: RichCollectionResult;
+};
+
+function flatEntries(form: FormFact, submitter: ControlFact | null, resolved: TargetResult) {
+  const collection = collectFormEntries(form, submitter, resolved.target?.skipValidation ?? false);
+  return { collection, entriesByName: indexEntries(collection.entries) };
+}
+
+/** Retain only verified parses. Every run still reads the exact bytes and applies its own budgets. */
+class DocumentParseCache {
+  readonly projections = new DoctorProjectionCache();
+  readonly bindings = new IncrementalBindings();
+  readonly verifiedRedactions = new CaptureRedactionCache();
+  private readonly entries = new Map<string, ParsedSnapshot>();
+  private readonly activations = new WeakMap<FormFact, Map<ControlFact | null, ExtractedActivation>>();
+  private bytes = 0;
+
+  get(key: string, hash: string): ParsedDocument | undefined {
+    const entry = this.entries.get(key);
+    if (entry === undefined) return;
+    this.entries.delete(key);
+    if (entry.hash !== hash) {
+      this.bytes -= entry.bytes;
+      return;
+    }
+    this.entries.set(key, entry);
+    return entry.parsed;
+  }
+
+  remember(key: string, entry: ParsedSnapshot): void {
+    const maxBytes = 2 * 1024 * 1024;
+    if (entry.bytes > maxBytes || this.entries.has(key)) return;
+    while (this.entries.size >= 64 || this.bytes + entry.bytes > maxBytes) {
+      this.remove(this.entries.keys().next().value!);
+    }
+    this.entries.set(key, entry);
+    this.bytes += entry.bytes;
+  }
+
+  remove(key: string): void {
+    const entry = this.entries.get(key);
+    if (entry === undefined) return;
+    this.entries.delete(key);
+    this.bytes -= entry.bytes;
+  }
+
+  activation(form: FormFact, submitter: ControlFact | null): ExtractedActivation {
+    if (form.controls.length > 256) return { resolved: resolveEffectiveTarget(form, submitter) };
+    let entries = this.activations.get(form);
+    if (entries === undefined) {
+      entries = new Map();
+      this.activations.set(form, entries);
+    }
+    const cached = entries.get(submitter);
+    if (cached !== undefined) return cached;
+    const extracted = { resolved: resolveEffectiveTarget(form, submitter) };
+    if (entries.size < 4) entries.set(submitter, extracted);
+    return extracted;
+  }
+}
+
+async function analyzeLoaded(
+  loaded: LoadedDoctorConfig, limits: Partial<AnalysisLimits>, cache: DocumentParseCache | undefined, extended: boolean, onInput?: InputDigestSink,
+) {
+  cache?.bindings.configure(loaded);
+  const documents = loaded.config.documents;
+  const needsEvidence = extended || documents.some((document) => document.captureEvidence !== undefined) || !!loaded.config.requiredActionEvidence?.length;
   const state: AnalysisState = {
-    collector: makeCollector(loaded), budget: new AnalysisBudget(limits), submissions: [], executionErrors: [],
+    collector: makeCollector(loaded), budget: new AnalysisBudget(limits), submissions: [], executionErrors: [], cache, onInput,
+    evidence: needsEvidence ? new DoctorEvidence(loaded, extended, onInput, cache?.verifiedRedactions) : undefined,
     totalBytes: 0, documents: 0, forms: 0, bindings: 0, paths: 0,
   };
-  for (const document of loaded.config.documents) {
-    if (state.budget.exhausted) break;
-    const snapshot = await readStableDocument(loaded, document, state);
-    if (snapshot === 'budget-exceeded') break;
-    if (snapshot === null) continue;
-    state.documents += 1;
-    state.forms += snapshot.parsed.forms.length;
-    for (const binding of document.bindings) {
+  // Sessions can overlap a small number of bounded reads while applying all analysis budgets in order.
+  const readConcurrency = cache === undefined ? 1 : 4;
+  for (let start = 0; start < documents.length && !state.budget.exhausted; start += readConcurrency) {
+    const group = documents.slice(start, start + readConcurrency);
+    const sources = await Promise.all(group.map((document) => readSelectedHtml(loaded, document)));
+    for (const [index, document] of group.entries()) {
       if (state.budget.exhausted) break;
-      state.collector.scope(binding.required, 'binding', targetPath(document.path, binding));
-      state.bindings += 1;
-      analyzeBinding(loaded, snapshot, binding, state);
+      const snapshot = await readStableDocument(loaded, document, sources[index]!, state, start + index, cache);
+      if (snapshot === 'budget-exceeded') return completeReport(loaded, state);
+      if (snapshot === null) continue;
+      state.documents += 1;
+      state.forms += snapshot.parsed.forms.length;
+      for (const [bindingIndex, binding] of document.bindings.entries()) {
+        if (state.budget.exhausted) break;
+        state.collector.scope(binding.required, 'binding', targetPath(document.path, binding));
+        state.bindings += 1;
+        analyzeSelectedBinding(loaded, snapshot, binding, state, start + index, bindingIndex);
+      }
     }
   }
   return completeReport(loaded, state);
 }
 
+function analyzeSelectedBinding(
+  loaded: LoadedDoctorConfig, snapshot: DocumentSnapshot, binding: DoctorBindingConfig, state: AnalysisState,
+  documentIndex: number, bindingIndex: number,
+): void {
+  const evidence = state.evidence?.binding(documentIndex, bindingIndex);
+  const cache = state.cache?.bindings;
+  if (cache === undefined) return analyzeBinding(loaded, snapshot, binding, state, evidence);
+  const key = cache.key(loaded, documentIndex, bindingIndex, snapshot.artifactHash, binding);
+  const work = cache.get(key);
+  if (work !== undefined && state.budget.replay(work.cost)) {
+    state.paths += work.cost.paths;
+    replayBinding(work, state.collector, state.submissions, evidence);
+    return;
+  }
+  const checkpoint = state.budget.checkpoint();
+  const trace = new BindingTrace(state.submissions.length);
+  state.collector.record((event) => trace.add(event));
+  try { analyzeBinding(loaded, snapshot, binding, state, evidence, trace); }
+  finally { state.collector.record(); }
+  if (state.budget.exhausted) return;
+  const result = trace.result(state.submissions.slice(checkpoint.submissions), evidence?.finished ?? false, state.budget.since(checkpoint));
+  if (result !== undefined) cache.remember(key, result);
+}
+
+async function readSelectedHtml(loaded: LoadedDoctorConfig, document: DoctorDocumentConfig) {
+  try { return await readConfiguredDocumentSnapshot(loaded, document); }
+  catch (error) { return { error: error instanceof Error ? error.message : 'cannot read selected document' } as const; }
+}
+
 async function readStableDocument(
-  loaded: LoadedDoctorConfig, document: DoctorDocumentConfig, state: AnalysisState,
+  loaded: LoadedDoctorConfig, document: DoctorDocumentConfig, source: Awaited<ReturnType<typeof readSelectedHtml>>,
+  state: AnalysisState, documentIndex: number, cache?: DocumentParseCache,
 ): Promise<DocumentSnapshot | 'budget-exceeded' | null> {
-  let html: string;
-  try { html = await readConfiguredDocument(loaded, document); }
-  catch (error) {
-    state.executionErrors.push(`${document.path}: ${error instanceof Error ? error.message : 'cannot read selected document'}`);
+  const key = JSON.stringify([loaded.baseDir, document.path, document.documentUrl]);
+  if ('error' in source) {
+    cache?.remove(key);
+    state.executionErrors.push(`${document.path}: ${source.error}`);
     return null;
   }
-  state.totalBytes += Buffer.byteLength(html, 'utf8');
+  const { html, size, sha256: artifactHash } = source;
+  state.onInput?.(source.path, artifactHash);
+  state.totalBytes += size;
   if (state.totalBytes > MAX_TOTAL_DOCUMENT_BYTES) {
     state.executionErrors.push(`selected documents exceed ${MAX_TOTAL_DOCUMENT_BYTES} bytes in total`);
     return 'budget-exceeded';
+  }
+  // A cache hit is the exact byte sequence already parsed and reread in an earlier run.
+  // A second read is needed only when a new parse creates a window for the source to change.
+  const cached = cache?.get(key, artifactHash);
+  if (cached !== undefined) {
+    if (document.captureEvidence !== undefined) await state.evidence!.verify(documentIndex, document, source);
+    return { document, parsed: cached, artifactHash };
   }
   let parsed: ParsedDocument;
   try { parsed = parseHtmlDocument(html, document.documentUrl, document.path); }
@@ -366,17 +490,22 @@ async function readStableDocument(
     state.executionErrors.push(`${document.path}: ${error instanceof Error ? error.message : 'cannot parse selected document'}`);
     return null;
   }
-  const artifactHash = sourceSha256(Buffer.from(html, 'utf8'));
-  let currentHash: string;
-  try { currentHash = sourceSha256(Buffer.from(await readConfiguredDocument(loaded, document), 'utf8')); }
+  let current: Awaited<ReturnType<typeof readConfiguredDocumentSnapshot>>;
+  try { current = await readConfiguredDocumentSnapshot(loaded, document); }
   catch (error) {
+    cache?.remove(key);
     state.executionErrors.push(`${document.path}: ${error instanceof Error ? error.message : 'cannot reread selected document'}`);
     return null;
   }
-  if (artifactHash !== currentHash) {
+  state.onInput?.(current.path, current.sha256);
+  if (artifactHash !== current.sha256 ||
+      document.captureEvidence !== undefined && current.path !== source.path) {
+    cache?.remove(key);
     recordChangedDocument(state.collector, document);
     return null;
   }
+  cache?.remember(key, { hash: artifactHash, bytes: size, parsed });
+  if (document.captureEvidence !== undefined) await state.evidence!.verify(documentIndex, document, source);
   return { document, parsed, artifactHash };
 }
 
@@ -405,6 +534,11 @@ function resolveBinding(
     return null;
   }
   const form = candidates[0]!;
+  return resolveActionBinding(loaded, snapshot, binding, collector, form);
+}
+
+function resolveActionBinding(loaded: LoadedDoctorConfig, snapshot: DocumentSnapshot, binding: DoctorBindingConfig, collector: Collector, form: FormFact): BoundForm | null {
+  const { document } = snapshot;
   const check = loaded.formChecks.get(binding.actionId);
   if (!check) {
     collector.add(diagnosticError('BC014', 'binding-missing', `${binding.actionId}/binding/action-missing`, 'action-missing',
@@ -455,20 +589,42 @@ function implicitActivations(form: FormFact): (ControlFact | null)[] {
   return [];
 }
 
-function analyzeBinding(loaded: LoadedDoctorConfig, snapshot: DocumentSnapshot, binding: DoctorBindingConfig, state: AnalysisState): void {
+function analyzeBinding(
+  loaded: LoadedDoctorConfig, snapshot: DocumentSnapshot, binding: DoctorBindingConfig, state: AnalysisState,
+  evidence?: BindingEvidence, trace?: BindingTrace,
+): void {
   const { collector } = state;
   const bound = resolveBinding(loaded, snapshot, binding, collector);
-  if (bound === null) return;
+  if (bound === null) {
+    if (evidence !== undefined && !snapshot.parsed.formIds.has(binding.formId)) evidence.finished = true;
+    return;
+  }
   const { form } = bound;
   const { document } = snapshot;
+  const actions = binding.additionalActionIds === undefined ? undefined : new Map([[bound.check.action.path, bound]]);
+  if (actions !== undefined) {
+    for (const actionId of binding.additionalActionIds!) {
+      const alternative = resolveActionBinding(loaded, snapshot, { ...binding, actionId }, collector, form);
+      if (alternative === null) return;
+      if (actions.has(alternative.check.action.path)) {
+        collector.add(diagnosticError('BC014', 'binding-duplicate', `${actionId}/binding/action-ambiguous`, 'ambiguous-action-path',
+          'multiple declared actions have the same native path', form.location));
+        return;
+      }
+      actions.set(alternative.check.action.path, alternative);
+    }
+  }
   const submitters = selectNativeActivations(form, binding.submitterPolicy);
   if (submitters.length === 0) {
+    if (evidence !== undefined) evidence.finished = true;
     collector.add(diagnosticUnknown('BC012', 'unsupported-activation', `${binding.actionId}/native/activation-missing`, 'no-native-activation',
       'form has no supported native submitter and no single-blocking-field implicit submission', form.location));
     collector.cover({ target: targetPath(document.path, binding), ruleGroup: 'target', actualStatus: 'unsupported',
       evidenceRef: form.location, note: 'no native activation could be enumerated' });
     return;
   }
+  const reached = actions === undefined ? undefined : new Set<string>();
+  let unresolvedTarget = false;
   for (const submitter of submitters) {
     if (!state.budget.beginPath(form.controls.length)) {
       recordAnalysisLimit(state, bound);
@@ -477,12 +633,52 @@ function analyzeBinding(loaded: LoadedDoctorConfig, snapshot: DocumentSnapshot, 
     const activation = submitter ? `submitter@${submitter.location.offset}` : 'implicit-without-button';
     collector.scope(binding.required, activation);
     state.paths += 1;
-    if (!analyzeActivation(state, bound, submitter, activation)) {
+    const extracted = state.cache?.activation(form, submitter) ?? { resolved: resolveEffectiveTarget(form, submitter) };
+    let selected = bound;
+    if (actions !== undefined) {
+      const target = extracted.resolved.target;
+      const location = submitter?.location ?? form.location;
+      if (target === null) {
+        unresolvedTarget = true;
+        recordUnsupportedTarget(collector, bound, location, extracted.resolved);
+        continue;
+      }
+      const candidate = actions.get(target.url.pathname);
+      const external = target.url.origin !== new URL(document.documentUrl).origin;
+      if (external || candidate === undefined || target.url.href !== target.url.origin + target.url.pathname) {
+        collector.add(diagnosticError('BC011', 'method-path-mismatch',
+          `${binding.actionId}/native/${external ? 'target-external' : 'target-undeclared'}`, external ? 'external-origin' : 'undeclared-action',
+          external ? 'effective action resolves outside the document origin' : 'effective action is outside the fixed paths declared for this form', location));
+        collector.cover({ target: targetPath(document.path, binding), ruleGroup: 'target', actualStatus: 'checked', evidenceRef: location,
+          note: 'unmatched native action recorded as a target defect' });
+        continue;
+      }
+      selected = candidate;
+      if (target.method === 'post') reached!.add(target.url.pathname);
+    }
+    const observation = evidence === undefined ? undefined : new ActivationEvidence();
+    if (observation !== undefined) collector.observe(observation);
+    const submissionIndex = state.submissions.length;
+    const complete = analyzeActivation(state, selected, submitter, activation, extracted);
+    if (observation !== undefined) collector.observe();
+    if (!complete) {
       recordAnalysisLimit(state, bound);
       break;
     }
+    if (observation !== undefined) {
+      evidence!.add(selected.check.action.id, observation.complete(submissionIndex));
+      trace?.action(selected.check.action.id, submissionIndex);
+    }
   }
+  if (evidence !== undefined) evidence.finished = !state.budget.exhausted && !unresolvedTarget;
   collector.scope(binding.required, 'binding');
+  if (actions !== undefined && binding.submitterPolicy === 'enumerate-native' && !state.budget.exhausted) {
+    for (const [path, selected] of actions) {
+      if (reached!.has(path)) continue;
+      collector.add(diagnosticError('BC014', 'binding-missing', `${selected.check.action.id}/native/activation-missing`, 'declared-action-unreachable',
+        `no enumerated native POST reaches ${JSON.stringify(path)}`, form.location));
+    }
+  }
   collector.cover({ target: targetPath(document.path, binding), ruleGroup: 'runtime-security', actualStatus: 'not-evaluated',
     evidenceRef: form.location, note: 'selected form projection does not establish CSRF, origin, session, authorization, or transaction behavior' });
   collector.cover({ target: targetPath(document.path, binding), ruleGroup: 'bypass', actualStatus: 'not-evaluated', evidenceRef: null,
@@ -498,15 +694,14 @@ function recordAnalysisLimit(state: AnalysisState, bound: BoundForm): void {
     evidenceRef: form.location, note: 'analysis resource limit was reached; this boundary is incomplete' });
 }
 
-function analyzeActivation(state: AnalysisState, bound: BoundForm, submitter: ControlFact | null, activation: string): boolean {
+function analyzeActivation(state: AnalysisState, bound: BoundForm, submitter: ControlFact | null, activation: string, extracted: ExtractedActivation): boolean {
   const { collector, submissions } = state;
   const { snapshot: { document }, binding, form, check } = bound;
-  if (check.format === RICH_FORM_CHECK_FORMAT) return analyzeRichActivation(state, bound, check, submitter, activation);
+  if (check.format === RICH_FORM_CHECK_FORMAT) return analyzeRichActivation(state, bound, check, submitter, activation, extracted);
   const location = submitter?.location ?? form.location;
-  const resolved = resolveEffectiveTarget(form, submitter);
+  const { resolved } = extracted;
   const target = analyzeTarget(collector, bound, location, resolved);
-  const collection = collectFormEntries(form, submitter, resolved.target?.skipValidation ?? false);
-  const entriesByName = indexEntries(collection.entries);
+  const { collection, entriesByName } = extracted.flat ??= flatEntries(form, submitter, resolved);
   const fact = submissionFact(bound, submitter, activation, resolved, collection, entriesByName);
   if (!state.budget.acceptSubmission(fact)) return false;
   submissions.push(fact);
@@ -519,11 +714,11 @@ function analyzeActivation(state: AnalysisState, bound: BoundForm, submitter: Co
 }
 
 /** Rich transport keeps the legacy binding, activation, provenance and budget lifecycle. */
-function analyzeRichActivation(state: AnalysisState, bound: BoundForm, check: RichFormCheck, submitter: ControlFact | null, activation: string): boolean {
+function analyzeRichActivation(state: AnalysisState, bound: BoundForm, check: RichFormCheck, submitter: ControlFact | null, activation: string, extracted: ExtractedActivation): boolean {
   const { collector } = state;
   const { snapshot: { document, parsed, artifactHash }, binding, form } = bound;
   const location = submitter?.location ?? form.location;
-  let resolved = resolveEffectiveTarget(form, submitter);
+  let { resolved } = extracted;
   if (resolved.problem?.code === 'UNSUPPORTED_ENCODING' && resolved.target?.encoding === 'multipart/form-data' && check.action.encoding === 'multipart') {
     resolved = { target: resolved.target, problem: null };
   }
@@ -535,9 +730,10 @@ function analyzeRichActivation(state: AnalysisState, bound: BoundForm, check: Ri
     schemaPath: '/action/encoding', reason: 'Native transport encoding differs from the declared request boundary.',
     remediation: `Render enctype="${expectedEncoding}" for this form and its submitter overrides.`,
   });
-  const result = analyzeRichForm({ form, check, submitter, skipValidation: resolved.target?.skipValidation ?? false,
-    constraintSeverity: binding.constraintMismatchSeverity, redactedValues: document.sourceKind === 'redacted-snapshot',
-  });
+  const redacted = document.sourceKind === 'redacted-snapshot';
+  const skipValidation = resolved.target?.skipValidation ?? false;
+  const collection = extracted[redacted ? 'redacted' : 'rich'] ??= collectRichFormControls(form, submitter, skipValidation, redacted);
+  const result = analyzeRichForm({ form, check, submitter, collection, skipValidation, constraintSeverity: binding.constraintMismatchSeverity, redactedValues: redacted });
   const fact: SubmissionFact = {
     artifact: { path: document.path, sha256: artifactHash, sourceKind: document.sourceKind },
     intendedAction: check.action, projectionSource: check.source, formId: binding.formId, formLocation: form.location,
@@ -610,15 +806,18 @@ function recordUnsupportedTarget(collector: Collector, bound: BoundForm, locatio
     note: `effective target could not be evaluated: ${code}` });
 }
 
-function completeReport(loaded: LoadedDoctorConfig, state: AnalysisState): DoctorReport {
+function completeReport(loaded: LoadedDoctorConfig, state: AnalysisState) {
   const { collector, submissions, executionErrors, documents, forms, bindings, paths } = state;
   for (const document of loaded.config.documents) for (const binding of document.bindings) {
     collector.scope(binding.required, 'binding', targetPath(document.path, binding));
     collector.completeBoundary();
   }
+  const evidence = state.evidence?.complete(loaded.config.requiredActionEvidence);
+  const incomplete = state.budget.exhausted || collector.isIncomplete() || !!evidence?.failures.length;
   const exitCode = executionErrors.length > 0 ? DOCTOR_EXIT.executionError
-    : collector.hasError() ? DOCTOR_EXIT.defect : state.budget.exhausted || collector.isIncomplete() ? DOCTOR_EXIT.incomplete : DOCTOR_EXIT.success;
-  return {
+    : collector.hasError() ? DOCTOR_EXIT.defect : incomplete ? DOCTOR_EXIT.incomplete : DOCTOR_EXIT.success;
+  const messages = [...executionErrors, ...evidence?.failures ?? []];
+  const report: DoctorReport = {
     format: 'boundary-doctor-report/0.1-draft',
     status: executionErrors.length > 0 ? 'configuration-error' : 'executed',
     productRun: true,
@@ -630,18 +829,47 @@ function completeReport(loaded: LoadedDoctorConfig, state: AnalysisState): Docto
     findingsTruncated: collector.truncated(),
     ...(state.budget.exhausted ? { analysisTruncated: true } : {}),
     exitCode,
-    ...(executionErrors.length > 0 ? { error: executionErrors.join('\n') } : {}),
+    ...(messages.length > 0 ? { error: messages.join('\n') } : {}),
   };
+  return { report, evidenceReport: evidence?.details === undefined ? undefined : evidenceProfile(report, evidence.details) };
 }
 
 export async function runDoctor(configPath: string, limits: Partial<AnalysisLimits> = {}): Promise<DoctorReport> {
+  return (await inspectDoctor(configPath, limits)).report;
+}
+
+export async function runDoctorEvidence(configPath: string, limits: Partial<AnalysisLimits> = {}): Promise<DoctorEvidenceReport> {
+  return inspectDoctorEvidence(configPath, limits);
+}
+
+type DoctorInputContext = { onInput?: InputDigestSink; rootBase?: string; onVerifiedProjection?: (value: VerifiedProjection) => void };
+
+export async function inspectDoctorEvidence(
+  configPath: string, limits: Partial<AnalysisLimits>, input?: DoctorInputContext,
+): Promise<DoctorEvidenceReport> {
+  const { report, evidenceReport } = await inspectDoctor(configPath, limits, undefined, true, input);
+  return evidenceReport ?? evidenceProfile(report);
+}
+
+export function createDoctorAnalysis(configPath: string, extended = false) {
+  let cache = new DocumentParseCache();
+  const analyze = async (limits: Partial<AnalysisLimits> = {}) => {
+    const result = await inspectDoctor(configPath, limits, cache, extended);
+    if (result.report.status === 'configuration-error') cache = new DocumentParseCache();
+    return result;
+  };
+  return Object.assign(analyze, { reset() { cache = new DocumentParseCache(); } });
+}
+
+async function inspectDoctor(configPath: string, limits: Partial<AnalysisLimits>, cache?: DocumentParseCache, extended = false, input?: DoctorInputContext): Promise<{
+  report: DoctorReport; evidenceReport?: DoctorEvidenceReport; loaded?: LoadedDoctorConfig;
+}> {
   try {
     const selectedLimits: Partial<AnalysisLimits> = Object.fromEntries(Object.entries(limits));
-    const loaded = await loadDoctorConfig(configPath);
-    return await analyzeLoaded(loaded, selectedLimits);
+    const loaded = await readDoctorConfig(configPath, cache?.projections, input?.onInput, input?.rootBase, input?.onVerifiedProjection);
+    return { ...await analyzeLoaded(loaded, selectedLimits, cache, extended, input?.onInput), loaded };
   } catch (error) {
-    if (error instanceof DoctorConfigError) return configErrorReport(configPath, error.message);
-    return configErrorReport(configPath, error instanceof Error ? error.message : 'unexpected Doctor failure');
+    return { report: configErrorReport(configPath, error instanceof Error ? error.message : 'unexpected Doctor failure') };
   }
 }
 

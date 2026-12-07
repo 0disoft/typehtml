@@ -109,7 +109,7 @@ describe('native Request testing helpers', () => {
     const request = createFormRequest(form, { rawBody });
     expect(request.headers.get('content-type')).toBeNull();
     expect(await request.text()).toBe(rawBody);
-    const source = new Bun.Transpiler({ loader: 'ts' }).transformSync(await Bun.file(new URL('../../src/testing/index.ts', import.meta.url)).text());
+    const source = new Bun.Transpiler({ loader: 'ts' }).transformSync(await Bun.file(new URL('../../src/testing/request.ts', import.meta.url)).text());
     const moduleUrl = `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`;
     const probe = `import assert from 'node:assert/strict';
       const { createFormRequest } = await import(${JSON.stringify(moduleUrl)});

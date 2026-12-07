@@ -32,6 +32,10 @@ export interface PreparedFormTransport {
 // Only snapshots produced here are cached. Mutable caller-owned declarations
 // must be prepared again rather than silently reusing an obsolete snapshot.
 const preparedByDeclarations = new WeakMap<FormFields, PreparedFormTransport>();
+const layouts = new WeakMap<PreparedFormTransport, {
+  fixedCount: number;
+  rows: readonly { collection: string; start: number; width: number }[];
+}>();
 
 function assertCollectionDomains(fixed: FormFields, groups: PreparedFormCollections): void {
   type Node = { leaf: boolean; children: Map<string | number, Node> };
@@ -112,6 +116,15 @@ export function prepareFormTransport(fields: FormFields, collections: FormCollec
     fields: Object.freeze(normalized), byName: Object.freeze(byName),
     names: Object.freeze(normalized.map((field) => field.name)), repeatable: Object.freeze(repeatable),
   });
+  const fixedCount = Object.keys(fixedDeclarations).length;
+  let start = fixedCount;
+  const layout = Object.entries(groups).map(([collection, group]) => {
+    const width = Object.keys(group.fields).length;
+    const row = { collection, start, width };
+    start += group.maxItems * width;
+    return row;
+  });
+  layouts.set(prepared, { fixedCount, rows: layout });
   preparedByDeclarations.set(declarations, prepared);
   preparedByDeclarations.set(fixedDeclarations, prepared);
   return prepared;
@@ -132,6 +145,21 @@ export function getActiveTransportRows(prepared: PreparedFormTransport, names: I
   return activeCollectionRows(prepared.collections, names, (name) => resolveTransportField(prepared, name)?.row);
 }
 
+/** Select bounded rows in projection order without walking inactive slots. */
+export function getActiveTransportFields(prepared: PreparedFormTransport, active: ReturnType<typeof getActiveTransportRows>): readonly NormalizedTransportField[] {
+  const layout = layouts.get(prepared);
+  if (layout === undefined) return prepared.fields.filter(({ row }) => row === undefined || active[row.collection]!.includes(row.index));
+  if (layout.rows.length === 0) return prepared.fields;
+  const fields = prepared.fields.slice(0, layout.fixedCount);
+  for (const { collection, start, width } of layout.rows) {
+    for (const index of active[collection]!) {
+      const offset = start + index * width;
+      for (let member = 0; member < width; member++) fields.push(prepared.fields[offset + member]!);
+    }
+  }
+  return fields;
+}
+
 function freezeTree(value: unknown): void {
   if (value === null || typeof value !== 'object') return;
   for (const child of Object.values(value)) freezeTree(child);
@@ -142,9 +170,8 @@ function freezeTree(value: unknown): void {
 export function decodeFormTransport(prepared: PreparedFormTransport, entries: readonly FormEntry[], options: Readonly<{ deferSparseCheck?: boolean }> = {}): Readonly<{ raw: RawFormValues; validation: BoundaryValidation<Readonly<Record<string, unknown>>> }> {
   if (Object.keys(prepared.collections).length === 0) return decodeFormFields(prepared.declarations, entries, options);
   const active = getActiveTransportRows(prepared, entries.map(({ key }) => key));
-  const indexes = Object.fromEntries(Object.entries(active).map(([name, values]) => [name, new Set(values)]));
   const selected: Record<string, FormField> = Object.create(null);
-  for (const field of prepared.fields) if (field.row === undefined || indexes[field.row.collection]!.has(field.row.index)) selected[field.name] = field.declaration;
+  for (const field of getActiveTransportFields(prepared, active)) selected[field.name] = field.declaration;
   const decoded = decodeFormFields(selected, entries, options);
   const issues = collectionIssues(prepared.collections, active, decoded.raw);
   if (!decoded.validation.ok) {
