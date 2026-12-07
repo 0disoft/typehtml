@@ -2,10 +2,10 @@ import { dirname, posix, resolve, win32 } from 'node:path';
 import type { JsonObject, JsonValue } from './contract/strict-json.ts';
 import { CAPTURE_STATE_ID } from './doctor/capture-redaction.ts';
 import { MAX_SUBMISSION_SCENARIOS } from './testing/submission-report.ts';
-import { submissionSteps } from './testing/submission-steps.ts';
+import { fullSubmissionSteps, submissionSteps } from './testing/submission-steps.ts';
 import { actionKey, type ContractLink, type VerifyStepKey } from './verify-links.ts';
 import type { RequiredSubmissionScenario } from './verify-submission.ts';
-import type { RequiredBrowserScenario } from './verify-browser.ts';
+import type { RequiredBrowserEvidence } from './verify-browser.ts';
 import { uniqueBrowserEvidenceId } from './testing/browser-report.ts';
 
 export type VerifyConfigVersion = 1 | 2 | 3;
@@ -184,9 +184,11 @@ export function parseVerifyConfig(value: JsonValue, configPath: string, version:
   if (new Set([...fixtures, ...suites.map(({ path }) => path)]).size !== fixtures.length + suites.length) {
     throw new TypeError('submission evidence paths must be unique');
   }
-  let browserEvidence: { path: string; required: RequiredBrowserScenario[] } | undefined;
+  let browserEvidence: RequiredBrowserEvidence | undefined;
   if (config.browserEvidence !== undefined) {
-    const evidence = object(config.browserEvidence, '$.browserEvidence', ['path', 'required']);
+    const evidence = object(config.browserEvidence, '$.browserEvidence', ['path', 'required', 'profile']);
+    const profile = evidence.profile === undefined ? 'v1' : evidence.profile;
+    if (profile !== 'v1' && profile !== 'v2') throw new TypeError('$.browserEvidence.profile must be v1 or v2');
     const path = toPath(evidence.path, '$.browserEvidence.path');
     if (fixtures.includes(path) || suites.some((suite) => suite.path === path)) throw new TypeError('submission evidence paths must be unique');
     const specs = list(evidence.required, '$.browserEvidence.required');
@@ -196,18 +198,27 @@ export function parseVerifyConfig(value: JsonValue, configPath: string, version:
     const linkedActions = new Set(links?.map(actionKey));
     const required = specs.map((value, index) => {
       const location = '$.browserEvidence.required[' + index + ']';
-      const rule = object(value, location, ['id', 'formId', 'actionId', 'initialStateId', 'invalidStateId']);
+      const keys = ['id', 'formId', 'actionId', 'initialStateId', 'invalidStateId'];
+      if (profile === 'v2') keys.push('statuses');
+      const rule = object(value, location, keys);
       const id = uniqueBrowserEvidenceId(rule.id, ids, location + '.id');
       const formId = text(rule.formId, location + '.formId');
       const actionId = text(rule.actionId, location + '.actionId');
-      const initialStateId = uniqueBrowserEvidenceId(rule.initialStateId, captureIds, location + '.initialStateId');
-      const invalidStateId = uniqueBrowserEvidenceId(rule.invalidStateId, captureIds, location + '.invalidStateId');
-      if ([initialStateId, invalidStateId].some((stateId) => !linkedActions.has(actionKey({ stateId, formId, actionId })))) {
-        throw new TypeError(location + ' must name contract links for both browser capture states');
+      const plan = profile === 'v1' ? fullSubmissionSteps : submissionSteps(list(rule.statuses, location + '.statuses'), true);
+      if (plan === undefined) throw new TypeError(location + '.statuses must declare a supported browser HTTP sequence');
+      const captureStateIds = [uniqueBrowserEvidenceId(rule.initialStateId, captureIds, location + '.initialStateId')];
+      if (plan.some(({ phase }) => phase === 'invalid')) {
+        captureStateIds.push(uniqueBrowserEvidenceId(rule.invalidStateId, captureIds, location + '.invalidStateId'));
+      } else if (rule.invalidStateId !== undefined) {
+        throw new TypeError(location + '.invalidStateId requires a 422 step');
       }
-      return { id, formId, actionId, initialStateId, invalidStateId };
+      if (captureStateIds.some((stateId) => !linkedActions.has(actionKey({ stateId, formId, actionId })))) {
+        throw new TypeError(location + (profile === 'v1' ? ' must name contract links for both browser capture states'
+          : ' must name contract links for all browser capture states'));
+      }
+      return { id, formId, actionId, captureStateIds, statuses: plan.map(({ status }) => status) };
     });
-    browserEvidence = { path, required };
+    browserEvidence = { path, profile, required };
   }
   return { root, generation, comparisons, doctor: { config: toPath(doctor.config, '$.doctor.config'), states }, links, fixtures, suites, browserEvidence };
 }

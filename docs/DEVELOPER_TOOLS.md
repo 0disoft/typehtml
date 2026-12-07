@@ -652,6 +652,39 @@ malformed report or an observation that conflicts with the selected action or
 capture is a verification error. The workspace gate includes the result with
 the rest of the project's checks.
 
+#### Verify first-submit success or rejection
+
+Pass `format: 'typehtml-browser-submission/2'` to
+`writeBrowserSubmissionEvidence` to record any of `200 → 303`,
+`200 → 422`, `200 → 403`, `200 → 409`, or `200 → 422 → 303`.
+Each scenario uses an ordered `steps` array of the same
+`{ request: { method, url }, response }` observations. Supply a `stateId` on
+the GET 200 and on a POST 422 when present. For 303, 403, and 409 provide the
+observed status in a response with no body. The bundle stores only the method,
+pathname, and status for those steps.
+
+```json
+{
+  "browserEvidence": {
+    "profile": "v2",
+    "path": "capture/browser-submissions.json",
+    "required": [{
+      "id": "blocked-preview",
+      "formId": "profile.save",
+      "actionId": "profile.preview",
+      "initialStateId": "preview-initial",
+      "statuses": [200, 403]
+    }]
+  }
+}
+```
+
+Each required scenario pins its full status sequence. Add `invalidStateId`
+for a sequence with 422. Include the selected states in `doctor.states` and
+link them to the specified form and action in `contracts`. The original writer
+call with `initial`, `invalid`, and `corrected` continues to produce /1
+evidence and uses the original configuration above.
+
 For an existing app, use `defineNativeFormVerification(primary, nativeActions,
 { contracts, scenarios })` from the testing entry point. Key `contracts` by
 action ID and supply that action's `source`, `baseline`, and `outDir`. Define

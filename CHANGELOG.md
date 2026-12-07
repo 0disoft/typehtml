@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.23.0 — Browser evidence for first-submit success and rejection
+
+- Opt in to browser submission evidence /2 to verify a first-submit 303, a 422
+  without a resubmission, or a status-only 403/409. The full recovery sequence
+  and the browser evidence /1 writer remain supported.
+- Share submission phase and capture rules across HTTP fixtures and browser
+  observations while preserving their saved report formats.
+
 ## 0.22.0 — Browser submission evidence and native form verification
 
 - Save host-observed no-JavaScript form submissions as portable, redacted Doctor

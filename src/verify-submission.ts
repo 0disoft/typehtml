@@ -3,13 +3,12 @@ import { sourceSha256, type InputDigestSink } from './contract/behavior.ts';
 import { decodeStrictJson, readBoundedJsonBytes } from './contract/strict-json.ts';
 import { withinRoot } from './doctor/config.ts';
 import type { DoctorStateEvidence } from './doctor/types.ts';
-import { readPassedSubmissionReport, readPassedSubmissionSuite } from './testing/submission-report.ts';
+import { readPassedSubmissionReport, readPassedSubmissionSuite, type SubmissionCaptureEvidence, type SubmissionEvidence } from './testing/submission-report.ts';
 import { submissionRejection } from './testing/submission-steps.ts';
 import { actionKey, type ContractLinkResult } from './verify-links.ts';
 
 type States = ReadonlyMap<string | null, DoctorStateEvidence['capture']>;
 type Links = ReadonlyMap<string, ContractLinkResult>;
-type Observation = NonNullable<ReturnType<typeof readPassedSubmissionReport>>;
 export type RequiredSubmissionScenario = Readonly<{
   id: string; formId: string; actionId: string; statuses?: readonly number[]; requireUploadCleanup?: boolean; requireRejectionCapture?: boolean;
 }>;
@@ -21,19 +20,25 @@ export async function readSubmissionEvidence(root: string, file: string, onInput
   return decodeStrictJson(bytes, { integerOnly: true });
 }
 
-export function checkSubmissionCaptures(saved: Observation, states: States, links: Links) {
-  const { captures, action, formId } = saved;
-  for (const { stateId, httpStatus, sha256 } of captures) {
-    const evidence = states.get(stateId);
-    if (evidence?.status !== 'verified') return { exitCode: 3, result: { status: 'incomplete', reason: 'capture-unverified', stateId } } as const;
-    if (evidence.recordedStatus !== httpStatus || evidence.sha256 !== sha256) {
-      return { exitCode: 2, result: { status: 'conflict', reason: 'capture-digest-or-status-mismatch', stateId } } as const;
-    }
-    const link = links.get(actionKey({ stateId, formId, actionId: action.id }));
-    if (link === undefined || link.comparedAfter !== undefined && link.comparedAfter.actionPath !== action.path) {
-      return { exitCode: 2, result: { status: 'conflict', reason: 'fixture-action-mismatch', stateId } } as const;
-    }
-    if (link.status !== 'verified') return { exitCode: 3, result: { status: 'incomplete', reason: 'contract-unverified', stateId } } as const;
+export function checkSubmissionCapture({ action, formId }: Pick<SubmissionEvidence, 'action' | 'formId'>,
+  { stateId, httpStatus, sha256 }: SubmissionCaptureEvidence, states: States, links: Links,
+) {
+  const evidence = states.get(stateId);
+  if (evidence?.status !== 'verified') return { exitCode: 3, result: { status: 'incomplete', reason: 'capture-unverified', stateId } } as const;
+  if (evidence.recordedStatus !== httpStatus || evidence.sha256 !== sha256) {
+    return { exitCode: 2, result: { status: 'conflict', reason: 'capture-digest-or-status-mismatch', stateId } } as const;
+  }
+  const link = links.get(actionKey({ stateId, formId, actionId: action.id }));
+  if (link === undefined || link.comparedAfter !== undefined && link.comparedAfter.actionPath !== action.path) {
+    return { exitCode: 2, result: { status: 'conflict', reason: 'fixture-action-mismatch', stateId } } as const;
+  }
+  if (link.status !== 'verified') return { exitCode: 3, result: { status: 'incomplete', reason: 'contract-unverified', stateId } } as const;
+}
+
+function checkSubmissionCaptures(saved: SubmissionEvidence, states: States, links: Links) {
+  for (const capture of saved.captures) {
+    const check = checkSubmissionCapture(saved, capture, states, links);
+    if (check !== undefined) return check;
   }
 }
 

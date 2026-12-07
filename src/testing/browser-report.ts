@@ -1,33 +1,40 @@
 import type { JsonValue } from '../contract/strict-json.ts';
 import { CAPTURE_STATE_ID } from '../doctor/capture-redaction.ts';
 import { validateFormAddress } from '../form/form-options.ts';
-import { MAX_SUBMISSION_SCENARIOS } from './submission-report.ts';
-import { correctedSubmission, initialSubmission, invalidSubmission } from './submission-steps.ts';
+import { MAX_SUBMISSION_SCENARIOS, type SubmissionCaptureEvidence } from './submission-report.ts';
+import { fullSubmissionSteps, submissionSteps, type SubmissionRejectionStatus } from './submission-steps.ts';
 
 export const BROWSER_SUBMISSION_FORMAT = 'typehtml-browser-submission/1';
+export const BROWSER_SUBMISSION_V2_FORMAT = 'typehtml-browser-submission/2';
 export const BROWSER_SUBMISSION_FILE = 'browser-submissions.json';
-export const BROWSER_SUBMISSION_STEPS = [
-  { ...initialSubmission, method: 'GET' },
-  { ...invalidSubmission, method: 'POST' },
-  { ...correctedSubmission, method: 'POST' },
-] as const;
 
 type BrowserCapture = Readonly<{ path: string; stateId: string; sha256: string }>;
+type InitialBrowserStep = BrowserCapture & Readonly<{ method: 'GET'; httpStatus: 200 }>;
+type InvalidBrowserStep = BrowserCapture & Readonly<{ method: 'POST'; httpStatus: 422 }>;
+type BrowserStatusStep<Status extends number> = Readonly<{ method: 'POST'; path: string; httpStatus: Status }>;
+export type BrowserSubmissionStep = InitialBrowserStep | InvalidBrowserStep | BrowserStatusStep<303 | SubmissionRejectionStatus>;
+
 export interface BrowserSubmissionScenario {
   readonly id: string;
   readonly formId: string;
   readonly action: Readonly<{ id: string; path: string }>;
-  readonly steps: readonly [
-    BrowserCapture & Readonly<{ method: 'GET'; httpStatus: 200 }>,
-    BrowserCapture & Readonly<{ method: 'POST'; httpStatus: 422 }>,
-    Readonly<{ method: 'POST'; path: string; httpStatus: 303 }>,
-  ];
+  readonly steps: readonly [InitialBrowserStep, InvalidBrowserStep, BrowserStatusStep<303>];
 }
 
 export interface BrowserSubmissionReport {
   readonly format: typeof BROWSER_SUBMISSION_FORMAT;
   readonly javaScriptEnabled: false;
   readonly scenarios: readonly BrowserSubmissionScenario[];
+}
+
+export interface BrowserSubmissionScenarioV2 extends Omit<BrowserSubmissionScenario, 'steps'> {
+  readonly steps: readonly BrowserSubmissionStep[];
+}
+
+export interface BrowserSubmissionReportV2 {
+  readonly format: typeof BROWSER_SUBMISSION_V2_FORMAT;
+  readonly javaScriptEnabled: false;
+  readonly scenarios: readonly BrowserSubmissionScenarioV2[];
 }
 
 function record(value: JsonValue | undefined, keys: readonly string[]) {
@@ -46,9 +53,10 @@ export function uniqueBrowserEvidenceId(value: unknown, ids: Set<string>, label:
   return value;
 }
 
-export function readBrowserSubmissionReport(value: JsonValue) {
+export function readBrowserSubmissionReport(value: JsonValue, profile: 'v1' | 'v2' = 'v1') {
   const report = record(value, ['format', 'javaScriptEnabled', 'scenarios']);
-  if (report.format !== BROWSER_SUBMISSION_FORMAT || report.javaScriptEnabled !== false ||
+  const expectedFormat = profile === 'v2' ? BROWSER_SUBMISSION_V2_FORMAT : BROWSER_SUBMISSION_FORMAT;
+  if (report.format !== expectedFormat || report.javaScriptEnabled !== false ||
       !Array.isArray(report.scenarios) || report.scenarios.length < 1 || report.scenarios.length > MAX_SUBMISSION_SCENARIOS) {
     throw new TypeError('invalid browser submission evidence profile');
   }
@@ -60,14 +68,18 @@ export function readBrowserSubmissionReport(value: JsonValue) {
     const action = record(row.action, ['id', 'path']);
     const { formId, steps: observations } = row;
     if (typeof formId !== 'string' || typeof action.id !== 'string' || typeof action.path !== 'string' ||
-        !Array.isArray(observations) || observations.length !== BROWSER_SUBMISSION_STEPS.length) {
+        !Array.isArray(observations) || observations.length > fullSubmissionSteps.length ||
+        observations.length < (profile === 'v1' ? fullSubmissionSteps.length : 2)) {
       throw new TypeError('invalid browser submission scenario');
     }
     const target = { id: action.id, path: action.path };
     validateFormAddress(target);
     validateFormAddress({ id: formId, path: '/' });
-    const captures: { path: string; stateId: string; sha256: string; httpStatus: number }[] = [];
-    const steps = BROWSER_SUBMISSION_STEPS.map(({ method, status, capture }, index) => {
+    const plan = profile === 'v1' ? fullSubmissionSteps : submissionSteps(observations.map((step) =>
+      step !== null && typeof step === 'object' && !Array.isArray(step) ? step.httpStatus : undefined), true);
+    if (plan === undefined) throw new TypeError('invalid browser submission request or status sequence');
+    const captures: (SubmissionCaptureEvidence & { path: string })[] = [];
+    const steps = plan.map(({ method, status, capture }, index) => {
       const step = record(observations[index], capture === 'required'
         ? ['method', 'path', 'httpStatus', 'stateId', 'sha256'] : ['method', 'path', 'httpStatus']);
       if (step.method !== method || step.httpStatus !== status || typeof step.path !== 'string') {

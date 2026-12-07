@@ -144,8 +144,8 @@ export async function verifyProject(configPath: string, appRoot?: string) {
         steps.push(await step('submission-suite', (input) => inspectSubmissionSuite(selected.root, path, required, captures, actions, input, version === 3), index));
       }
       if (selected.browserEvidence !== undefined) {
-        const { path, required } = selected.browserEvidence;
-        steps.push(await step('browser-evidence', (input) => inspectBrowserEvidence(selected.root, path, required, captures, capturePaths, actions, input)));
+        const evidence = selected.browserEvidence;
+        steps.push(await step('browser-evidence', (input) => inspectBrowserEvidence(selected.root, evidence, captures, capturePaths, actions, input)));
       }
     }
     if (changed.size > 0) return report(2, config, steps, `Inputs changed during verification: ${JSON.stringify([...changed].sort())}`, links, version);

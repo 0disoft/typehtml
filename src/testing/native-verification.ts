@@ -2,6 +2,7 @@ import { validateNativeFormActions, type NativeFormActions, type NativeFormActio
 import { validateFormAddress } from '../form/form-options.ts';
 import { uniqueBrowserEvidenceId } from './browser-report.ts';
 import { MAX_SUBMISSION_SCENARIOS } from './submission-report.ts';
+import { fullSubmissionSteps } from './submission-steps.ts';
 import type { FormSubmissionFixtureOptions, FormSubmissionScenario } from './submission-fixture.ts';
 
 interface NativeVerificationContract {
@@ -95,7 +96,7 @@ export function defineNativeFormVerification(primary: NativeFormActionTarget, na
       })),
       ...(submissionReport === undefined ? {} : { submissionSuites: [{
         path: nonemptyPath(submissionReport, 'submission report'),
-        required: required.map(({ id, formId, actionId }) => ({ id, formId, actionId, statuses: [200, 422, 303] })),
+        required: required.map(({ id, formId, actionId }) => ({ id, formId, actionId, statuses: fullSubmissionSteps.map(({ status }) => status) })),
       }] }),
       ...(browserReport === undefined ? {} : { browserEvidence: {
         path: nonemptyPath(browserReport, 'browser report'), required: required.map((rule) => ({ ...rule })),

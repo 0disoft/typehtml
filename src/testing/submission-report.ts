@@ -1,7 +1,7 @@
 import type { JsonValue } from '../contract/strict-json.ts';
 import { CAPTURE_STATE_ID } from '../doctor/capture-redaction.ts';
 import { validateFormAddress } from '../form/form-options.ts';
-import { submissionSteps, type SubmissionPhase } from './submission-steps.ts';
+import { fullSubmissionSteps, submissionSteps, type SubmissionPhase } from './submission-steps.ts';
 
 export const SUBMISSION_FIXTURE_FORMAT = 'typehtml-submission-fixture/1';
 export const SUBMISSION_SUITE_FORMAT = 'typehtml-submission-fixture/2';
@@ -49,6 +49,18 @@ export interface FormSubmissionSuiteReportV3 {
   readonly scenarios: readonly SubmissionSuiteScenario<SubmissionPhaseV3>[];
 }
 
+export interface SubmissionCaptureEvidence {
+  readonly stateId: string;
+  readonly sha256: string;
+  readonly httpStatus: number;
+}
+
+export interface SubmissionEvidence {
+  readonly formId: string;
+  readonly action: Readonly<{ id: string; path: string }>;
+  readonly captures: readonly SubmissionCaptureEvidence[];
+}
+
 function record(value: JsonValue | undefined, keys: readonly string[]) {
   if (value === null || value === undefined || typeof value !== 'object' || Array.isArray(value)
       || Object.keys(value).some((key) => !keys.includes(key))) throw new TypeError('invalid submission fixture record');
@@ -65,16 +77,15 @@ export function readPassedSubmissionReport(value: JsonValue) {
   const target = { id: action.id, path: action.path };
   validateFormAddress(target);
   if (report.status === 'failed') return undefined;
-  if (report.status !== 'passed' || report.failure !== undefined || report.steps.length !== 3) throw new TypeError('invalid passed submission fixture');
+  if (report.status !== 'passed' || report.failure !== undefined || report.steps.length !== fullSubmissionSteps.length) throw new TypeError('invalid passed submission fixture');
   const steps = report.steps;
-  const captures = (['initial', 'invalid', 'corrected'] as const).flatMap((phase, index) => {
+  const captures = fullSubmissionSteps.flatMap(({ phase, status, capture }, index) => {
     const row = record(steps[index], ['phase', 'httpStatus', 'stateId', 'sha256', 'uploads']);
-    const status = [200, 422, 303][index]!;
     if (row.phase !== phase || row.httpStatus !== status || row.uploads !== undefined &&
         (phase === 'initial' || typeof row.uploads !== 'number' || !Number.isSafeInteger(row.uploads) || row.uploads < 0)) {
       throw new TypeError('invalid submission fixture step');
     }
-    if (phase === 'corrected') {
+    if (capture === 'none') {
       if (row.stateId !== undefined || row.sha256 !== undefined) throw new TypeError('redirect cannot supply capture evidence');
       return [];
     }
@@ -107,7 +118,7 @@ export function readPassedSubmissionSuite(value: JsonValue, allowV3 = false) {
     if (typeof action.id !== 'string' || typeof action.path !== 'string') throw new TypeError('invalid submission fixture action');
     const target = { id: action.id, path: action.path };
     validateFormAddress(target);
-    const captures: { stateId: string; sha256: string; httpStatus: number }[] = [];
+    const captures: SubmissionCaptureEvidence[] = [];
     const records = steps.map((step) => record(step, ['phase', 'httpStatus', 'stateId', 'sha256', 'uploads']));
     const plan = submissionSteps(records.map(({ httpStatus }) => httpStatus), rejection);
     if (plan === undefined) throw new TypeError('invalid submission scenario step');

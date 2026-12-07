@@ -1,10 +1,10 @@
 import { expect, test } from 'bun:test';
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { bindSchemaForm, defineNativeFormActions, defineNativeFormView, defineWireForm } from '../src/index.ts';
 import { generateFiles } from '../src/generate.ts';
-import { defineNativeFormVerification, writeBrowserSubmissionEvidence } from '../src/testing/index.ts';
+import { defineNativeFormVerification, writeBrowserSubmissionEvidence, type BrowserSubmissionEvidenceOptionsV2 } from '../src/testing/index.ts';
 import { verifyProject } from '../src/verify.ts';
 import { formatVerifyText } from '../src/verify-format.ts';
 import { verifyWorkspace } from '../src/verify-workspace.ts';
@@ -56,6 +56,15 @@ async function fixture(run: (parent: string, root: string) => Promise<void>) {
   } finally { await rm(parent, { recursive: true, force: true }); }
 }
 
+async function writeContracts(root: string) {
+  for (const wire of [save, preview]) {
+    const action = contracts[wire.id]!;
+    const contractPath = join(root, action.source);
+    await writeFile(contractPath, JSON.stringify(wire.definition));
+    await generateFiles({ contractPath, outDir: join(root, action.outDir), rootDir: root });
+  }
+}
+
 test('derives a secondary selection and every Doctor link from the native action declaration', () => {
   const plan = defineNativeFormVerification(save, native, { contracts, scenarios });
   expect(plan.scenarios[0]).toMatchObject({ submitter: 'secondary', skipValidation: true, action: { id: preview.id, path: preview.path },
@@ -72,12 +81,7 @@ test('derives a secondary selection and every Doctor link from the native action
 test('checks portable browser evidence in a workspace and detects a semantic or digest mismatch', async () => fixture(async (parent, root) => {
   const plan = defineNativeFormVerification(save, native, { contracts, scenarios });
   const config = plan.config({ doctorConfig: 'capture/doctor.config.json', browserReport: 'capture/browser-submissions.json' });
-  for (const wire of [save, preview]) {
-    const action = contracts[wire.id]!;
-    const contractPath = join(root, action.source);
-    await writeFile(contractPath, JSON.stringify(wire.definition));
-    await generateFiles({ contractPath, outDir: join(root, action.outDir), rootDir: root });
-  }
+  await writeContracts(root);
   const destination = { root, directory: join(root, 'capture'), inputs: plan.inputs };
   const saved = await writeBrowserSubmissionEvidence(browserOptions(), destination);
   const reportJson = await readFile(saved.reportPath, 'utf8');
@@ -137,5 +141,100 @@ test('rejects unobserved POST routes before writing browser artifacts', async ()
   await expect(writeBrowserSubmissionEvidence(options, { root, directory, inputs: [
     { kind: 'form-projection', path: 'generated/form-check.generated.json' },
   ] })).rejects.toThrow('different action');
+  expect(await Bun.file(join(directory, 'browser-submissions.json')).exists()).toBe(false);
+}));
+
+test('verifies opt-in /2 browser flows and saves HTML only for 200 and 422', async () => fixture(async (parent, root) => {
+  const plan = defineNativeFormVerification(save, native, { contracts, scenarios });
+  await writeContracts(root);
+  const outcomes = [303, 422, 403, 409] as const;
+  const posts = outcomes.map((status) => observation(preview.path, 'POST', status));
+  const selected = outcomes.map((status, index) => {
+    const id = 'submit-' + status;
+    const initialStateId = id + '-initial';
+    const invalidStateId = status === 422 ? id + '-invalid' : undefined;
+    const initial = { ...observation('/edit', 'GET', 200), stateId: initialStateId };
+    const invalid = invalidStateId === undefined ? {} : { stateId: invalidStateId };
+    return {
+      scenario: { id, binding: native.binding, action: preview, steps: [initial, { ...posts[index]!, ...invalid }] as const },
+      required: { id, formId: save.id, actionId: preview.id, statuses: [200, status],
+        initialStateId, ...(invalidStateId === undefined ? {} : { invalidStateId }) },
+    };
+  });
+  const destination = { root, directory: join(root, 'capture'), inputs: plan.inputs };
+  const saved = await writeBrowserSubmissionEvidence({
+    format: 'typehtml-browser-submission/2', origin, javaScriptEnabled: false, redactFields: ['name'],
+    scenarios: selected.map(({ scenario }) => scenario),
+  }, destination);
+  expect(saved.report.format).toBe('typehtml-browser-submission/2');
+  expect(saved.report.scenarios.map(({ steps }) => steps.map(({ httpStatus }) => httpStatus))).toEqual(outcomes.map((status) => [200 as const, status]));
+  const required = selected.map((item) => item.required);
+  const states = required.flatMap(({ initialStateId, invalidStateId }) => invalidStateId === undefined ? [initialStateId] : [initialStateId, invalidStateId]);
+  expect((await readdir(destination.directory)).filter((file) => file.endsWith('.html')).sort()).toEqual(states.map((id) => id + '.html').sort());
+  for (const [index, status] of outcomes.entries()) {
+    if (status === 422) continue;
+    expect(posts[index]!.response.bodyUsed).toBe(false);
+    expect(saved.report.scenarios[index]?.steps[1]).toEqual({ method: 'POST', path: preview.path, httpStatus: status });
+  }
+
+  const base = plan.config({ doctorConfig: 'capture/doctor.config.json' });
+  const config = {
+    ...base,
+    doctor: { ...base.doctor, states },
+    contracts: base.contracts.map((link) => ({
+      ...link, actions: states.map((stateId) => ({ ...link.actions[0]!, stateId })),
+    })),
+    browserEvidence: { path: 'capture/browser-submissions.json', profile: 'v2', required },
+  };
+  const moved = join(parent, 'moved');
+  await rename(root, moved);
+  const reportPath = join(moved, config.browserEvidence.path);
+  const verifyPath = join(moved, 'verify.json');
+  await writeFile(verifyPath, JSON.stringify(config));
+  const passed = await verifyProject(verifyPath);
+  expect(passed.exitCode).toBe(0);
+  expect(passed.steps.at(-1)).toMatchObject({ kind: 'browser-evidence', exitCode: 0, result: { status: 'verified' } });
+
+  const forbidden = saved.report.scenarios[2]!;
+  const writeForbidden = (post: object) => writeFile(reportPath, JSON.stringify({
+    ...saved.report, scenarios: saved.report.scenarios.map((scenario) => scenario === forbidden
+      ? { ...scenario, steps: [scenario.steps[0], post] } : scenario),
+  }));
+  const forbiddenPost = forbidden.steps[1]!;
+  for (const [details, reason] of [
+    [{ httpStatus: 409 }, 'browser-status-sequence-mismatch'],
+    [{ path: save.path }, 'browser-action-mismatch'],
+  ] as const) {
+    await writeForbidden({ ...forbiddenPost, ...details });
+    expect((await verifyProject(verifyPath)).steps.at(-1)).toMatchObject({
+      kind: 'browser-evidence', exitCode: 2, result: { reason, scenarioId: 'submit-403' },
+    });
+  }
+  await writeForbidden({ ...forbiddenPost, stateId: 'extra', sha256: '0'.repeat(64) });
+  expect((await verifyProject(verifyPath)).steps.at(-1)).toMatchObject({
+    kind: 'browser-evidence', exitCode: 2, error: 'invalid browser submission evidence record',
+  });
+  await writeFile(reportPath, JSON.stringify(saved.report));
+  const { initialStateId, invalidStateId, id, formId, actionId } = required[1]!;
+  await writeFile(verifyPath, JSON.stringify({ ...config, browserEvidence: { path: config.browserEvidence.path,
+    required: [{ id, formId, actionId, initialStateId, invalidStateId }] } }));
+  expect((await verifyProject(verifyPath)).steps.at(-1)).toMatchObject({
+    kind: 'browser-evidence', exitCode: 2, error: 'invalid browser submission evidence profile',
+  });
+}));
+
+test('rejects a captured body on a status-only /2 step before writing evidence', async () => fixture(async (_parent, root) => {
+  const options: BrowserSubmissionEvidenceOptionsV2 = {
+    format: 'typehtml-browser-submission/2', origin, javaScriptEnabled: false, scenarios: [{
+      id: 'rejected', binding: native.binding, action: preview, steps: [
+        { ...observation('/edit', 'GET', 200), stateId: 'initial' },
+        { ...observation(preview.path, 'POST', 409), stateId: 'rejected' },
+      ],
+    }],
+  };
+  const directory = join(root, 'capture');
+  await expect(writeBrowserSubmissionEvidence(options, { root, directory, inputs: [
+    { kind: 'form-projection', path: 'generated/form-check.generated.json' },
+  ] })).rejects.toThrow('status-only browser steps cannot supply a capture');
   expect(await Bun.file(join(directory, 'browser-submissions.json')).exists()).toBe(false);
 }));

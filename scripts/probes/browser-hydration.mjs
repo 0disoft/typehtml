@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {createServer} from 'node:http';
-import {mkdtemp, readFile, writeFile} from 'node:fs/promises';
+import {mkdtemp, readdir, readFile, writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {dirname, join, resolve} from 'node:path';
 import {chromium, firefox, webkit} from 'playwright';
@@ -9,7 +9,7 @@ import React from 'react';
 import {renderToString} from 'react-dom/server';
 import {render} from 'svelte/server';
 import {
-  createSchemaFormHandler, defineNativeFormActions, defineNativeFormView, defineSchemaForm, createFormState, getFormProps, schemaFormWireManifest,
+  createSchemaFormHandler, defineNativeFormActions, defineNativeFormView, defineSchemaForm, createFormState, getFormProps, schemaFormWireManifest, FormHttpError,
   getSchemaFieldProps, prepareNativeCollectionRows, renderNativeErrorSummary, renderNativeField, renderAttributes, renderFieldErrors,
 } from '@0disoft/typehtml';
 import {toNodeListener} from '@0disoft/typehtml/adapters/node';
@@ -67,14 +67,18 @@ async function verifyNativeView(browser, origin) {
     fields:{name:{id:'shared-name',label:'Display name'}},...native.viewOptions});
   const handler=(form)=>createSchemaFormHandler(form,{
     allowedOrigins:[origin],authenticate:()=>({id:'fixture'}),csrfToken:()=>'fixture-token',authorize:()=>true,
-    execute:({input})=>input,project:(value)=>value,
+    execute:({input})=>{
+      if(input.name==='Conflict fixture') throw new FormHttpError(409,'FIXTURE_CONFLICT');
+      return input;
+    },project:(value)=>value,
     success:()=>({location:`/native-view/done?action=${form.id}`}),errors:{view},
   });
   const actions=new Map([[save.path,handler(save)],[preview.path,handler(preview)]]);
   let primaryPosts=0;
   nativeViewListener=toNodeListener((request)=>{
-    const {pathname}=new URL(request.url);
-    if(pathname==='/native-view')return new Response(view.render('fixture-token'),{headers:{'content-type':'text/html; charset=utf-8'}});
+    const {pathname,searchParams}=new URL(request.url);
+    if(pathname==='/native-view')return new Response(view.render(searchParams.has('stale')?'stale-fixture-token':'fixture-token'),
+      {headers:{'content-type':'text/html; charset=utf-8'}});
     if(pathname==='/native-view/done')return new Response('Done');
     if(pathname===save.path&&request.method==='POST')primaryPosts++;
     return actions.get(pathname)?.(request) ?? new Response(null,{status:404});
@@ -150,8 +154,49 @@ async function verifyNativeView(browser, origin) {
     assert.equal(browserStep.result.scenarios[0].action.id,preview.id);
     assert.deepEqual(browserStep.result.scenarios[0].steps.map(({method,httpStatus})=>[method,httpStatus]),[['GET',200],['POST',422],['POST',303]]);
     assert.ok(verified.links.length===4&&verified.links.every(({status})=>status==='verified'));
+    const endings=[
+      {status:303,name:'Ada'},
+      {status:422,name:''},
+      {status:403,name:'Ada',query:'?stale=1'},
+      {status:409,name:'Conflict fixture'},
+    ];
+    const extendedScenarios=[];
+    const required=[];
+    for(const {status,name,query=''} of endings) {
+      const id='preview-'+status;
+      const initialStateId=id+'-initial';
+      const invalidStateId=status===422?id+'-invalid':undefined;
+      const initial=await observe(await page.goto(origin+'/native-view'+query),true);
+      assert.equal(initial.response.status,200);
+      await field.fill(name);
+      const submitted=page.waitForResponse(response=>response.request().method()==='POST'&&response.url()===origin+preview.path);
+      await previewButton.click();
+      const post=await observe(await submitted,invalidStateId!==undefined);
+      assert.equal(post.response.status,status);
+      extendedScenarios.push({id,binding:native.binding,action:preview,steps:[
+        {...initial,stateId:initialStateId},invalidStateId===undefined?post:{...post,stateId:invalidStateId},
+      ]});
+      required.push({id,formId:save.id,actionId:preview.id,statuses:[200,status],initialStateId,
+        ...(invalidStateId===undefined?{}:{invalidStateId})});
+    }
+    const states=required.flatMap(({initialStateId,invalidStateId})=>invalidStateId===undefined?[initialStateId]:[initialStateId,invalidStateId]);
+    const extendedCapture=join(root,'capture-v2');
+    await writeBrowserSubmissionEvidence({format:'typehtml-browser-submission/2',origin,javaScriptEnabled:false,
+      redactFields:['name'],scenarios:extendedScenarios},{root,directory:extendedCapture,inputs:plan.inputs});
+    assert.deepEqual((await readdir(extendedCapture)).filter(file=>file.endsWith('.html')).sort(),states.map(id=>id+'.html').sort());
+    await writeFile(join(root,'verify-v2.json'),JSON.stringify({
+      ...config,doctor:{config:'capture-v2/doctor.config.json',states},
+      contracts:config.contracts.map(contract=>({...contract,actions:states.map(stateId=>({...contract.actions[0],stateId}))})),
+      browserEvidence:{path:'capture-v2/browser-submissions.json',profile:'v2',required},
+    }));
+    const extendedReport=callCli('verify','--config','verify-v2.json');
+    assert.equal(extendedReport.status,'passed');
+    assert.ok(extendedReport.links.length===10&&extendedReport.links.every(({status})=>status==='verified'));
+    const extendedStep=extendedReport.steps.find(({kind})=>kind==='browser-evidence');
+    const verifiedStatuses=extendedStep.result.scenarios.map(({steps})=>steps.map(({httpStatus})=>httpStatus));
+    assert.deepEqual(verifiedStatuses,endings.map(({status})=>[200,status]));
     return {nativeView:true,javaScript:false,primaryConstraintValidation:true,secondary422:true,errorFocus:true,corrected303:true,enterUsesPrimary:true,
-      browserEvidenceVerified:true,browserAction:preview.id};
+      browserEvidenceVerified:true,browserAction:preview.id,browserEvidenceV2Verified:verifiedStatuses};
   } finally {await page.close();}
 }
 

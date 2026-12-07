@@ -6,6 +6,6 @@ export { runFormSubmissionSuite, writeFormSubmissionSuite,
   type FormSubmissionRejection, type FormSubmissionScenarioV3, type FormSubmissionSuiteV3, type FormSubmissionSuiteOptionsV3 } from './submission-fixture.ts';
 export type { FormSubmissionReport, FormSubmissionSuiteReport, FormSubmissionSuiteReportV3 } from './submission-report.ts';
 export type { SubmissionRejectionStatus } from './submission-steps.ts';
-export { writeBrowserSubmissionEvidence, type BrowserSubmissionEvidenceOptions } from './browser-submission.ts';
-export type { BrowserSubmissionReport, BrowserSubmissionScenario } from './browser-report.ts';
+export { writeBrowserSubmissionEvidence, type BrowserSubmissionEvidenceOptions, type BrowserSubmissionEvidenceOptionsV2 } from './browser-submission.ts';
+export type { BrowserSubmissionReport, BrowserSubmissionScenario, BrowserSubmissionReportV2, BrowserSubmissionScenarioV2, BrowserSubmissionStep } from './browser-report.ts';
 export { defineNativeFormVerification, type NativeFormVerificationOptions, type NativeVerificationEvidence } from './native-verification.ts';
