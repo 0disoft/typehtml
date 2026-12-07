@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'bun:test';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { generateFiles } from '../src/generate.ts';
+import { generateFiles, replaceGeneratedDirectory } from '../src/generate.ts';
 import { loadBoundaryContract, loadFormCheck } from '../src/contract/load.ts';
 import { verifyFormCheckSource } from '../src/contract/project.ts';
 import { runDoctor } from '../src/doctor/analyze.ts';
@@ -69,6 +69,28 @@ describe('generation delivery', () => {
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
+  });
+
+  it('reports both replacement and rollback failures with the retained backup location', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'typehtml-generation-recovery-'));
+    try {
+      const outDir = join(directory, 'generated');
+      const stage = join(directory, 'stage');
+      const backup = join(directory, 'backup');
+      await mkdir(outDir);
+      await mkdir(stage);
+      await writeFile(join(outDir, 'order-contract.ts'), 'previous content');
+      const replaceError = new Error('install I/O failure');
+      const restoreError = new Error('restore I/O failure');
+      await expect(replaceGeneratedDirectory(stage, outDir, backup, async (from, to) => {
+        if (to === outDir) throw from === backup ? restoreError : replaceError;
+        await rename(from, to);
+      })).rejects.toMatchObject({ cause: replaceError, errors: [replaceError, restoreError],
+        message: `Could not install generated output (install I/O failure) or restore it (restore I/O failure). Backup retained at ${backup}`,
+      });
+      expect((await readdir(directory)).sort()).toEqual(['backup', 'stage']);
+      expect(await readFile(join(backup, 'order-contract.ts'), 'utf8')).toBe('previous content');
+    } finally { await rm(directory, { recursive: true, force: true }); }
   });
 
   it('rejects and regenerates invalid UTF-8 bytes that decode to the expected replacement character', async () => {

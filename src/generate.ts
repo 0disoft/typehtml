@@ -90,24 +90,43 @@ export async function generateFiles(
   const stage = resolve(actualParent, `.typehtml-generate-${crypto.randomUUID()}`);
   const backup = resolve(actualParent, `.typehtml-backup-${crypto.randomUUID()}`);
   await mkdir(stage);
-  let backedUp = false;
   try {
     for (const [file, content] of artifacts.files) await writeFile(resolve(stage, file), content);
     if (sourceSha256(await readBoundedJsonBytes(sourcePath)) !== artifacts.sourceSha256) {
       throw new Error('authoritative contract changed during generation; retry');
     }
-    if (exists) { await rename(outDir, backup); backedUp = true; }
-    try {
-      await rename(stage, outDir);
-    } catch (error) {
-      if (backedUp) { await rename(backup, outDir); backedUp = false; }
-      throw error;
+    await replaceGeneratedDirectory(stage, outDir, exists ? backup : undefined);
+    if (exists) await removeGeneratedDirectory(backup);
+  } catch (error) {
+    try { await removeGeneratedDirectory(stage); }
+    catch (cleanup) {
+      throw new AggregateError([error, cleanup],
+        `${errorMessage(error)}. Could not remove staging directory ${stage} (${errorMessage(cleanup)})`, { cause: error });
     }
-    if (backedUp) await removeGeneratedDirectory(backup);
-    return { format: 'boundary-generation/1', status: 'written', files: [...artifacts.files.keys()] };
-  } finally {
-    await removeGeneratedDirectory(stage);
+    throw error;
   }
+  return { format: 'boundary-generation/1', status: 'written', files: [...artifacts.files.keys()] };
+}
+
+export async function replaceGeneratedDirectory(stage: string, outDir: string, backup: string | undefined, move = rename): Promise<void> {
+  if (backup !== undefined) await move(outDir, backup);
+  try {
+    await move(stage, outDir);
+  } catch (error) {
+    if (backup !== undefined) {
+      try { await move(backup, outDir); }
+      catch (restore) {
+        throw new AggregateError([error, restore],
+          `Could not install generated output (${errorMessage(error)}) or restore it (${errorMessage(restore)}). Backup retained at ${backup}`,
+          { cause: error });
+      }
+    }
+    throw error;
+  }
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 function isMissing(error: unknown): boolean {
