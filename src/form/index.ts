@@ -10,7 +10,8 @@ export * from './state.ts';
 export * from './submission.ts';
 export * from './native-render.ts';
 export { defineNativeFormView, type NativeFormView, type NativeFormViewOptions } from './native-view.ts';
-export type { NativeCollectionRows } from './native-rows.ts';
+export { prepareNativeCollectionRows, type NativeCollectionRows, type NativeCollectionKeyInput,
+  type PreparedNativeCollectionRow, type PreparedNativeCollectionRows } from './native-rows.ts';
 export * from './validation.ts';
 export * from './i18n.ts';
 export * from './standard-schema.ts';

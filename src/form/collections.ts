@@ -58,8 +58,14 @@ export function collectionFieldName(collection: string, index: number, member: s
 
 /** Stable UI identity survives index changes; the key confers no server-side authority. */
 export function collectionFieldId(collection: string, rowKey: string, member: string): string {
-  if (typeof rowKey !== 'string' || Array.from(rowKey).length < 1 || Array.from(rowKey).length > COLLECTION_LIMITS.maxRowKeyLength) throw new TypeError('invalid collection row key');
+  assertCollectionRowKey(rowKey);
   return `row-${Array.from(JSON.stringify([collection, rowKey, member]), (character) => character.codePointAt(0)!.toString(16)).join('-')}`;
+}
+
+function assertCollectionRowKey(key: string): void {
+  const maxLength = COLLECTION_LIMITS.maxRowKeyLength;
+  if (typeof key !== 'string' || key.length === 0 || key.length > 2 * maxLength
+    || (key.length > maxLength && Array.from(key).length > maxLength)) throw new TypeError('invalid collection row key');
 }
 
 /** Only submitted members activate rows; absent checkbox/array members cannot invent rows. */
@@ -101,7 +107,7 @@ export function createCollectionRows<Value>(rows: readonly CollectionRow<Value>[
   if (!Number.isSafeInteger(maxItems) || maxItems < 0 || maxItems > FIELD_LIMITS.maxIndex + 1 || rows.length > maxItems) throw new RangeError('collection row limit exceeded');
   const keys = new Set<string>();
   return Object.freeze(rows.map(({ key, value }) => {
-    collectionFieldId('', key, '');
+    assertCollectionRowKey(key);
     if (keys.has(key)) throw new TypeError('collection row keys must be unique');
     keys.add(key);
     return Object.freeze({ key, value });

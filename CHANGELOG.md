@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.0 — Custom row recovery and native secondary actions
+
+- Use `prepareNativeCollectionRows` in a custom renderer to share the built-in
+  renderer's row restoration, typed wire names, stable IDs, and hidden key inputs.
+- Opt in to `formNoValidate` on a secondary button to skip that button's browser
+  constraints. Server validation still applies to each submitted action.
+
 ## 0.14.0 — Opt-in starter verification
 
 - Add `init --profile rich --with-verify` for a starter with wire baselines and a `verify` script. The script exercises the preview form in-process and checks the generated files, wire compatibility, and redacted submission evidence together.

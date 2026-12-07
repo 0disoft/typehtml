@@ -6,7 +6,10 @@ import {chromium, firefox, webkit} from 'playwright';
 import React from 'react';
 import {renderToString} from 'react-dom/server';
 import {render} from 'svelte/server';
-import {createSchemaFormHandler, defineNativeFormView, defineSchemaForm} from '@0disoft/typehtml';
+import {
+  createSchemaFormHandler, defineNativeFormView, defineSchemaForm, createFormState, getFormProps,
+  getSchemaFieldProps, prepareNativeCollectionRows, renderNativeErrorSummary, renderNativeField, renderAttributes, renderFieldErrors,
+} from '@0disoft/typehtml';
 import {toNodeListener} from '@0disoft/typehtml/adapters/node';
 import {App} from './ReactApp.mjs';
 import SvelteApp from './SvelteComponent-server.mjs';
@@ -52,21 +55,24 @@ async function verifyNativeView(browser, origin) {
   const input={'~standard':{version:1,vendor:'browser-fixture',validate(value){
     return value.name.trim() ? {value} : {issues:[{path:['name'],message:'Enter a name'}]};
   }}};
-  const define=(id,path)=>defineSchemaForm({id,path,fields:{name:{type:'string',required:true}},input,output:input});
-  const save=define('native.save','/native-view/save');
+  const define=(id,path,nonempty=false)=>defineSchemaForm({id,path,
+    fields:{name:{type:'string',required:true,...(nonempty?{minLength:1}:{})}},input,output:input});
+  const save=define('native.save','/native-view/save',true);
   const preview=define('native.preview','/native-view/preview');
   const view=defineNativeFormView(save,{summaryAutofocus:true,submitLabel:'Save',
-    fields:{name:{id:'shared-name',label:'Display name'}},additionalActions:[{form:preview,label:'Preview'}]});
+    fields:{name:{id:'shared-name',label:'Display name'}},additionalActions:[{form:preview,label:'Preview',formNoValidate:true}]});
   const handler=(form)=>createSchemaFormHandler(form,{
     allowedOrigins:[origin],authenticate:()=>({id:'fixture'}),csrfToken:()=>'fixture-token',authorize:()=>true,
     execute:({input})=>input,project:(value)=>value,
     success:()=>({location:`/native-view/done?action=${form.id}`}),errors:{view},
   });
   const actions=new Map([[save.path,handler(save)],[preview.path,handler(preview)]]);
+  let primaryPosts=0;
   nativeViewListener=toNodeListener((request)=>{
     const {pathname}=new URL(request.url);
     if(pathname==='/native-view')return new Response(view.render('fixture-token'),{headers:{'content-type':'text/html; charset=utf-8'}});
     if(pathname==='/native-view/done')return new Response('Done');
+    if(pathname===save.path&&request.method==='POST')primaryPosts++;
     return actions.get(pathname)?.(request) ?? new Response(null,{status:404});
   },{origin});
   const page=await browser.newPage({javaScriptEnabled:false});
@@ -74,11 +80,17 @@ async function verifyNativeView(browser, origin) {
     await page.goto(origin+'/native-view');
     const field=page.getByRole('textbox',{name:'Display name'});
     const previewButton=page.getByRole('button',{name:'Preview'});
-    await field.fill('   ');
+    const saveButton=page.getByRole('button',{name:'Save'});
+    assert.equal(await saveButton.getAttribute('formnovalidate'),null);
+    assert.equal(await previewButton.getAttribute('formnovalidate'),'');
+    await saveButton.click();
+    assert.equal(await field.evaluate(element=>element.validity.valueMissing),true);
+    assert.equal(page.url(),origin+'/native-view');
+    assert.equal(primaryPosts,0);
     const rejected=page.waitForResponse(response=>response.url()===origin+preview.path);
     await previewButton.click();
     assert.equal((await rejected).status(),422);
-    assert.equal(await field.inputValue(),'   ');
+    assert.equal(await field.inputValue(),'');
     assert.equal(await page.locator('form').getAttribute('action'),save.path);
     assert.equal(await previewButton.getAttribute('formaction'),preview.path);
     await page.locator('[data-typehtml-error-summary]:focus').waitFor();
@@ -92,11 +104,18 @@ async function verifyNativeView(browser, origin) {
     assert.equal((await corrected).status(),303);
     await page.waitForURL(origin+'/native-view/done?action=native.preview');
     assert.equal(await page.locator('body').textContent(),'Done');
-    return {nativeView:true,javaScript:false,secondary422:true,errorFocus:true,corrected303:true};
+    await page.goto(origin+'/native-view');
+    await field.fill('Ada');
+    const saved=page.waitForResponse(response=>response.url()===origin+save.path);
+    await field.press('Enter');
+    assert.equal((await saved).status(),303);
+    assert.equal(primaryPosts,1);
+    await page.waitForURL(origin+'/native-view/done?action=native.save');
+    return {nativeView:true,javaScript:false,primaryConstraintValidation:true,secondary422:true,errorFocus:true,corrected303:true,enterUsesPrimary:true};
   } finally {await page.close();}
 }
 
-async function verifyNativeRows(browser, origin) {
+async function verifyNativeRows(browser, origin, layout) {
   const identity={'~standard':{version:1,vendor:'browser-fixture',validate:value=>({value})}};
   const input={'~standard':{version:1,vendor:'browser-fixture',validate(value){
     const index=value.items.findIndex(row=>row.quantity==='invalid');
@@ -118,6 +137,23 @@ async function verifyNativeRows(browser, origin) {
   const normal=view([first,second]);
   const reordered=view([second,first]);
   const csrf='row-fixture-token';
+  const customInvalid=({rawValues,issues,csrfToken})=>{
+    const prepared=prepareNativeCollectionRows(save,createFormState(rawValues,issues),{items:[first,second]});
+    const {state,fieldId,hiddenKeys}=prepared;
+    const summary=renderNativeErrorSummary(state,{fieldId});
+    const rows=prepared.rows('items').map(row=>{
+      const key=hiddenKeys[row.keyName];
+      const keyMarkup=key===undefined?renderNativeField(save,row.keyName,state):`<input${renderAttributes(key)}>`;
+      const name=row.name('quantity');
+      const props=getSchemaFieldProps(save,name,{state});
+      const input=renderAttributes({...props,autofocus:state.issues[0]?.field===name});
+      return `${keyMarkup}<label for="${fieldId(name)}">Quantity</label><input${input}>${renderFieldErrors(state,name,fieldId(name)+'-error')}`;
+    }).join('');
+    const file=renderNativeField(save,'attachment',state,{hint:'Select the file again before submitting.'});
+    return '<!doctype html><html lang="en"><meta charset="utf-8"><title>Custom rows</title><main data-layout="custom">'+summary+
+      `<form${renderAttributes(getFormProps(save))}><input${renderAttributes({type:'hidden',name:'_bc_csrf',value:csrfToken})}>${rows}${file}`+
+      `<button type="submit">Save</button><button${renderAttributes({type:'submit',formaction:preview.path})}>Preview rows</button></form></main></html>`;
+  };
   const handle=createSchemaFormHandler(preview,{
     allowedOrigins:[origin], authenticate:()=>({id:'fixture'}), csrfToken:()=>csrf, authorize:()=>true,
     execute:({input})=>{
@@ -125,7 +161,8 @@ async function verifyNativeRows(browser, origin) {
       assert.equal(input.attachment.name,'reselected.txt');
       return 'Done';
     },
-    project:value=>value, success:()=>({location:'/native-rows/done'}), errors:{view:normal},
+    project:value=>value, success:()=>({location:'/native-rows/done'}),
+    ...(layout==='custom'?{invalid:customInvalid}:{errors:{view:normal}}),
   });
   const response=markup=>new Response(markup,{headers:{'content-type':'text/html; charset=utf-8'}});
   nativeRowsListener=toNodeListener((request)=>{
@@ -153,6 +190,7 @@ async function verifyNativeRows(browser, origin) {
     const rejected=page.waitForResponse(reply=>reply.url()===origin+preview.path);
     await button.click();
     assert.equal((await rejected).status(),422);
+    assert.equal(await page.locator('[data-layout="custom"]').count(),layout==='custom'?1:0);
     const restored=page.locator(`[id="${stableId}"]`);
     await page.locator(`[id="${stableId}"]:focus`).waitFor();
     assert.equal(await restored.getAttribute('name'),'items[1].quantity');
@@ -166,7 +204,7 @@ async function verifyNativeRows(browser, origin) {
     await button.click();
     assert.equal((await accepted).status(),303);
     await page.waitForURL(origin+'/native-rows/done');
-    return { nativeRows:true, javaScript:false, reordered:true, secondary422:true, stableId:true, fieldFocus:true, fileReselected:true, corrected303:true };
+    return { nativeRows:true, layout, javaScript:false, reordered:true, secondary422:true, stableId:true, fieldFocus:true, fileReselected:true, corrected303:true };
   } finally {await page.close();}
 }
 try {
@@ -177,7 +215,7 @@ try {
   browser = engine === 'chrome' ? await chromium.launch({ channel: 'chrome', headless: true })
     : await (engine === 'firefox' ? firefox : webkit).launch({ headless: true });
   checks.push(await verifyNativeView(browser, origin));
-  checks.push(await verifyNativeRows(browser, origin));
+  for(const layout of ['default','custom'])checks.push(await verifyNativeRows(browser, origin, layout));
   for(const framework of ['react','svelte']) {
     const native=await browser.newPage({javaScriptEnabled:false});
     await native.goto(`${origin}/${framework}?state=initial`);

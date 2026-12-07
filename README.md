@@ -4,7 +4,7 @@ Typed contracts for native HTML forms and server boundaries.
 
 `@0disoft/typehtml` connects typed input schemas, native forms, and server handlers. Use a flat JSON contract or a Standard Schema validator with explicit transport fields. It provides bounded URL-encoded and opt-in multipart parsing, typed decoded input, public output validation, and a Doctor CLI that finds form/contract mismatches. It uses ordinary HTML and standard `Request`/`Response` routes.
 
-This checkout contains **`0.14.0`**. The npm **`alpha`** channel uses the scoped name `@0disoft/typehtml`.
+This checkout contains **`0.15.0`**. The npm **`alpha`** channel uses the scoped name `@0disoft/typehtml`.
 
 For an existing project:
 
@@ -27,7 +27,7 @@ npm run doctor
 npm run dev
 ```
 
-The initializer writes a small editable project. It does not install dependencies or start a server. Open `http://127.0.0.1:3000/` after starting it. This checkout adds `--profile rich --with-verify` to generate an in-process submission check and wire baselines. The [getting started guide](docs/GETTING_STARTED.md) covers the verification example, Bun commands, and local archive installation.
+The initializer writes a small editable project. It does not install dependencies or start a server. Open `http://127.0.0.1:3000/` after starting it. Add `--profile rich --with-verify` to generate an in-process submission check and wire baselines. The [getting started guide](docs/GETTING_STARTED.md) covers the verification example, Bun commands, and local archive installation.
 
 ## Define a form
 

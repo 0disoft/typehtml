@@ -1,11 +1,42 @@
 import { expect, test } from 'bun:test';
 import { z } from 'zod';
 import { createSchemaFormHandler, defineNativeFormView, defineSchemaForm } from '../../src/index.ts';
+import { findSubmitters, parseHtmlDocument, resolveEffectiveTarget } from '../../src/doctor/html.ts';
 
 const origin = 'https://forms.test';
 const define = (id: string, path: string) => defineSchemaForm({
   id, path, fields: { name: { type: 'string', required: true } }, protocol: { requestKey: 'required' },
   input: z.object({ name: z.string().trim().min(1, 'Enter a name') }), output: z.string(),
+});
+
+test('only the opted-in secondary button skips browser validation and the server still validates', async () => {
+  const primary = define('profile.save', '/save');
+  const draft = define('profile.draft', '/draft');
+  const preview = define('profile.preview', '/preview');
+  const option = { form: draft, label: 'Draft', formNoValidate: true };
+  const view = defineNativeFormView(primary, { additionalActions: [option, { form: preview, label: 'Preview', formNoValidate: false }] });
+  option.formNoValidate = false;
+  const requestKey = 'request-key-fixture-1';
+  const assertTargets = (markup: string) => {
+    const [form] = parseHtmlDocument(markup, origin + '/edit').forms;
+    const targets = findSubmitters(form!).map((button) => resolveEffectiveTarget(form!, button).target);
+    expect(targets.map((target) => [target?.url.pathname, target?.skipValidation]))
+      .toEqual([['/save', false], ['/draft', true], ['/preview', false]]);
+    expect(markup.match(/formnovalidate/g)).toHaveLength(1);
+  };
+  assertTargets(view.render('test', { requestKey }));
+  let executed = false;
+  const handler = createSchemaFormHandler(draft, {
+    allowedOrigins: [origin], authenticate: () => ({}), csrfToken: () => 'test', authorize: () => true,
+    execute: () => { executed = true; return 'done'; }, project: (value: string) => value,
+    success: () => ({ location: '/done' }), errors: { view },
+  });
+  const rejected = await handler(new Request(origin + '/draft', { method: 'POST', headers: { origin, accept: 'text/html' },
+    body: new URLSearchParams({ name: '', _bc_csrf: 'test', _bc_request: requestKey }),
+  }));
+  expect(rejected.status).toBe(422);
+  expect(executed).toBe(false);
+  assertTargets(await rejected.text());
 });
 
 test('shares the initial layout and preserves the primary target, focus, and request key on a secondary 422', async () => {

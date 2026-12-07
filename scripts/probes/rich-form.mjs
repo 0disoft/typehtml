@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   defineSchemaForm, createSchemaFormHandler, createTemporaryUploadStore,
-  createFormState, renderNativeForm, validateSchemaFormInput,
+  createFormState, renderNativeForm, validateSchemaFormInput, prepareNativeCollectionRows, renderAttributes,
   createCollectionRows, appendCollectionRow, moveCollectionRow,
   schemaFormWireManifest, defineWireForm, projectWireForm, getRichFormTransport,
 } from '@0disoft/typehtml';
@@ -97,6 +97,21 @@ try {
   const appended = appendCollectionRow(rows, { key: 'b', value: 2 }, 3);
   assert.deepEqual(moveCollectionRow(appended, 'b', 0).map(({ key }) => key), ['b', 'a']);
   assert.deepEqual(rows.map(({ key }) => key), ['a']);
+  const rowState = createFormState({ 'items[0].key': 'a', 'items[0].quantity': '4', 'items[1].key': 'b', 'items[1].quantity': '2' },
+    [{ field: 'items[0].quantity', code: 'fixture', message: 'Fix quantity' }]);
+  const collectionRows = { items: [{ key: 'b', value: {} }, { key: 'a', value: {} }] };
+  const restored = prepareNativeCollectionRows(form, rowState, collectionRows);
+  const second = restored.rows('items')[1];
+  const quantity = second.name('quantity');
+  assert.equal(quantity, 'items[1].quantity');
+  assert.equal(restored.state.rawValues[quantity], '4');
+  assert.deepEqual(restored.state.fieldErrors[quantity], ['Fix quantity']);
+  const optIn = renderNativeForm(form, 'token', { state: rowState, collectionRows,
+    additionalActions: [{ form: { id: 'rich.draft', path: '/draft', multipart: form.multipart }, label: 'Draft', formNoValidate: true }],
+  });
+  assert.ok(optIn.includes('href="#' + restored.fieldId(quantity) + '"'));
+  assert.ok(optIn.includes('<input' + renderAttributes(restored.hiddenKeys[second.keyName]) + '>'));
+  assert.match(optIn, /<button type="submit" formaction="\/draft"[^>]+ formnovalidate>Draft<\/button>/);
   const wire = schemaFormWireManifest(form);
   const projection = projectWireForm(defineWireForm(wire), { sourcePath: 'form.json', sourceSha256: '0'.repeat(64) });
   assert.equal(projection.action.encoding, 'multipart');

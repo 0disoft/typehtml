@@ -5,7 +5,7 @@ import type { DefinedSchemaForm } from './schema-form.ts';
 import { getUploadFieldProps } from './upload-html.ts';
 import { createFormState, formFieldId, isFormRawSnapshot, type FormStateOptions } from './state.ts';
 import { getPreparedFormTransport, resolveTransportField, type PreparedFormTransport } from './transport.ts';
-import { collectionFieldId, collectionFieldName, COLLECTION_LIMITS } from './collections.ts';
+import { collectionFieldId, COLLECTION_LIMITS } from './collections.ts';
 import { renderNativeForm } from './native-render.ts';
 import { renderNativeFormDocument, type NativeFormView } from './native-view.ts';
 
@@ -44,7 +44,8 @@ export function getSchemaFieldId(form: DefinedSchemaForm, name: string, state?: 
   const row = resolveTransportField(transport, name)?.row;
   if (row !== undefined) {
     const group = transport.collections[row.collection]!;
-    const key = state === undefined ? undefined : stableRowKeys(transport, state.rawValues)[collectionFieldName(row.collection, row.index, group.rowKey)];
+    const keyName = `${row.collection}[${row.index}].${group.rowKey}`;
+    const key = state === undefined ? undefined : stableRowKeys(transport, state.rawValues)[keyName];
     if (key !== undefined) return collectionFieldId(row.collection, key, row.member);
   }
   return formFieldId(name);

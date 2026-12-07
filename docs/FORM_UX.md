@@ -50,6 +50,54 @@ On a 422, the opted-in view autofocuses the first rendered field with an error.
 reselection hint and remain empty. Custom `invalid` callbacks can render their
 own layout as before.
 
+## Restore rows in a custom layout
+
+Use `prepareNativeCollectionRows(form, state, collectionRows)` to apply the
+same recovery rules before rendering your own page. Read values and errors
+from `prepared.state`. `prepared.rows()` returns the active rows for the named
+collection, and each row's `name()` accepts its declared member names. Use
+`prepared.fieldId()` for labels, field errors and summary links.
+
+```ts
+import {
+  prepareNativeCollectionRows, renderAttributes, renderNativeErrorSummary, renderNativeField,
+} from '@0disoft/typehtml';
+
+const prepared = prepareNativeCollectionRows(saveOrder, state, {
+  items: [{ key: 'second', value: { quantity: '2' } }, { key: 'first', value: { quantity: '1' } }],
+});
+const summary = renderNativeErrorSummary(prepared.state, { fieldId: prepared.fieldId });
+const controls = prepared.rows('items').map((row) => {
+  const key = prepared.hiddenKeys[row.keyName];
+  const keyControl = key === undefined ? renderNativeField(saveOrder, row.keyName, prepared.state)
+    : `<input${renderAttributes(key)}>`;
+  return keyControl + renderNativeField(saveOrder, row.name('quantity'), prepared.state);
+}).join('');
+// Place summary and controls in your existing page and form.
+```
+
+Recovered rows use dense wire indexes. Collections with ambiguous submitted
+keys keep their original indexes and editable key fields. Check `hiddenKeys`
+before rendering each key. Errors from removed rows appear in the form summary.
+
+## Skip browser constraints for a secondary button
+
+```ts
+const view = defineNativeFormView(saveOrder, {
+  submitLabel: 'Save order',
+  additionalActions: [{ form: saveDraft, label: 'Save draft', formNoValidate: true }],
+});
+```
+
+`formNoValidate: true` emits the native `formnovalidate` attribute for that
+button. The primary button stays first and still uses browser constraints.
+Configure the draft action's server schema to accept the values it needs.
+Both handlers still apply their server-side checks, including validation,
+authentication, authorization and CSRF. Doctor records the browser constraint
+setting for each submission target.
+
+## Framework state and focus
+
 In browser code, import `focusNativeErrorSummary` from `@0disoft/typehtml/adapters/react` or `@0disoft/typehtml/adapters/svelte`. Both expose the same DOM-only helper without importing server rendering, storage or Node crypto. The root export remains available for existing callers, but the package root includes server APIs and is not a browser entry point. Call the helper after the host has committed an invalid form, for example from a React effect or after Svelte's `tick()`; it does not move focus automatically.
 
 `createFormMessages('ko', { fields: form.fields, uploads: form.uploads, labels })` provides localizable TypeHTML messages, including file count and duplicate-row errors. Vendor `SCHEMA` issues retain their own text unless an application supplies a message mapping.

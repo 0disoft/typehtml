@@ -5,7 +5,7 @@ import { getSchemaFieldId, getSchemaFieldProps } from './schema-html.ts';
 import { createFormState, renderErrorSummary, renderFieldErrors, type FormState } from './state.ts';
 import { getActiveTransportFields, getActiveTransportRows, getPreparedFormTransport, resolveTransportField } from './transport.ts';
 import { validateFormAddress } from './form-options.ts';
-import { restoreNativeRows, type NativeCollectionRows } from './native-rows.ts';
+import { prepareNativeCollectionRows, type NativeCollectionKeyInput, type NativeCollectionRows } from './native-rows.ts';
 
 export { focusNativeErrorSummary } from './focus.ts';
 
@@ -38,6 +38,8 @@ export interface NativeFormOptions extends NativeFieldsOptions {
   readonly additionalActions?: readonly Readonly<{
     form: Pick<DefinedSchemaForm, 'id' | 'path' | 'multipart' | 'protocol'>;
     label: string;
+    /** Skip browser constraint validation for this button. Server validation still applies. */
+    formNoValidate?: boolean;
   }>[];
 }
 
@@ -162,20 +164,22 @@ export function renderNativeFields(form: DefinedSchemaForm, state: FormState, op
   return renderFields(form, state, options);
 }
 
-function renderFields(form: DefinedSchemaForm, state: FormState, options: NativeFormOptions, hidden?: ReadonlySet<string>): string {
+function renderFields(form: DefinedSchemaForm, state: FormState, options: NativeFormOptions,
+  hidden?: Readonly<Record<string, NativeCollectionKeyInput | undefined>>,
+): string {
   const transport = getPreparedFormTransport(form.fields, form.collections);
   const names = options.names ?? [...getActiveTransportFields(transport, getActiveTransportRows(transport, Object.keys(state.rawValues))).filter(({ name, declaration }) =>
     options.mode !== 'invalid' || declaration.required || declaration.type === 'boolean' || declaration.type === 'array' || Object.hasOwn(state.rawValues, name) || (state.fieldErrors[name]?.length ?? 0) > 0,
   ).map(({ name }) => name), ...Object.keys(form.uploads)];
-  if (new Set(names).size !== names.length) throw new TypeError('rendered field names must be unique');
+  const selected = new Set(names);
+  if (selected.size !== names.length) throw new TypeError('rendered field names must be unique');
   const invalidRows = hidden !== undefined && options.mode === 'invalid';
   const focus = invalidRows && options.summaryAutofocus !== true
-    ? state.issues.find(({ field }) => field !== null && !hidden.has(field) && names.includes(field))?.field : undefined;
-  const included = hidden === undefined || options.names === undefined ? names : [...names, ...[...hidden].filter((name) => !names.includes(name))];
+    ? state.issues.find(({ field }) => field !== null && hidden[field] === undefined && selected.has(field))?.field : undefined;
+  const included = hidden === undefined || options.names === undefined ? names : [...names, ...Object.keys(hidden).filter((name) => !selected.has(name))];
   return included.map((name) => {
-    if (hidden?.has(name)) {
-      return `<input${renderAttributes({ type: 'hidden', name, value: state.rawValues[name] as string, id: getSchemaFieldId(form, name, state) })}>`;
-    }
+    const keyInput = hidden?.[name];
+    if (keyInput !== undefined) return `<input${renderAttributes(keyInput)}>`;
     const appearance = options.fields !== undefined && Object.hasOwn(options.fields, name) ? options.fields[name] : undefined;
     const hint = invalidRows && Object.hasOwn(form.uploads, name)
       ? [appearance?.hint, options.fileReselectHint ?? 'Select the file again before submitting.'].filter(Boolean).join(' ') : undefined;
@@ -186,24 +190,28 @@ function renderFields(form: DefinedSchemaForm, state: FormState, options: Native
 /** Host-owned native form fragment for both GET and invalid responses; no JavaScript is required. */
 export function renderNativeForm(form: DefinedSchemaForm, csrfToken: string, options: NativeFormOptions = {}): string {
   const original = options.state ?? createFormState({}, []);
-  const rows = options.collectionRows === undefined ? undefined : restoreNativeRows(form, original, options.collectionRows);
+  const rows = options.collectionRows === undefined ? undefined : prepareNativeCollectionRows(form, original, options.collectionRows);
   const state = rows?.state ?? original;
-  const summary = renderNativeErrorSummary(state, { title: options.summaryTitle, id: options.summaryId, autofocus: options.summaryAutofocus, fieldId: (name) => options.fields?.[name]?.id ?? getSchemaFieldId(form, name, state) });
+  const fieldId = rows?.fieldId ?? ((name: string) => getSchemaFieldId(form, name, state));
+  const summary = renderNativeErrorSummary(state, { title: options.summaryTitle, id: options.summaryId, autofocus: options.summaryAutofocus,
+    fieldId: (name) => options.fields?.[name]?.id ?? fieldId(name) });
   const additional = options.additionalActions ?? [];
   if (additional.length > 7) throw new TypeError('a form supports at most seven additional actions');
   const paths = new Set([form.path]);
   const ids = new Set([form.id]);
-  const buttons = additional.map(({ form: target, label }) => {
+  const buttons = additional.map(({ form: target, label, formNoValidate }) => {
     validateFormAddress(target);
     if (paths.has(target.path) || ids.has(target.id)) throw new TypeError('native form actions must have distinct paths and IDs');
     if (target.protocol?.requestKey !== form.protocol?.requestKey) throw new TypeError('native actions sharing a form must agree on request-key fields');
+    if (formNoValidate !== undefined && typeof formNoValidate !== 'boolean') throw new TypeError('formNoValidate must be a boolean');
     paths.add(target.path);
     ids.add(target.id);
     return `<button${renderAttributes({ type: 'submit', formaction: target.path, formmethod: 'post',
       formenctype: target.multipart === undefined ? 'application/x-www-form-urlencoded' : 'multipart/form-data',
+      formnovalidate: formNoValidate,
     })}>${escapeHtml(label)}</button>`;
   }).join('');
-  return `${summary}<form${renderAttributes(getFormProps(form))}><input type="hidden" name="_bc_csrf" value="${escapeHtml(csrfToken)}">${options.requestKey === undefined ? '' : `<input type="hidden" name="_bc_request" value="${escapeHtml(options.requestKey)}">`}${renderFields(form, state, options, rows?.hidden)}<button type="submit">${escapeHtml(options.submitLabel ?? 'Submit')}</button>${buttons}</form>`;
+  return `${summary}<form${renderAttributes(getFormProps(form))}><input type="hidden" name="_bc_csrf" value="${escapeHtml(csrfToken)}">${options.requestKey === undefined ? '' : `<input type="hidden" name="_bc_request" value="${escapeHtml(options.requestKey)}">`}${renderFields(form, state, options, rows?.hiddenKeys)}<button type="submit">${escapeHtml(options.submitLabel ?? 'Submit')}</button>${buttons}</form>`;
 }
 
 /** Focusable native summary; autofocus is opt-in and no submit handler is installed. */

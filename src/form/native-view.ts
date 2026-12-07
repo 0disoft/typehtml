@@ -30,8 +30,8 @@ export function defineNativeFormView(form: DefinedSchemaForm, options: NativeFor
   const action = ({ id, path, multipart, protocol }: Action) => Object.freeze({
     id, path, multipart, protocol: protocol === undefined ? undefined : Object.freeze({ ...protocol }),
   });
-  const additionalActions = appearance.additionalActions?.map(({ form: target, label }) =>
-    Object.freeze({ form: action(target), label }));
+  const additionalActions = appearance.additionalActions?.map(({ form: target, label, formNoValidate }) =>
+    Object.freeze({ form: action(target), label, formNoValidate }));
   const fields = appearance.fields === undefined ? undefined : Object.freeze(Object.fromEntries(
     Object.entries(appearance.fields).map(([name, field]) => [name, Object.freeze({
       ...field, choices: field.choices === undefined ? undefined : Object.freeze(field.choices.map((choice) => Object.freeze({ ...choice }))),

@@ -92,7 +92,7 @@ async function consumer(directory: string, manager: 'npm' | 'bun'): Promise<void
   await writeFile(join(directory, 'rich-form.mjs'), await readFile(join(root, 'scripts/probes/rich-form.mjs'), 'utf8'));
   for (const [runtime, executable] of [['node', node], ['bun', bun]] as const) {
     expect(JSON.parse(await run(`${manager}/${runtime} installed rich forms`, [executable!, 'rich-form.mjs'], directory)).passed === true, `${manager}/${runtime}: rich form mismatch`);
-    checks.push(`${manager}/${runtime}: installed collections, streaming uploads/cleanup/limits, shared native UI, rich projection and adapter exports`);
+    checks.push(`${manager}/${runtime}: keyed custom rows, opt-in formnovalidate, streaming uploads/cleanup/limits, rich projection and adapters`);
   }
   await writeFile(join(directory, 'submission-fixture.mjs'), await readFile(join(root, 'scripts/probes/submission-fixture.mjs'), 'utf8'));
   for (const [runtime, executable] of [['node', node], ['bun', bun]] as const) {
