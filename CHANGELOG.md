@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.14.0 — Opt-in starter verification
+
+- Add `init --profile rich --with-verify` for a starter with wire baselines and a `verify` script. The script exercises the preview form in-process and checks the generated files, wire compatibility, and redacted submission evidence together.
+- Reuse immutable contract parses and indexed action lookups within each `verify` run. Every step still reads, hashes, and records the files it uses.
+
 ## 0.13.0 — Native row recovery and submission fixtures
 
 - Opt in to host-owned collection ordering in a native view. Restore submitted values and errors by row key on a 422, focus the first invalid field and prompt the user to reselect files.

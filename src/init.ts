@@ -5,10 +5,13 @@ import { bindSchemaForm } from './form/schema-form.ts';
 import { defineNativeFormView } from './form/native-view.ts';
 import { createFormState } from './form/state.ts';
 import { defineWireForm, WIRE_FORM_FORMAT } from './form/wire-manifest.ts';
+import { starterVerifyScript } from './init-verify.ts';
 
 export type PackageManager = 'bun' | 'npm';
 export type StarterRuntime = 'bun' | 'node';
-export type InitOptions = Readonly<{ directory: string; packageManager?: PackageManager; packageSource?: string; runtime?: StarterRuntime; profile?: 'plain' | 'rich' }>;
+export type InitOptions = Readonly<{
+  directory: string; packageManager?: PackageManager; packageSource?: string; runtime?: StarterRuntime; profile?: 'plain' | 'rich'; withVerify?: boolean;
+}>;
 export type InitResult = Readonly<{
   format: 'typehtml-init/1';
   status: 'created';
@@ -32,6 +35,9 @@ export async function initProject(options: InitOptions): Promise<InitResult> {
   const runtime = options.runtime ?? 'bun';
   if (runtime !== 'bun' && runtime !== 'node') throw new Error('runtime must be bun or node');
   if (options.profile !== undefined && options.profile !== 'plain' && options.profile !== 'rich') throw new Error('profile must be plain or rich');
+  const withVerify = options.withVerify === undefined ? false : options.withVerify;
+  if (typeof withVerify !== 'boolean') throw new TypeError('withVerify must be a boolean');
+  if (withVerify && options.profile !== 'rich') throw new TypeError('--with-verify requires --profile rich');
   let existed = false;
   try {
     const info = await lstat(directory);
@@ -43,7 +49,7 @@ export async function initProject(options: InitOptions): Promise<InitResult> {
   }
   const archive = options.packageSource === undefined ? undefined : await readPackageSource(options.packageSource);
   const files: Readonly<Record<string, string | Uint8Array>> = {
-    ...starterFiles(directory, packageManager, runtime, archive !== undefined, options.profile === 'rich'),
+    ...starterFiles(directory, packageManager, runtime, archive !== undefined, options.profile === 'rich', withVerify),
     ...(archive === undefined ? {} : { [VENDORED_PACKAGE]: archive }),
   };
   await mkdir(parent, { recursive: true });
@@ -74,7 +80,8 @@ export async function initProject(options: InitOptions): Promise<InitResult> {
   return {
     format: 'typehtml-init/1', status: 'created', directory, files: Object.keys(files),
     runtime: runtime === 'bun' ? 'Bun >=1.4.0' : 'Node.js >=22.0.0', packageManager,
-    nextCommands: [[packageManager, 'install'], [packageManager, 'run', 'generate'], [packageManager, 'run', 'check'], [packageManager, 'run', 'dev']],
+    nextCommands: [[packageManager, 'install'], [packageManager, 'run', 'generate'], [packageManager, 'run', 'check'],
+      ...(withVerify ? [[packageManager, 'run', 'verify']] : []), [packageManager, 'run', 'dev']],
   };
 }
 
@@ -108,7 +115,9 @@ async function readPackageSource(source: string): Promise<Uint8Array> {
   }
 }
 
-function starterFiles(directory: string, packageManager: PackageManager, runtime: StarterRuntime, vendored: boolean, rich: boolean): Readonly<Record<string, string>> {
+function starterFiles(directory: string, packageManager: PackageManager, runtime: StarterRuntime, vendored: boolean, rich: boolean,
+  withVerify: boolean,
+): Readonly<Record<string, string>> {
   const name = basename(directory).toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^[-_]+|[-_]+$/g, '') || 'typehtml-app';
   const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
   const generate = 'typehtml generate --form form.json --out-dir generated --root .';
@@ -123,6 +132,7 @@ function starterFiles(directory: string, packageManager: PackageManager, runtime
     typecheck: 'tsc --noEmit',
     doctor: 'typehtml doctor --config doctor.config.json',
     check: `${run} generate:check && ${run} typecheck && ${run} doctor`,
+    ...(withVerify ? { verify: runtime === 'bun' ? 'bun verify.ts' : 'tsc && node build/verify.js' } : {}),
   };
   return {
     'package.json': json({ name, version: '0.0.0', private: true, type: 'module',
@@ -135,13 +145,18 @@ function starterFiles(directory: string, packageManager: PackageManager, runtime
       moduleResolution: runtime === 'bun' ? 'bundler' : 'NodeNext',
       lib: ['ES2022', 'DOM', 'DOM.Iterable'], types: [runtime === 'bun' ? 'bun' : 'node'], strict: true, skipLibCheck: true,
       ...(runtime === 'bun' ? { noEmit: true, allowImportingTsExtensions: true } : { outDir: 'build', rootDir: '.', rewriteRelativeImportExtensions: true }),
-    }, include: ['server.ts', 'app.ts', 'generated/**/*.ts', ...(rich ? ['generated-preview/**/*.ts'] : [])] }),
+    }, include: ['server.ts', 'app.ts', 'generated/**/*.ts', ...(rich ? ['generated-preview/**/*.ts'] : []), ...(withVerify ? ['verify.ts'] : [])] }),
     'form.json': json(rich ? RICH_MANIFEST : { format: 'typehtml-form/1', id: 'greeting.create', path: '/greet', input: {
       type: 'object', additionalProperties: false, required: ['name', 'quantity'], properties: {
         name: { type: 'string', minLength: 1, maxLength: 80 }, quantity: { type: 'integer', minimum: 1, maximum: 20 },
       },
     }, output: { type: 'object', additionalProperties: false, required: ['message'], properties: { message: { type: 'string', minLength: 1, maxLength: 200 } } } }),
     ...(rich ? { 'preview.form.json': json(RICH_PREVIEW) } : {}),
+    ...(withVerify ? {
+      'baselines/form.json': json(RICH_MANIFEST),
+      'baselines/preview.form.json': json(RICH_PREVIEW),
+      'verify.ts': starterVerifyScript(runtime),
+    } : {}),
     'doctor.config.json': json({ format: 'boundary-doctor/0.5-draft', root: '.', inputs: [
       { kind: 'form-projection', path: 'generated/form-check.generated.json' },
       ...(rich ? [{ kind: 'form-projection', path: 'generated-preview/form-check.generated.json' }] : []),
@@ -154,8 +169,8 @@ function starterFiles(directory: string, packageManager: PackageManager, runtime
     'index.html': rich ? richSnapshot() : INDEX_HTML,
     'app.ts': starterApp(rich),
     'server.ts': runtime === 'bun' ? BUN_SERVER_TS : NODE_SERVER_TS,
-    '.gitignore': 'node_modules/\nbuild/\n.env\n.env.*\n.DS_Store\n',
-    'README.md': `# ${name}\n\nA native HTML form using TypeHTML. ${runtime === 'bun' ? 'Bun 1.4+' : 'Node.js 22+'} runs the server; ${packageManager} installs dependencies and runs the scripts.\n\n\`\`\`sh\n${packageManager} install\n${packageManager} run generate\n${packageManager} run check\n${packageManager} run dev\n\`\`\`\n\nOpen http://127.0.0.1:3000/. Set PORT and ALLOWED_ORIGIN together when changing the local address.\n\n${rich ? 'Edit form.json and preview.form.json together for shared wire fields. Edit app.ts for Standard Schema validation. Run generate after wire changes and keep the index.html snapshot up to date for Doctor. Click Preview greeting with a whitespace-only name to see the same page with an HTML 422 error and both submit buttons. Follow the error link, correct the name, and submit again. Doctor checks the declared wire format and snapshot structure.' : 'Edit form.json as the single source of input/output constraints. Run generate after schema changes. The check command verifies generated artifacts, TypeScript, and the HTML contract. Doctor compares index.html with the generated form projection; it does not test authentication or database behavior.'}\n\n${runtime === 'node' ? 'The build command compiles TypeScript to ESM JavaScript in build/. The Node server runs this JavaScript and does not require native TypeScript stripping.\n\n' : ''}The local example uses anonymous in-memory sessions and synchronizer CSRF tokens. It has no user accounts, persistent storage, transaction coordinator, or idempotency protection. Connect real application ports before handling durable writes. The server binds to 127.0.0.1.\n`,
+    '.gitignore': 'node_modules/\nbuild/\n.env\n.env.*\n.DS_Store\n' + (withVerify ? '.typehtml-verify-*/\n' : ''),
+    'README.md': `# ${name}\n\nA native HTML form using TypeHTML. ${runtime === 'bun' ? 'Bun 1.4+' : 'Node.js 22+'} runs the server; ${packageManager} installs dependencies and runs the scripts.\n\n\`\`\`sh\n${packageManager} install\n${packageManager} run generate\n${packageManager} run check\n${packageManager} run dev\n\`\`\`\n\nOpen http://127.0.0.1:3000/. Set PORT and ALLOWED_ORIGIN together when changing the local address.\n\n${rich ? 'Edit form.json and preview.form.json together for shared wire fields. Edit app.ts for Standard Schema validation. Run generate after wire changes and keep the index.html snapshot up to date for Doctor. Click Preview greeting with a whitespace-only name to see the same page with an HTML 422 error and both submit buttons. Follow the error link, correct the name, and submit again. Doctor checks the declared wire format and snapshot structure.' : 'Edit form.json as the single source of input/output constraints. Run generate after schema changes. The check command verifies generated artifacts, TypeScript, and the HTML contract. Doctor compares index.html with the generated form projection; it does not test authentication or database behavior.'}\n\n${runtime === 'node' ? 'The build command compiles TypeScript to ESM JavaScript in build/. The Node server runs this JavaScript and does not require native TypeScript stripping.\n\n' : ''}The local example uses anonymous in-memory sessions and synchronizer CSRF tokens. It has no user accounts, persistent storage, transaction coordinator, or idempotency protection. Connect real application ports before handling durable writes. The server binds to 127.0.0.1.\n` + (withVerify ? `\n## Verify the preview form\n\nRun \`${run} verify\` after generation to exercise the preview form in-process and run TypeHTML's verification gate. Commit the accepted wire contracts in \`baselines/\`. Update them deliberately after reviewing a change. Verification checks the generated files and baselines and cleans up its temporary redacted evidence.\n` : ''),
   };
 }
 

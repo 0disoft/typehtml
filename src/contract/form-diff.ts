@@ -1,6 +1,6 @@
 import { realpath } from 'node:fs/promises';
 import { canonicalJson } from './canonical-json.ts';
-import { readContractSnapshot } from './json-snapshot.ts';
+import { readContractSnapshot, type ContractSnapshotCache } from './json-snapshot.ts';
 import { FORM_FORMAT } from '../form/definition.ts';
 import { formFromSnapshot } from '../form/manifest.ts';
 import { wireFormFromSnapshot, WIRE_FORM_FORMAT, type DefinedWireForm, type WireFormDefinition } from '../form/wire-manifest.ts';
@@ -21,9 +21,9 @@ type DeclaredForm = Readonly<{
   uploads?: WireFormDefinition['uploads']; output?: unknown; rich?: DefinedWireForm;
 }>;
 
-async function readDeclaredForm(path: string, onInput?: InputDigestSink): Promise<DeclaredForm> {
+async function readDeclaredForm(path: string, onInput?: InputDigestSink, snapshots?: ContractSnapshotCache): Promise<DeclaredForm> {
   const selected = onInput === undefined ? path : await realpath(path);
-  const snapshot = await readContractSnapshot(selected, onInput);
+  const snapshot = await readContractSnapshot(selected, onInput, snapshots);
   const { format } = snapshot;
   if (format === FORM_FORMAT) {
     const { form } = formFromSnapshot(snapshot);
@@ -177,8 +177,12 @@ export async function compareFormFiles(beforePath: string, afterPath: string, ve
   return version === 'v1' ? formatDiffV1(status, changes) : formatDiffV2(status, changes, shapes);
 }
 
-export async function inspectFormComparison(beforePath: string, afterPath: string, onInput: InputDigestSink, profile: 'v2' | 'v3' = 'v2') {
-  const [before, after] = await Promise.allSettled([readDeclaredForm(beforePath, onInput), readDeclaredForm(afterPath, onInput)]);
+export async function inspectFormComparison(beforePath: string, afterPath: string, onInput: InputDigestSink, profile: 'v2' | 'v3' = 'v2',
+  snapshots?: ContractSnapshotCache,
+) {
+  const [before, after] = await Promise.allSettled([
+    readDeclaredForm(beforePath, onInput, snapshots), readDeclaredForm(afterPath, onInput, snapshots),
+  ]);
   if (before.status === 'rejected') throw before.reason;
   if (after.status === 'rejected') throw after.reason;
   const { status, changes, shapes, evidence } = addComparisons(before.value, after.value, profile);

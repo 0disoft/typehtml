@@ -1,5 +1,5 @@
 import { computeBehaviorSha256 } from './behavior.ts';
-import { readContractSnapshot, type ContractSnapshot } from './json-snapshot.ts';
+import { freezeSnapshot, readContractSnapshot, type ContractSnapshot } from './json-snapshot.ts';
 import type { JsonObject, JsonValue } from './strict-json.ts';
 import { validateBoundaryContract, validateFormCheck } from './validate.ts';
 import type {
@@ -12,15 +12,6 @@ import type {
 function asObject(value: JsonValue): JsonObject {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     throw new TypeError('contract document must be a JSON object');
-  }
-  return value;
-}
-
-/** Only loader-owned, bounded JSON data reaches this snapshot boundary. */
-function freezeSnapshot<T>(value: T): T {
-  if (value !== null && typeof value === 'object' && !Object.isFrozen(value)) {
-    for (const child of Object.values(value)) freezeSnapshot(child);
-    Object.freeze(value);
   }
   return value;
 }

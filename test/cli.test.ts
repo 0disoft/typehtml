@@ -22,7 +22,33 @@ describe('TypeHTML CLI', () => {
     expect(help.stdout).toContain('--form <file>');
     expect(help.stdout).toContain('--package-source <local.tgz>');
     expect(help.stdout).toContain('--runtime bun|node');
+    expect(help.stdout).toContain('--with-verify');
     expect(help.stdout).toContain('does not install dependencies');
+  });
+
+  it('adds a verification command and baselines only to an opted-in rich starter', async () => {
+    const parent = await mkdtemp(join(tmpdir(), 'typehtml-cli-verify-'));
+    try {
+      const directory = join(parent, 'with verify');
+      const result = cli('init', directory, '--with-verify', '--profile', 'rich', '--runtime', 'node', '--package-manager', 'npm');
+      expect(result.exitCode).toBe(0);
+      expect(JSON.parse(result.stdout).nextCommands).toContainEqual(['npm', 'run', 'verify']);
+      const manifest = JSON.parse(await readFile(join(directory, 'package.json'), 'utf8'));
+      expect(manifest.scripts.verify).toBe('tsc && node build/verify.js');
+      expect(manifest.scripts.check).toBe('npm run generate:check && npm run typecheck && npm run doctor');
+      for (const form of ['form.json', 'preview.form.json']) {
+        expect(await readFile(join(directory, 'baselines', form), 'utf8')).toBe(await readFile(join(directory, form), 'utf8'));
+      }
+      const standard = join(parent, 'standard rich');
+      const regular = cli('init', standard, '--profile', 'rich');
+      expect(JSON.parse(regular.stdout).files).not.toContain('verify.ts');
+      const invalid = join(parent, 'plain');
+      const rejected = cli('init', invalid, '--with-verify');
+      expect(rejected.exitCode).toBe(2);
+      expect(JSON.parse(rejected.stdout).message).toBe('--with-verify requires --profile rich');
+      expect(cli('init', invalid, '--profile', 'rich', '--with-verify', '--with-verify').exitCode).toBe(2);
+      await expect(readFile(join(invalid, 'package.json'))).rejects.toThrow();
+    } finally { await rm(parent, { recursive: true, force: true }); }
   });
 
   it('rejects duplicate or unsupported options with one JSON error report', () => {

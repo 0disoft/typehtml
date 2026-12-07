@@ -24,6 +24,12 @@ try {
   const app = join(fixture, 'app with spaces');
   const created = JSON.parse(await run([node, join(kit, 'create-typehtml.mjs'), app, '--package-manager', 'npm'], fixture));
   if (created.status !== 'created') throw new Error('initializer did not create the app');
+  const verifiedApp = JSON.parse(await run([
+    node, join(kit, 'create-typehtml.mjs'), join(fixture, 'verified app'), '--profile', 'rich', '--with-verify',
+  ], fixture));
+  if (!verifiedApp.files.includes('verify.ts') || !verifiedApp.files.includes('baselines/preview.form.json')) {
+    throw new Error('the kit did not generate the optional verification example');
+  }
   const pkg = JSON.parse(await readFile(join(app, 'package.json'), 'utf8'));
   if (pkg.dependencies['@0disoft/typehtml'] !== 'file:./vendor/typehtml.tgz') throw new Error('starter dependency is not relative');
   const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
@@ -48,5 +54,5 @@ try {
   await run([...installer, 'install', '--ignore-scripts', '--no-audit', '--no-fund'], moved);
   const version = (await run([node, join(moved, 'node_modules/@0disoft/typehtml/dist/cli.js'), '--version'], moved)).trim();
   if (version !== manifest.version) throw new Error('installed kit version differs');
-  console.log(JSON.stringify({ status: 'passed', version, editorVerified, checks: ['standalone Node initializer', 'space-containing path', 'byte-identical current local archive', 'current VSIX when available', 'movable relative dependency', 'one npm install', 'installed CLI'] }));
+  console.log(JSON.stringify({ status: 'passed', version, editorVerified, checks: ['standalone Node initializer', 'space-containing path', 'optional rich verification files', 'byte-identical current local archive', 'current VSIX when available', 'movable relative dependency', 'one npm install', 'installed CLI'] }));
 } finally { await rm(fixture, { recursive: true, force: true }); }

@@ -20,13 +20,13 @@ const npm = process.platform === 'win32'
 const checks: string[] = [];
 const args = process.argv.slice(2);
 
-async function run(label: string, command: string[], cwd: string, timeoutMs = 90_000): Promise<string> {
+async function run(label: string, command: string[], cwd: string, timeoutMs = 90_000, expectedExit = 0): Promise<string> {
   const child = Bun.spawn(command, { cwd, stdout: 'pipe', stderr: 'pipe', stdin: 'ignore', env: { ...process.env, NO_COLOR: '1' } });
   let timedOut = false;
   const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, timeoutMs);
   const [exitCode, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
   clearTimeout(timer);
-  if (timedOut || exitCode !== 0) throw new Error(`${label} failed${timedOut ? ' (timeout)' : ` (${exitCode})`}\n${(stdout + stderr).slice(-8000)}`);
+  if (timedOut || exitCode !== expectedExit) throw new Error(`${label} failed${timedOut ? ' (timeout)' : ` (${exitCode}, expected ${expectedExit})`}\n${(stdout + stderr).slice(-8000)}`);
   return stdout.trim();
 }
 
@@ -207,10 +207,44 @@ async function checkCapturedStarter(
   checks.push(`standalone rich ${runtime}: installed verify/2 comparison v3 opt-in with v2 default`);
 }
 
+async function checkStarterVerify(directory: string, runtime: 'bun' | 'node'): Promise<void> {
+  const verify = runtime === 'bun' ? [bun, 'run', '--silent', 'verify'] : [node!, 'build/verify.js'];
+  const result = JSON.parse(await run('standalone verify script', verify, directory));
+  expect(result.exitCode === 0 && result.format === 'typehtml-verify-report/2'
+    && result.links.length === 4 && result.links.every(({ status }: { status: string }) => status === 'verified')
+    && result.steps.at(-1)?.kind === 'submission' && result.steps.at(-1)?.result.status === 'verified', 'starter verify did not link the fixture');
+
+  const baselinePath = join(directory, 'baselines', 'preview.form.json');
+  const baseline = await readFile(baselinePath, 'utf8');
+  const oldForm = JSON.parse(baseline);
+  oldForm.fields.quantity.maximum = 21;
+  const accepted = JSON.stringify(oldForm);
+  try {
+    await writeFile(baselinePath, accepted);
+    const blocked = JSON.parse(await run('starter verify with incompatible baseline', verify, directory, 90_000, 1));
+    expect(blocked.steps.some(({ kind, result }: { kind: string; result: { status?: string } }) =>
+      kind === 'comparison' && result.status === 'breaking'), 'starter verify did not reject wire breakage');
+    expect(await readFile(baselinePath, 'utf8') === accepted, 'starter verify changed the baseline');
+  } finally { await writeFile(baselinePath, baseline); }
+
+  const outputPath = join(directory, 'generated-preview', 'form-definition.ts');
+  const output = await readFile(outputPath, 'utf8');
+  const stale = output + '\n// stale generated text\n';
+  try {
+    await writeFile(outputPath, stale);
+    const blocked = JSON.parse(await run('starter verify with stale generation', verify, directory, 90_000, 1));
+    expect(blocked.steps.some(({ kind, result }: { kind: string; result: { status?: string } }) =>
+      kind === 'generation' && result.status === 'stale'), 'starter verify did not reject stale generation');
+    expect(await readFile(outputPath, 'utf8') === stale, 'starter verify regenerated output');
+  } finally { await writeFile(outputPath, output); }
+  expect(!(await readdir(directory)).some((name) => name.startsWith('.typehtml-verify-')), 'starter verify left temporary evidence behind');
+  checks.push(`standalone rich ${runtime} verify: linked submission fixture, baseline gate, stale generation and temporary cleanup`);
+}
+
 async function starter(directory: string, installedCli: string, runtime: 'node' | 'bun', profile: 'plain' | 'rich' = 'plain'): Promise<void> {
   const rich = profile === 'rich';
   const manager = rich ? 'bun' : 'npm';
-  const created = JSON.parse(await run('installed CLI init', [node!, installedCli, 'init', directory, '--package-manager', manager, '--runtime', runtime, '--package-source', artifact, ...(rich ? ['--profile', profile] : [])], dirname(directory)));
+  const created = JSON.parse(await run('installed CLI init', [node!, installedCli, 'init', directory, '--package-manager', manager, '--runtime', runtime, '--package-source', artifact, ...(rich ? ['--profile', profile, '--with-verify'] : [])], dirname(directory)));
   expect(created.status === 'created', 'installed init did not create the starter');
   const appPackagePath = join(directory, 'package.json');
   const appPackage = JSON.parse(await readFile(appPackagePath, 'utf8'));
@@ -237,6 +271,7 @@ async function starter(directory: string, installedCli: string, runtime: 'node' 
   const sarif = JSON.parse(await run('installed Node Doctor SARIF', [node!, cli, 'doctor', '--config', 'doctor.config.json', '--format', 'sarif'], directory));
   expect(sarif.version === '2.1.0' && sarif.runs.length === 1, 'installed Doctor SARIF mismatch');
   if (runtime === 'node') await run('Node starter ESM build', [...(rich ? [bun] : npm), 'run', 'build'], directory);
+  if (rich) await checkStarterVerify(directory, runtime);
   const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
   const server = Bun.spawn(runtime === 'bun' ? [bun, 'server.ts'] : [node!, 'build/server.js'], {

@@ -3,6 +3,7 @@ import { dirname, relative, resolve, basename, isAbsolute, sep } from 'node:path
 import { createArtifactBundle } from './generate-artifacts.ts';
 import { readBoundedJsonBytes } from './contract/strict-json.ts';
 import { sourceSha256, type InputDigest, type InputDigestSink } from './contract/behavior.ts';
+import type { ContractSnapshotCache } from './contract/json-snapshot.ts';
 
 export type GenerateOptions = Readonly<{ contractPath: string; outDir: string; rootDir?: string; check?: boolean }>;
 export type GenerationResult = Readonly<{
@@ -17,6 +18,7 @@ const FILES = ['order-contract.ts', 'form-types.ts', 'form-definition.ts', 'form
 /** Replace only a dedicated generated directory, preserving unrelated files by refusing mixed output. */
 export async function generateFiles(
   options: GenerateOptions, onInput?: InputDigestSink, onCheck?: (evidence: GenerationEvidence) => void,
+  snapshots?: ContractSnapshotCache,
 ): Promise<GenerationResult> {
   const sourcePath = await realpath(resolve(options.contractPath));
   const outDir = resolve(options.outDir);
@@ -32,7 +34,7 @@ export async function generateFiles(
   }
   const sourceFromRoot = relative(rootDir, sourcePath);
   if (!isContained(sourceFromRoot)) throw new Error('authoritative source is outside --root');
-  const artifacts = await createArtifactBundle(sourcePath, sourceFromRoot.replaceAll('\\', '/'), onInput);
+  const artifacts = await createArtifactBundle(sourcePath, sourceFromRoot.replaceAll('\\', '/'), onInput, snapshots);
   const stale: string[] = [];
   const projections: InputDigest[] = [];
   for (const [file, content] of artifacts.files) {

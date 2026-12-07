@@ -1,9 +1,11 @@
-import { afterEach, expect, test } from 'bun:test';
+import { afterEach, expect, spyOn, test } from 'bun:test';
 import { createHash } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { compareFormFiles } from '../src/contract/form-diff.ts';
+import { ContractSnapshotCache } from '../src/contract/json-snapshot.ts';
 import { collectSelectedHtml, runDoctorEvidence, writeRenderedCollection } from '../src/doctor/index.ts';
 import { defineWireForm } from '../src/form/wire-manifest.ts';
 import { generateFiles } from '../src/generate.ts';
@@ -66,6 +68,39 @@ test('verify preserves the individual check results and records exact input hash
   for (const { inputs } of result.steps) for (const { path, sha256 } of inputs) {
     expect(sha256).toBe(createHash('sha256').update(await readFile(path)).digest('hex'));
   }
+});
+
+test('verify reuses immutable parses across steps and detects a source edit during verification', async () => {
+  const { configPath, generation } = await fixture();
+  const decode = ContractSnapshotCache.prototype.decode;
+  const firstByHash = new Map<string, ReturnType<typeof decode>>();
+  let edited = false;
+  let hits = 0;
+  const cache = spyOn(ContractSnapshotCache.prototype, 'decode').mockImplementation(function (this: ContractSnapshotCache, bytes, digest) {
+    const snapshot = decode.call(this, bytes, digest);
+    const first = firstByHash.get(digest);
+    if (first === undefined) firstByHash.set(digest, snapshot);
+    else if (first === snapshot) hits++;
+    if (!edited) {
+      edited = true;
+      writeFileSync(generation.contractPath, wire(fields) + '\n');
+    }
+    return snapshot;
+  });
+  try {
+    const report = await verifyProject(configPath);
+    expect(report.exitCode).toBe(2);
+    const path = await realpath(generation.contractPath);
+    expect(report.error).toBe(`Inputs changed during verification: ${JSON.stringify([path])}`);
+    expect(firstByHash.size).toBe(2);
+    expect(hits).toBeGreaterThan(0);
+    for (const snapshot of firstByHash.values()) {
+      expect(Object.isFrozen(snapshot)).toBe(true);
+      expect(Object.isFrozen((snapshot.value as { fields: typeof fields }).fields.name)).toBe(true);
+    }
+    expect(report.steps[0]?.inputs.find((input) => input.path === path)?.sha256)
+      .not.toBe(report.steps[1]?.inputs.find((input) => input.path === path)?.sha256);
+  } finally { cache.mockRestore(); }
 });
 
 test('verify separates missing evidence, decoded-shape risk, stale generation and bad inputs', async () => {

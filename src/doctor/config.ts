@@ -3,7 +3,7 @@ import { readUpTo } from '../file-bytes.ts';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { decodeStrictJson, readBoundedJsonBytes } from '../contract/strict-json.ts';
 import { boundaryFromSnapshot, formCheckFromSnapshot } from '../contract/load.ts';
-import { decodeContractSnapshot, type ContractSnapshot } from '../contract/json-snapshot.ts';
+import { decodeContractSnapshot, readContractSnapshot, type ContractSnapshot, type ContractSnapshotCache } from '../contract/json-snapshot.ts';
 import { sourceSha256, type InputDigest, type InputDigestSink } from '../contract/behavior.ts';
 import { verifyFormCheckSource } from '../contract/project.ts';
 import { FORM_FORMAT } from '../form/definition.ts';
@@ -282,19 +282,17 @@ function verifySource(check: DoctorProjection, snapshot: ContractSnapshot): void
 
 async function sourceIssue(
   baseDir: string, realBaseDir: string, check: DoctorProjection, cache?: DoctorProjectionCache, onInput?: InputDigestSink,
-  onVerified?: InputDigestSink,
+  onVerified?: InputDigestSink, snapshots?: ContractSnapshotCache,
 ): Promise<string | null> {
   try {
     const sourcePath = withinRoot(baseDir, resolve(baseDir, check.source.path));
     const realSourcePath = await realpath(sourcePath);
     withinRoot(realBaseDir, realSourcePath);
     if ((await stat(realSourcePath)).size > MAX_DOCUMENT_BYTES) throw new Error('authoritative source exceeds the file size limit');
-    const bytes = await readBoundedJsonBytes(realSourcePath);
-    const digest = onInput === undefined && onVerified === undefined ? undefined : sourceSha256(bytes);
-    if (digest !== undefined) onInput?.(realSourcePath, digest);
-    if (cache !== undefined) return cache.source(check, bytes);
-    verifySource(check, decodeContractSnapshot(bytes, digest));
-    if (digest !== undefined) onVerified?.(realSourcePath, digest);
+    if (cache !== undefined) return cache.source(check, await readBoundedJsonBytes(realSourcePath));
+    const snapshot = await readContractSnapshot(realSourcePath, onInput, snapshots);
+    verifySource(check, snapshot);
+    onVerified?.(realSourcePath, snapshot.sourceSha256);
     return null;
   } catch (error) {
     if (error instanceof DoctorConfigError) throw error;
@@ -312,7 +310,7 @@ type VerifiedProjectionSink = (value: VerifiedProjection) => void;
 
 async function loadProjections(
   baseDir: string, inputs: readonly DoctorInputConfig[], cache?: DoctorProjectionCache, onInput?: InputDigestSink,
-  onVerifiedProjection?: VerifiedProjectionSink,
+  onVerifiedProjection?: VerifiedProjectionSink, snapshots?: ContractSnapshotCache,
 ) {
   const formChecks = new Map<string, DoctorProjection>();
   const sourceIssues = new Map<string, string>();
@@ -339,7 +337,7 @@ async function loadProjections(
         actionId: check.action.id, actionPath: check.action.path,
         source: { path, sha256, behaviorSha256: check.source.behaviorSha256 }, projection,
       }));
-      recordIssue(check, await sourceIssue(baseDir, realBaseDir, check, undefined, onInput, onVerified));
+      recordIssue(check, await sourceIssue(baseDir, realBaseDir, check, undefined, onInput, onVerified, snapshots));
     }
   } else {
     // Overlap bounded reads in a session. Observe all projection and source outcomes
@@ -369,7 +367,7 @@ export async function loadDoctorConfig(configPath: string): Promise<LoadedDoctor
 
 export async function readDoctorConfig(
   configPath: string, cache?: DoctorProjectionCache, onInput?: InputDigestSink, rootBase = process.cwd(),
-  onVerifiedProjection?: VerifiedProjectionSink,
+  onVerifiedProjection?: VerifiedProjectionSink, snapshots?: ContractSnapshotCache,
 ): Promise<LoadedDoctorConfig> {
   const absoluteConfig = resolve(configPath);
   let value: JsonValue;
@@ -388,7 +386,7 @@ export async function readDoctorConfig(
   const rootPath = string(root.root ?? '.', '$.root');
   const baseDir = resolve(rootBase, rootPath);
   const inputs = parseInputs(root.inputs);
-  const { formChecks, sourceIssues } = await loadProjections(baseDir, inputs, cache, onInput, onVerifiedProjection);
+  const { formChecks, sourceIssues } = await loadProjections(baseDir, inputs, cache, onInput, onVerifiedProjection, snapshots);
   const documents = parseDocuments(root.documents, baseDir);
   const audit = parseAudit(root.audit);
   const config: DoctorConfig = {

@@ -1,6 +1,7 @@
 import { realpath } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { sourceSha256, type InputDigest, type InputDigestSink } from './contract/behavior.ts';
+import { ContractSnapshotCache } from './contract/json-snapshot.ts';
 import { inspectFormComparison, formDiffFailsGate } from './contract/form-diff.ts';
 import { decodeStrictJson, readBoundedJsonBytes, type JsonObject, type JsonValue } from './contract/strict-json.ts';
 import { inspectDoctorEvidence } from './doctor/analyze.ts';
@@ -152,39 +153,42 @@ export async function verifyProject(configPath: string) {
     const version2 = isVerifyV2(value);
     if (version2) links = [];
     const selected = parseConfig(value, config.path, version2);
+    const snapshots = new ContractSnapshotCache();
     const generations = new Map<number, GenerationEvidence>();
     const comparisons = new Map<number, ComparedContract>();
     for (const [index, spec] of selected.generation.entries()) {
       await step('generation', async (input) => {
-        const result = await generateFiles({ ...spec, check: true }, input, version2 ? (value) => generations.set(index, value) : undefined);
+        const result = await generateFiles({ ...spec, check: true }, input, version2 ? (value) => generations.set(index, value) : undefined, snapshots);
         return { exitCode: result.status === 'current' ? 0 : 1, result };
       }, index);
     }
     for (const [index, { before, after, failOn, profile }] of selected.comparisons.entries()) {
       await step('comparison', async (input) => {
-        const { report: result, after: current } = await inspectFormComparison(before, after, input, profile);
+        const { report: result, after: current } = await inspectFormComparison(before, after, input, profile, snapshots);
         if (version2) comparisons.set(index, current);
         return { exitCode: formDiffFailsGate(result, failOn) ? 1 : 0, result };
       }, index);
     }
-    let doctorStates: readonly DoctorStateEvidence[] = [];
+    let captures = new Map<string | null, DoctorStateEvidence['capture']>();
     await step('doctor', async (onInput) => {
       const projections = new Map<string, VerifiedProjection>();
       const result = await inspectDoctorEvidence(selected.doctor.config, {}, {
-        onInput, rootBase: selected.root, onVerifiedProjection: version2 ? (value) => projections.set(value.actionId, value) : undefined,
+        onInput, rootBase: selected.root, snapshots, onVerifiedProjection: version2 ? (value) => projections.set(value.actionId, value) : undefined,
       });
-      doctorStates = result.states;
-      const byState = new Map(result.states.map(({ stateId, capture }) => [stateId, capture]));
+      captures = new Map(result.states.map(({ stateId, capture }) => [stateId, capture]));
       const selectedStates = selected.doctor.states.map((stateId) => {
-        const evidence = byState.get(stateId);
+        const evidence = captures.get(stateId);
         return { stateId, status: evidence?.status ?? 'state-missing' };
       });
       const exitCode = result.exitCode !== 0 ? result.exitCode : selectedStates.every(({ status }) => status === 'verified') ? 0 : 3;
       if (selected.links !== undefined) links = verifyLinks(selected.links, selected.doctor.states, result, generations, comparisons, projections);
       return { exitCode, result: { report: result, selectedStates } };
     });
-    for (const [index, path] of selected.fixtures.entries()) {
-      await step('submission', (input) => inspectSubmissionFixture(selected.root, path, doctorStates, links ?? [], input), index);
+    if (selected.fixtures.length > 0) {
+      const actions = new Map(links?.map((link) => [actionKey(link), link]));
+      for (const [index, path] of selected.fixtures.entries()) {
+        await step('submission', (input) => inspectSubmissionFixture(selected.root, path, captures, actions, input), index);
+      }
     }
     if (changed.size > 0) return report(2, config, steps, `Inputs changed during verification: ${JSON.stringify([...changed].sort())}`, links);
     const linkExit = links?.some(({ status }) => status === 'conflict') ? 2 : links?.some(({ status }) => status === 'incomplete') ? 3 : 0;

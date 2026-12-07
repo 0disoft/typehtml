@@ -1,6 +1,6 @@
 import { generateContractArtifacts, generateSchemaType } from './contract/generate.ts';
 import { boundaryFromSnapshot } from './contract/load.ts';
-import { readContractSnapshot } from './contract/json-snapshot.ts';
+import { readContractSnapshot, type ContractSnapshotCache } from './contract/json-snapshot.ts';
 import { FORM_FORMAT } from './form/definition.ts';
 import { formFromSnapshot, projectForm } from './form/manifest.ts';
 import { WIRE_FORM_FORMAT, wireFormFromSnapshot, projectWireForm } from './form/wire-manifest.ts';
@@ -14,8 +14,10 @@ export interface ArtifactBundle {
 const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
 
 /** Static data artifacts only. Neither manifest format imports application code. */
-export async function createArtifactBundle(sourcePath: string, sourceLabel: string, onInput?: InputDigestSink): Promise<ArtifactBundle> {
-  const snapshot = await readContractSnapshot(sourcePath, onInput);
+export async function createArtifactBundle(sourcePath: string, sourceLabel: string, onInput?: InputDigestSink,
+  snapshots?: ContractSnapshotCache,
+): Promise<ArtifactBundle> {
+  const snapshot = await readContractSnapshot(sourcePath, onInput, snapshots);
   if (snapshot.format === WIRE_FORM_FORMAT) {
     const loaded = wireFormFromSnapshot(snapshot);
     const projection = projectWireForm(loaded.form, { sourcePath: sourceLabel, sourceSha256: loaded.sourceSha256 });

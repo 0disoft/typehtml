@@ -842,7 +842,12 @@ export async function runDoctorEvidence(configPath: string, limits: Partial<Anal
   return inspectDoctorEvidence(configPath, limits);
 }
 
-type DoctorInputContext = { onInput?: InputDigestSink; rootBase?: string; onVerifiedProjection?: (value: VerifiedProjection) => void };
+type DoctorInputContext = {
+  onInput?: InputDigestSink;
+  rootBase?: string;
+  onVerifiedProjection?: (value: VerifiedProjection) => void;
+  snapshots?: import('../contract/json-snapshot.ts').ContractSnapshotCache;
+};
 
 export async function inspectDoctorEvidence(
   configPath: string, limits: Partial<AnalysisLimits>, input?: DoctorInputContext,
@@ -866,7 +871,7 @@ async function inspectDoctor(configPath: string, limits: Partial<AnalysisLimits>
 }> {
   try {
     const selectedLimits: Partial<AnalysisLimits> = Object.fromEntries(Object.entries(limits));
-    const loaded = await readDoctorConfig(configPath, cache?.projections, input?.onInput, input?.rootBase, input?.onVerifiedProjection);
+    const loaded = await readDoctorConfig(configPath, cache?.projections, input?.onInput, input?.rootBase, input?.onVerifiedProjection, input?.snapshots);
     return { ...await analyzeLoaded(loaded, selectedLimits, cache, extended, input?.onInput), loaded };
   } catch (error) {
     return { report: configErrorReport(configPath, error instanceof Error ? error.message : 'unexpected Doctor failure') };
