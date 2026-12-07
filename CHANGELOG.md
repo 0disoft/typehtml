@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.20.0 — CI verification summaries and portable captures
+
+- Add `--format text` to single-project and workspace verification. The summary
+  shows failed projects, named steps, compatibility risks, and incomplete evidence
+  using the same checks and exit codes as the JSON report.
+- Opt in to `portable: true` in HTTP capture or the capture and submission writers.
+  The generated Doctor config resolves its root from its own location, so copied
+  capture evidence can be verified with the same sources and projections in another checkout.
+
 ## 0.19.0 — Workspace verification and explicit comparison evidence
 
 - Use `verify --workspace` to aggregate existing app configurations with bounded

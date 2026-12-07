@@ -647,6 +647,25 @@ projects run even when one fails. CI uses the same precedence as single-app
 verification, from highest to lowest — error (2), failed (1), incomplete (3),
 passed (0).
 
+### Read verification failures in CI
+
+```sh
+typehtml verify --config verify.json --format text
+typehtml verify --workspace verify.workspace.json --format text
+```
+
+The summary lists each project in config order. A non-passing step shows
+its ID or zero-based index, outcome, and reported reason. That can include
+stale files, risky contract changes and v5 replay reasons, Doctor states
+and findings, or the ID of an incomplete submission scenario. Unverified
+contract links appear below the steps. Long detail lists show the first
+five entries and a count of the remaining items.
+
+Use the default output or `--format json` for the full verification artifacts
+and input digests. The chosen output format uses the same checks and exit
+codes. When producing evidence in one CI job and consuming it in another, opt
+in to [portable captures](FRAMEWORK_CAPTURE.md#move-capture-evidence-between-checkouts).
+
 ## Doctor watch and LSP reuse
 
 Watch and LSP sessions reread selected inputs and replay completed binding analysis when document bytes, projection, and verified source state still match. Replayed results use the current report's ordering, budgets, and finding cap. Config changes rebuild the affected analysis, and both sessions periodically recheck persisted inputs from a fresh cache to recover missed notifications. Standalone Doctor performs a full analysis.

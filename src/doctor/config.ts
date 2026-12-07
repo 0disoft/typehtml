@@ -1,6 +1,6 @@
 import { open, realpath, stat } from 'node:fs/promises';
 import { readUpTo } from '../file-bytes.ts';
-import { isAbsolute, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, posix, relative, resolve, win32 } from 'node:path';
 import { decodeStrictJson, readBoundedJsonBytes } from '../contract/strict-json.ts';
 import { boundaryFromSnapshot, formCheckFromSnapshot } from '../contract/load.ts';
 import { decodeContractSnapshot, readContractSnapshot, type ContractSnapshot, type ContractSnapshotCache } from '../contract/json-snapshot.ts';
@@ -365,15 +365,26 @@ export async function loadDoctorConfig(configPath: string): Promise<LoadedDoctor
   return readDoctorConfig(configPath);
 }
 
+export async function resolveDoctorRoot(config: JsonObject, configPath: string, rootBase = process.cwd()) {
+  const root = string(config.root ?? '.', '$.root');
+  const { rootRelativeTo } = config;
+  if (rootRelativeTo === undefined) return { root, baseDir: resolve(rootBase, root) };
+  if (rootRelativeTo !== 'config' || posix.isAbsolute(root) || win32.parse(root).root !== '' || root.includes('\\')) {
+    throw new DoctorConfigError('CONFIG_INVALID', '$.rootRelativeTo requires "config" and a relative $.root with forward slashes');
+  }
+  return { root, rootRelativeTo, baseDir: resolve(dirname(await realpath(configPath)), root) } as const;
+}
+
 export async function readDoctorConfig(
   configPath: string, cache?: DoctorProjectionCache, onInput?: InputDigestSink, rootBase = process.cwd(),
   onVerifiedProjection?: VerifiedProjectionSink, snapshots?: ContractSnapshotCache, inputRoot?: string,
 ): Promise<LoadedDoctorConfig> {
   const absoluteConfig = resolve(configPath);
+  let selected = absoluteConfig;
   let value: JsonValue;
   try {
     if (inputRoot !== undefined) withinRoot(inputRoot, absoluteConfig, 'the workspace project root');
-    const selected = onInput === undefined ? absoluteConfig : await realpath(absoluteConfig);
+    if (onInput !== undefined) selected = await realpath(absoluteConfig);
     if (inputRoot !== undefined) withinRoot(inputRoot, selected, 'the workspace project root');
     const bytes = await readBoundedJsonBytes(selected);
     onInput?.(selected, sourceSha256(bytes));
@@ -385,8 +396,7 @@ export async function readDoctorConfig(
   if (root.format !== 'boundary-doctor/0.5-draft') {
     throw new DoctorConfigError('CONFIG_FORMAT', 'unsupported Doctor config format');
   }
-  const rootPath = string(root.root ?? '.', '$.root');
-  const baseDir = resolve(rootBase, rootPath);
+  const { baseDir, ...rootSpec } = await resolveDoctorRoot(root, selected, rootBase);
   if (inputRoot !== undefined) {
     const contained = withinRoot(inputRoot, baseDir, 'the workspace project root');
     withinRoot(inputRoot, await realpath(contained), 'the workspace project root');
@@ -397,7 +407,7 @@ export async function readDoctorConfig(
   const audit = parseAudit(root.audit);
   const config: DoctorConfig = {
     format: 'boundary-doctor/0.5-draft',
-    root: rootPath,
+    ...rootSpec,
     inputs,
     documents,
     ...audit,

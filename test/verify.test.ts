@@ -1,7 +1,7 @@
 import { afterEach, expect, spyOn, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
-import { mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join, sep } from 'node:path';
 import { compareFormFiles } from '../src/contract/form-diff.ts';
@@ -10,6 +10,7 @@ import { collectSelectedHtml, runDoctorEvidence, writeRenderedCollection } from 
 import { defineWireForm } from '../src/form/wire-manifest.ts';
 import { generateFiles } from '../src/generate.ts';
 import { verifyProject } from '../src/verify.ts';
+import { formatVerifyText } from '../src/verify-format.ts';
 import { verifyWorkspace } from '../src/verify-workspace.ts';
 
 const dirs: string[] = [];
@@ -17,7 +18,7 @@ afterEach(async () => { for (const path of dirs.splice(0)) await rm(path, { recu
 const fields = { name: { type: 'string', required: true }, subscribe: { type: 'boolean' } } as const;
 const wire = (f: typeof fields | Pick<typeof fields, 'name'>) => JSON.stringify(defineWireForm({ id: 'profile.save', path: '/save', fields: f }).definition);
 
-async function fixture(parent = tmpdir()) {
+async function fixture(parent = tmpdir(), portable = false) {
   const root = await mkdtemp(join(parent, 'typehtml-verify-'));
   dirs.push(root);
   const contractPath = join(root, 'form.json');
@@ -40,7 +41,10 @@ async function fixture(parent = tmpdir()) {
     ),
   });
   const { configPath: doctor } = await writeRenderedCollection(collection, {
-    directory: join(root, 'capture'), root, inputs: [{ kind: 'form-projection', path: 'generated/form-check.generated.json' }], verifyEvidence: true,
+    directory: join(root, 'capture'), root, inputs: [{
+      kind: 'form-projection', path: portable ? join(outDir, 'form-check.generated.json') : 'generated/form-check.generated.json',
+    }],
+    verifyEvidence: true, portable,
   });
   const configPath = join(root, 'verify.json');
   const writeConfig = (states = ['initial', 'invalid'], failOn = 'any-risk') => writeFile(configPath, JSON.stringify({
@@ -126,6 +130,8 @@ test('verify separates missing evidence, decoded-shape risk, stale generation an
   expect(invalid.exitCode).toBe(2);
   expect(invalid.steps.map(({ exitCode }) => exitCode)).toEqual([1, 2, 0]);
   expect(invalid.steps[1]?.inputs.map(({ path }) => path)).toContain(await realpath(baseline));
+  expect(formatVerifyText(risk)).toContain('"/fields/subscribe" — wire compatible, decoded shape changed');
+  expect(formatVerifyText(stale)).toContain('generation[0] — failed (exit 1)\n  stale\n  file "form-definition.ts"');
 });
 
 function linkedConfig(after = 'form.json') {
@@ -218,10 +224,65 @@ test('workspace verify aggregates isolated project evidence in declaration order
     }
   }
   expect(await verifyWorkspace(workspace.path)).toEqual(result);
+  const text = formatVerifyText(result);
+  expect(text.split('\n').filter((line) => line.startsWith('project '))).toEqual([
+    'project "primary" — passed (exit 0)',
+    'project "incomplete" — incomplete (exit 3)',
+    'project "stale" — failed (exit 1)',
+    'project "broken-config" — error (exit 2)',
+  ]);
+  expect(text).toContain('doctor — incomplete (exit 3)\n    state "unselected" — state-missing');
+  expect(text).toContain('generation[0] — failed (exit 1)\n    stale\n    file "form-definition.ts"');
   for (const [count, code, status] of [[3, 1, 'failed'], [2, 3, 'incomplete'], [1, 0, 'passed']] as const) {
     await writeFile(workspace.path, workspace.config(projects.slice(0, count), 1));
     expect(await verifyWorkspace(workspace.path)).toMatchObject({ exitCode: code, status });
   }
+});
+
+test('portable captures keep provenance after moving a workspace and are confined to their app root', async () => {
+  const workspace = await workspaceFixture();
+  const app = await fixture(workspace.root, true);
+  const appConfig = namedConfig();
+  await writeFile(app.configPath, JSON.stringify(appConfig));
+  await writeFile(workspace.path, workspace.config([workspace.project('profile', app)]));
+  const configBytes = await readFile(app.doctor, 'utf8');
+  expect(JSON.parse(configBytes)).toMatchObject({
+    root: '..', rootRelativeTo: 'config', inputs: [{ path: 'generated/form-check.generated.json' }],
+    documents: [
+      { path: 'capture/initial.html', captureEvidence: { metadata: 'capture/capture-metadata.json' } },
+      { path: 'capture/invalid.html', captureEvidence: { metadata: 'capture/capture-metadata.json' } },
+    ],
+  });
+  const first = await verifyWorkspace(workspace.path);
+  expect(first.exitCode).toBe(0);
+  const destination = await mkdtemp(join(tmpdir(), 'typehtml-relocated-'));
+  dirs.push(destination);
+  const relocated = join(destination, 'moved workspace');
+  await rename(workspace.root, relocated);
+  const movedWorkspace = join(relocated, basename(workspace.path));
+  const movedApp = join(relocated, basename(app.root));
+  const movedDoctor = join(movedApp, 'capture', 'doctor.config.json');
+  expect(await readFile(movedDoctor, 'utf8')).toBe(configBytes);
+  expect((await runDoctorEvidence(movedDoctor)).exitCode).toBe(0);
+  const moved = await verifyWorkspace(movedWorkspace);
+  expect(moved.projects).toMatchObject([{ id: 'profile', exitCode: 0, report: {
+    links: appConfig.contracts[0]!.actions.map(({ stateId }) => ({ stateId, status: 'verified' })),
+  } }]);
+  const original = first.projects[0]!;
+  const project = moved.projects[0]!;
+  if (!('report' in original) || !('report' in project)) throw new Error('missing project report');
+  expect(project.report.steps.map(({ inputs }) => inputs.map(({ sha256 }) => sha256)))
+    .toEqual(original.report.steps.map(({ inputs }) => inputs.map(({ sha256 }) => sha256)));
+
+  const sibling = join(relocated, 'sibling');
+  await mkdir(sibling);
+  await symlink(sibling, join(movedApp, 'redirected'), process.platform === 'win32' ? 'junction' : 'dir');
+  await writeFile(movedDoctor, JSON.stringify({ ...JSON.parse(configBytes), root: '../redirected' }));
+  expect((await verifyWorkspace(movedWorkspace)).projects[0]).toMatchObject({ exitCode: 2, report: { steps: [
+    { kind: 'generation', exitCode: 0 },
+    { kind: 'comparison', exitCode: 0 },
+    { kind: 'doctor', exitCode: 2, result: { report: { error: 'configured path escapes the workspace project root' } } },
+  ] } });
 });
 
 test('workspace verify rejects malformed entries and contains project reads including resolved links', async () => {

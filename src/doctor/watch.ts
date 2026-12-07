@@ -4,7 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { readStrictJson } from '../contract/strict-json.ts';
 import { createDoctorAnalysis } from './analyze.ts';
-import { loadDoctorConfig } from './config.ts';
+import { loadDoctorConfig, resolveDoctorRoot } from './config.ts';
 import { evidenceProfile } from './evidence.ts';
 import { DOCTOR_RECONCILE_MS } from './incremental.ts';
 import type { DoctorEvidenceReport, DoctorReport, LoadedDoctorConfig } from './types.ts';
@@ -25,7 +25,8 @@ async function selectedPaths(configPath: string, previous: readonly string[] = [
     try {
       const config = await readStrictJson(configPath);
       if (config !== null && typeof config === 'object' && !Array.isArray(config)) {
-        const root = resolve(typeof config.root === 'string' ? config.root : '.');
+        const root = config.rootRelativeTo === undefined ? resolve(typeof config.root === 'string' ? config.root : '.')
+          : (await resolveDoctorRoot(config, configPath)).baseDir;
         for (const list of [config.inputs, config.documents]) {
           if (!Array.isArray(list)) continue;
           for (const item of list) {

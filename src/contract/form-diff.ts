@@ -240,7 +240,11 @@ async function compareV5(before: DeclaredForm, after: DeclaredForm, comparison: 
   }) };
 }
 
-function compareDeclared(before: DeclaredForm, after: DeclaredForm, version: ComparisonProfile) {
+type DetailedComparison = FormDiffV2 | FormDiffV3 | Promise<FormDiffV4> | Promise<FormDiffV5>;
+
+function compareDeclared(before: DeclaredForm, after: DeclaredForm, version: Exclude<ComparisonProfile, 'v1'>): DetailedComparison;
+function compareDeclared(before: DeclaredForm, after: DeclaredForm, version: ComparisonProfile): FormDiffV1 | DetailedComparison;
+function compareDeclared(before: DeclaredForm, after: DeclaredForm, version: ComparisonProfile): FormDiffV1 | DetailedComparison {
   const comparison = addComparisons(before, after, version);
   if (version === 'v4') return compareV4(before, after, comparison);
   if (version === 'v5') return compareV5(before, after, comparison);

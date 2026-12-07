@@ -6,15 +6,24 @@ import { inspectFormComparison, formDiffFailsGate } from './contract/form-diff.t
 import { decodeStrictJson, readBoundedJsonBytes } from './contract/strict-json.ts';
 import { inspectDoctorEvidence } from './doctor/analyze.ts';
 import { withinRoot, type VerifiedProjection } from './doctor/config.ts';
-import type { DoctorStateEvidence } from './doctor/types.ts';
+import type { DoctorEvidenceReport, DoctorStateEvidence } from './doctor/types.ts';
 import { generateFiles, type GenerationEvidence } from './generate.ts';
 import { parseVerifyConfig, verifyConfigVersion, type VerifyConfigVersion } from './verify-config.ts';
 import { actionKey, verifyLinks, type ComparedContract, type ContractLinkResult, type VerifyStepKey } from './verify-links.ts';
 import { inspectSubmissionFixture, inspectSubmissionSuite } from './verify-submission.ts';
 
 export type ExitCode = 0 | 1 | 2 | 3;
-type Outcome = { exitCode: ExitCode; result: unknown } | { exitCode: 2; error: string };
-type Step = Outcome & { kind: 'generation' | 'comparison' | 'doctor' | 'submission' | 'submission-suite'; index?: number; id?: string; inputs: InputDigest[] };
+type StepResults = {
+  generation: Awaited<ReturnType<typeof generateFiles>>;
+  comparison: Awaited<ReturnType<typeof inspectFormComparison>>['report'];
+  doctor: { report: DoctorEvidenceReport; selectedStates: { stateId: string; status: NonNullable<DoctorStateEvidence['capture']>['status'] | 'state-missing' }[] };
+  submission: Awaited<ReturnType<typeof inspectSubmissionFixture>>['result'];
+  'submission-suite': Awaited<ReturnType<typeof inspectSubmissionSuite>>['result'];
+};
+type StepKind = keyof StepResults;
+type Outcome<K extends StepKind> = { exitCode: ExitCode; result: StepResults[K] } | { exitCode: 2; error: string };
+type StepFor<K extends StepKind> = Outcome<K> & { kind: K; index?: number; id?: string; inputs: InputDigest[] };
+export type VerifyStep = { [K in StepKind]: StepFor<K> }[StepKind];
 
 export const verifyStatuses = { 0: 'passed', 1: 'failed', 2: 'error', 3: 'incomplete' } as const;
 
@@ -27,7 +36,7 @@ function message(error: unknown): string {
 }
 
 function report(
-  exitCode: ExitCode, config: { path: string; sha256?: string }, steps: Step[], error?: string, links?: ContractLinkResult[], version: VerifyConfigVersion = 1,
+  exitCode: ExitCode, config: { path: string; sha256?: string }, steps: VerifyStep[], error?: string, links?: ContractLinkResult[], version: VerifyConfigVersion = 1,
 ) {
   return {
     format: `typehtml-verify-report/${version}` as const,
@@ -36,6 +45,8 @@ function report(
   };
 }
 
+export type VerifyReport = ReturnType<typeof report>;
+
 export function verifyUsageError() {
   return report(2, { path: '<cli>' }, [], 'usage: typehtml verify --config <file>');
 }
@@ -43,7 +54,7 @@ export function verifyUsageError() {
 /** Orchestrate the existing read-only checks and report the exact file digests each used. */
 export async function verifyProject(configPath: string, appRoot?: string) {
   const config: { path: string; sha256?: string } = { path: resolve(configPath) };
-  const steps: Step[] = [];
+  const steps: VerifyStep[] = [];
   let version: VerifyConfigVersion = 1;
   let links: ContractLinkResult[] | undefined;
   const inputs = new Map<string, string>();
@@ -58,9 +69,9 @@ export async function verifyProject(configPath: string, appRoot?: string) {
     if (previous !== undefined && previous !== sha256) changed.add(path);
     inputs.set(path, sha256);
   };
-  async function step(kind: Step['kind'], run: (record: InputDigestSink) => Promise<Outcome>, key?: VerifyStepKey) {
+  async function step<K extends StepKind>(kind: K, run: (record: InputDigestSink) => Promise<Outcome<K>>, key?: VerifyStepKey): Promise<StepFor<K>> {
     const seen = new Map<string, InputDigest>();
-    let outcome: Outcome;
+    let outcome: Outcome<K>;
     try {
       outcome = await run((path, sha256) => {
         observeInput(path, sha256);
@@ -69,7 +80,7 @@ export async function verifyProject(configPath: string, appRoot?: string) {
     } catch (error) { outcome = { exitCode: 2, error: message(error) }; }
     const evidence = [...seen.values()].sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : a.sha256.localeCompare(b.sha256));
     const identity = typeof key === 'string' ? { id: key } : key === undefined ? {} : { index: key };
-    steps.push({ kind, ...identity, ...outcome, inputs: evidence });
+    return { kind, ...identity, ...outcome, inputs: evidence };
   }
   try {
     config.path = appRoot === undefined ? await realpath(config.path) : await scopedPath(config.path);
@@ -85,42 +96,42 @@ export async function verifyProject(configPath: string, appRoot?: string) {
     const generations = new Map<VerifyStepKey, GenerationEvidence>();
     const comparisons = new Map<VerifyStepKey, ComparedContract>();
     for (const { key, ...spec } of selected.generation) {
-      await step('generation', async (input) => {
+      steps.push(await step('generation', async (input) => {
         const result = await generateFiles({ ...spec, check: true }, input, selected.links === undefined ? undefined : (value) => generations.set(key, value), snapshots, appRoot);
         return { exitCode: result.status === 'current' ? 0 : 1, result };
-      }, key);
+      }, key));
     }
     for (const { key, before, after, failOn, profile } of selected.comparisons) {
-      await step('comparison', async (input) => {
+      steps.push(await step('comparison', async (input) => {
         const paths = appRoot === undefined ? [before, after] as const : await Promise.all([scopedPath(before), scopedPath(after)] as const);
         const { report: result, after: current } = await inspectFormComparison(...paths, input, profile, snapshots);
         if (selected.links !== undefined) comparisons.set(key, current);
         return { exitCode: formDiffFailsGate(result, failOn) ? 1 : 0, result };
-      }, key);
+      }, key));
     }
     let captures = new Map<string | null, DoctorStateEvidence['capture']>();
-    await step('doctor', async (onInput) => {
+    steps.push(await step('doctor', async (onInput) => {
       const projections = new Map<string, VerifiedProjection>();
       const result = await inspectDoctorEvidence(selected.doctor.config, {}, {
         onInput, rootBase: selected.root, inputRoot: appRoot, snapshots,
         onVerifiedProjection: selected.links === undefined ? undefined : (value) => projections.set(value.actionId, value),
       });
       captures = new Map(result.states.map(({ stateId, capture }) => [stateId, capture]));
-      const selectedStates = selected.doctor.states.map((stateId) => {
+      const selectedStates: StepResults['doctor']['selectedStates'] = selected.doctor.states.map((stateId) => {
         const evidence = captures.get(stateId);
         return { stateId, status: evidence?.status ?? 'state-missing' };
       });
       const exitCode = result.exitCode !== 0 ? result.exitCode : selectedStates.every(({ status }) => status === 'verified') ? 0 : 3;
       if (selected.links !== undefined) links = verifyLinks(selected.links, selected.doctor.states, result, generations, comparisons, projections);
       return { exitCode, result: { report: result, selectedStates } };
-    });
+    }));
     if (selected.fixtures.length > 0 || selected.suites.length > 0) {
       const actions = new Map(links?.map((link) => [actionKey(link), link]));
       for (const [index, path] of selected.fixtures.entries()) {
-        await step('submission', (input) => inspectSubmissionFixture(selected.root, path, captures, actions, input), index);
+        steps.push(await step('submission', (input) => inspectSubmissionFixture(selected.root, path, captures, actions, input), index));
       }
       for (const [index, { path, required }] of selected.suites.entries()) {
-        await step('submission-suite', (input) => inspectSubmissionSuite(selected.root, path, required, captures, actions, input, version === 3), index);
+        steps.push(await step('submission-suite', (input) => inspectSubmissionSuite(selected.root, path, required, captures, actions, input, version === 3), index));
       }
     }
     if (changed.size > 0) return report(2, config, steps, `Inputs changed during verification: ${JSON.stringify([...changed].sort())}`, links, version);

@@ -11,8 +11,8 @@ Usage:
   typehtml capture --config <file> --out-dir <new-directory>
   typehtml catalog --config <file> --out-dir <new-directory>
   typehtml compare --before <manifest> --after <manifest> [--format v1|v2|v3|v4|v5] [--fail-on breaking|any-risk]
-  typehtml verify --config <file>
-  typehtml verify --workspace <file>
+  typehtml verify --config <file> [--format json|text]
+  typehtml verify --workspace <file> [--format json|text]
   typehtml lsp --config <file>
   typehtml generate --form <file> --out-dir <directory> [--root <directory>] [--check]
   typehtml generate --contract <file> --out-dir <directory> [--root <directory>] [--check]
@@ -75,13 +75,19 @@ async function main(): Promise<void> {
     return;
   }
   if (args[0] === 'verify') {
+    const format = args.at(-2) === '--format' ? args.pop() : undefined;
+    if (format !== undefined) args.pop();
     const file = args[2];
-    const selected = args.length === 3 && file && !file.startsWith('--') ? file : undefined;
+    const validFormat = format === undefined || format === 'json' || format === 'text';
+    const selected = validFormat && args.length === 3 && file && !file.startsWith('--') ? file : undefined;
     const report = args[1] === '--workspace' ? await import('./verify-workspace.ts').then(({ verifyWorkspace, verifyWorkspaceUsageError }) =>
       selected === undefined ? verifyWorkspaceUsageError() : verifyWorkspace(selected))
       : await import('./verify.ts').then(({ verifyProject, verifyUsageError }) =>
         args[1] === '--config' && selected !== undefined ? verifyProject(selected) : verifyUsageError());
-    process.stdout.write(JSON.stringify(report, null, 2) + '\n');
+    if (format === 'text') {
+      const { formatVerifyText } = await import('./verify-format.ts');
+      process.stdout.write(formatVerifyText(report));
+    } else process.stdout.write(JSON.stringify(report, null, 2) + '\n');
     process.exitCode = report.exitCode;
     return;
   }
@@ -127,18 +133,19 @@ async function main(): Promise<void> {
       if (value === null || typeof value !== 'object' || Array.isArray(value) || value.format !== 'typehtml-capture/1' && value.format !== 'typehtml-capture/2') throw new TypeError('unsupported capture config');
       const selected = value.format === 'typehtml-capture/2';
       if (selected) reportFormat = 'typehtml-rendered-snapshots/2';
-      const allowed = new Set(['format', 'root', 'inputs', 'selections', 'allowedOrigins', 'timeoutMs', 'concurrency', 'maxBytes', 'maxTotalBytes', 'maxSnapshots']);
+      const allowed = new Set(['format', 'root', 'inputs', 'selections', 'allowedOrigins', 'timeoutMs', 'concurrency', 'maxBytes', 'maxTotalBytes', 'maxSnapshots', 'portable']);
       if (selected) { allowed.add('redactFields'); allowed.add('verifyEvidence'); }
       for (const key of Object.keys(value)) if (!allowed.has(key)) throw new TypeError(`unknown capture option: ${key}`);
-      const { format: _, root: configuredRoot, inputs, verifyEvidence, ...capture } = value;
+      const { format: _, root: configuredRoot, inputs, verifyEvidence, portable, ...capture } = value;
       if (verifyEvidence !== undefined && typeof verifyEvidence !== 'boolean') throw new TypeError('verifyEvidence must be a boolean');
+      if (portable !== undefined && typeof portable !== 'boolean') throw new TypeError('portable must be a boolean');
       if (configuredRoot !== undefined && typeof configuredRoot !== 'string') throw new TypeError('capture root must be a path');
       if (!Array.isArray(inputs) || inputs.some((input) => input === null || typeof input !== 'object' || Array.isArray(input) || input.kind !== 'form-projection' || typeof input.path !== 'string')) throw new TypeError('capture inputs must be form projections');
       const root = resolve(configuredRoot ?? dirname(resolve(configPath)));
       const collection = selected
         ? await collectSelectedHtml(capture as unknown as Parameters<typeof collectSelectedHtml>[0])
         : await collectRenderedHtml(capture as unknown as Parameters<typeof collectRenderedHtml>[0]);
-      const result = await writeRenderedCollection(collection, { directory, root, verifyEvidence,
+      const result = await writeRenderedCollection(collection, { directory, root, verifyEvidence, portable,
         inputs: inputs as unknown as Parameters<typeof writeRenderedCollection>[1]['inputs'] });
       process.stdout.write(`${JSON.stringify({ format: collection.format, configPath: result.configPath, snapshots: collection.snapshots.length, applicationCompleteness: 'not-evaluated' })}\n`);
     } catch (error) {

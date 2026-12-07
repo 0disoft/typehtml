@@ -1,5 +1,5 @@
 import { lstat, mkdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { sourceSha256 } from '../contract/behavior.ts';
 import { CAPTURE_STATE_ID, marker, redactCapturedHtml, redactionNames } from './capture-redaction.ts';
 import type { DoctorBindingConfig, DoctorConfig, DoctorDocumentConfig, DoctorInputConfig } from './types.ts';
@@ -264,11 +264,19 @@ async function collectSnapshots(options: CollectRenderedHtmlOptions, statuses?: 
 /** Write only to a new directory, staged atomically; never overwrites application or source files. */
 export interface CaptureWriteOptions {
   directory: string; root: string; inputs: readonly DoctorInputConfig[]; verifyEvidence?: boolean;
+  /** Write paths relative to the generated Doctor config and its declared root. */
+  portable?: boolean;
 }
 export const SUBMISSION_FIXTURE_FILE = 'submission-fixture.json';
 
 export function writeRenderedCollection(collection: RenderedCollection | SelectedRenderedCollection, options: Readonly<CaptureWriteOptions>) {
   return writeCaptureBundle(collection, options);
+}
+
+function portablePath(path: string): string {
+  const portable = path.split(sep).join('/');
+  if (portable.includes('\\')) throw new TypeError('portable capture paths must use forward slashes');
+  return portable || '.';
 }
 
 export async function writeCaptureBundle(collection: RenderedCollection | SelectedRenderedCollection, options: Readonly<CaptureWriteOptions>,
@@ -283,18 +291,31 @@ export async function writeCaptureBundle(collection: RenderedCollection | Select
   const realRoot = await realpath(root);
   const realRel = relative(realRoot, realParent);
   if (realRel === '..' || realRel.startsWith('..\\') || realRel.startsWith('../') || isAbsolute(realRel)) throw new TypeError('capture directory resolves outside Doctor root');
+  if (options.portable !== undefined && typeof options.portable !== 'boolean') throw new TypeError('portable must be a boolean');
+  const portable = options.portable === true;
+  const actualDirectory = join(realParent, basename(directory));
+  const outputPath = (file: string) => portable ? portablePath(relative(realRoot, join(actualDirectory, file))) : join(rel, file);
+  const inputs = options.inputs.map((input) => {
+    if (!portable) return { ...input };
+    const path = portablePath(relative(root, resolve(root, input.path)));
+    if (path === '..' || path.startsWith('../') || isAbsolute(path)) throw new TypeError('portable capture inputs must stay inside Doctor root');
+    return { ...input, path };
+  });
   if (options.verifyEvidence && collection.format !== 'typehtml-rendered-snapshots/2') throw new TypeError('Doctor evidence requires redacted capture metadata');
   const documents = collection.snapshots.map((snapshot): DoctorDocumentConfig => {
     if (!CAPTURE_STATE_ID.test(snapshot.id) || snapshot.document.path !== `${snapshot.id}.html`) throw new TypeError('invalid captured snapshot filename');
-    const document = { ...snapshot.document, path: join(rel, snapshot.document.path) };
+    const document = { ...snapshot.document, path: outputPath(snapshot.document.path) };
     if (!options.verifyEvidence || collection.format !== 'typehtml-rendered-snapshots/2' || !('capture' in snapshot)) return document;
     return { ...document, captureEvidence: {
-      metadata: join(rel, 'capture-metadata.json'), stateId: snapshot.id, expectedStatus: snapshot.capture.httpStatus,
+      metadata: outputPath('capture-metadata.json'), stateId: snapshot.id, expectedStatus: snapshot.capture.httpStatus,
       redactFields: collection.redactedFields.filter((field) => field !== '_bc_csrf' && field !== '_bc_request'), required: false,
     } };
   });
   const config: DoctorConfig = {
-    format: 'boundary-doctor/0.5-draft', root, inputs: options.inputs.map((input) => ({ ...input })),
+    format: 'boundary-doctor/0.5-draft',
+    root: portable ? portablePath(relative(actualDirectory, realRoot)) : root,
+    ...(portable ? { rootRelativeTo: 'config' as const } : {}),
+    inputs,
     documents,
     releaseRequiresCompleteDeclaredBoundary: true, releaseRequiredRuleGroups: ['binding', 'target', 'supply', 'cardinality'],
   };

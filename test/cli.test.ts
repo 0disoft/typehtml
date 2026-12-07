@@ -23,7 +23,7 @@ describe('TypeHTML CLI', () => {
     expect(help.stdout).toContain('--package-source <local.tgz>');
     expect(help.stdout).toContain('--runtime bun|node');
     expect(help.stdout).toContain('--with-verify');
-    expect(help.stdout).toContain('typehtml verify --workspace <file>');
+    expect(help.stdout).toContain('typehtml verify --workspace <file> [--format json|text]');
     expect(help.stdout).toContain('--format v1|v2|v3|v4|v5');
     expect(help.stdout).toContain('does not install dependencies');
   });
@@ -37,6 +37,9 @@ describe('TypeHTML CLI', () => {
     expect(workspace.exitCode).toBe(2);
     expect(JSON.parse(workspace.stdout)).toEqual({ format: 'typehtml-verify-workspace-report/1', status: 'error', exitCode: 2,
       config: { path: '<cli>' }, projects: [], error: 'usage: typehtml verify --workspace <file>' });
+    expect(cli('verify', '--workspace', '--format', 'text')).toMatchObject({ exitCode: 2,
+      stdout: 'Verify workspace — error (exit 2)\nconfig "<cli>" — "usage: typehtml verify --workspace <file>"\n', stderr: '' });
+    expect(cli('verify', '--config', '--format', 'json')).toEqual(legacy);
   });
 
   it('adds a verification command and baselines only to an opted-in rich starter', async () => {

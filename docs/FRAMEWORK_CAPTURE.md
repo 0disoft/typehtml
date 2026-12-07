@@ -90,6 +90,27 @@ typehtml doctor --config snapshots/doctor.config.json --format json-v2
 
 This checks agreement between two local files and the Doctor config. Anyone who can change both files can recompute the digest. Evidence establishes neither the provenance of the HTTP response nor what a server would return now. A host test may pass a real GET 200 and a real POST 422 `Response` to `collectSelectedHtml` through its `render` callback. The HTTP CLI only issues GET requests. See [Doctor action coverage](DEVELOPER_TOOLS.md#check-actions-across-selected-captures) for a policy spanning both states.
 
+## Move capture evidence between checkouts
+
+With TypeHTML 0.20.0 or later, set `"portable": true` in either version of the
+HTTP capture config. In TypeScript, pass `portable: true` to
+`writeRenderedCollection`, `writeFormSubmissionFixture`, or
+`writeFormSubmissionSuite`.
+
+The generated Doctor config writes `"rootRelativeTo": "config"` with a
+relative `root`, such as `".."` for a capture directory directly inside
+the project. Doctor resolves that root from the directory containing the
+resolved config file. Projection, document, and metadata paths use forward
+slashes and are relative to that root. Capture writers default to the
+existing absolute-root format. Existing hand-written Doctor configs keep
+their root resolution rules.
+
+Keep the project layout intact when moving the evidence. Copy the snapshots,
+metadata, and any submission report together with the source manifests,
+generated projections, and verification inputs. Use project-relative paths
+in the verification config as well. In workspace mode the resolved inputs
+must stay inside the declared app root.
+
 ## Run actual framework SSR verification
 
 ```sh

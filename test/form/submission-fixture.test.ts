@@ -7,6 +7,7 @@ import { generateFiles } from '../../src/generate.ts';
 import { createFormRequest, runFormSubmissionFixture, runFormSubmissionSuite, trackFixtureUploads,
   writeFormSubmissionFixture, writeFormSubmissionSuite, type FormSubmissionSuiteOptions } from '../../src/testing/index.ts';
 import { verifyProject } from '../../src/verify.ts';
+import { formatVerifyText } from '../../src/verify-format.ts';
 import { verifyWorkspace } from '../../src/verify-workspace.ts';
 
 const origin = 'https://fixture.test';
@@ -193,10 +194,11 @@ test('named submissions resolve reordered buttons, track uploads, redact evidenc
       await writeFile(contractPath, JSON.stringify(schemaFormWireManifest(action)));
       await generateFiles({ contractPath, outDir: join(root, names[index]!), rootDir: root });
     }
-    const saved = await writeFormSubmissionSuite(result, { root, directory: join(root, 'capture'),
+    const saved = await writeFormSubmissionSuite(result, { root, directory: join(root, 'capture'), portable: true,
       inputs: names.map((name) => ({ kind: 'form-projection', path: name + '/form-check.generated.json' })),
     });
     const evidence = await readFile(saved.reportPath, 'utf8');
+    expect(JSON.parse(await readFile(saved.configPath, 'utf8'))).toMatchObject({ root: '..', rootRelativeTo: 'config' });
     const html = await readFile(join(root, 'capture', 'draft-error.html'), 'utf8');
     expect(evidence + html).not.toMatch(/private.contents|private-name|private.title|local-fixture-token/);
     const states = ['final-get', 'draft-get', 'draft-error'];
@@ -234,6 +236,7 @@ test('named submissions resolve reordered buttons, track uploads, redact evidenc
     expect('report' in workspaceProject && workspaceProject.report.steps.at(-1)).toMatchObject({
       kind: 'submission-suite', exitCode: 3, result: { reason: 'scenario-missing', scenarioId: 'draft' },
     });
+    expect(formatVerifyText(workspace)).toContain('submission-suite[0] — incomplete (exit 3)\n    scenario "draft" — scenario-missing');
     const tampered = JSON.parse(evidence);
     tampered.scenarios[1].steps[1].sha256 = 'a'.repeat(64);
     await writeFile(saved.reportPath, JSON.stringify(tampered));

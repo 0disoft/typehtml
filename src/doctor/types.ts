@@ -188,6 +188,7 @@ export interface DoctorInputConfig {
 export interface DoctorConfig {
   readonly format: 'boundary-doctor/0.5-draft';
   readonly root: string;
+  readonly rootRelativeTo?: 'config';
   readonly inputs: readonly DoctorInputConfig[];
   readonly documents: readonly DoctorDocumentConfig[];
   readonly releaseRequiresCompleteDeclaredBoundary: boolean;

@@ -15,7 +15,7 @@ const dirs: string[] = [];
 afterEach(async () => { for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true }); });
 const validHtml = '<form id="form" method="post" action="/send"><textarea name="name"></textarea><input type="hidden" name="_bc_csrf"><button>Send</button></form>';
 
-async function fixture() {
+async function fixture(portable = false) {
   const root = await mkdtemp(join(tmpdir(), 'typehtml-devtools-')); dirs.push(root);
   const form = defineForm({ id: 'test.send', path: '/send', input: { type: 'object', additionalProperties: false, required: ['name'], properties: { name: { type: 'string' } } },
     output: { type: 'object', additionalProperties: false, required: ['status'], properties: { status: { type: 'string' } } } });
@@ -25,7 +25,8 @@ async function fixture() {
   const collection = await collectRenderedHtml({ allowedOrigins: ['https://example.test'], selections: [{ id: 'initial', url: 'https://example.test/form', bindings: [
     { formId: 'form', actionId: form.id, required: true, submitterPolicy: 'enumerate-native', constraintMismatchSeverity: 'warning' },
   ] }], render: () => validHtml });
-  const result = await writeRenderedCollection(collection, { directory: join(root, 'snapshots'), root, inputs: [{ kind: 'form-projection', path: 'projection.json' }] });
+  const result = await writeRenderedCollection(collection, { directory: join(root, 'snapshots'), root,
+    inputs: [{ kind: 'form-projection', path: 'projection.json' }], portable });
   return { root, configPath: result.configPath, htmlPath: join(root, 'snapshots/initial.html') };
 }
 
@@ -70,10 +71,11 @@ describe('Doctor development integrations', () => {
       const origin = `http://127.0.0.1:${server.port}`;
       const manifestPath = join(root, 'capture.json');
       const directory = join(root, 'live-snapshots');
-      await writeFile(manifestPath, JSON.stringify({ format: 'typehtml-capture/1', root,
+      const manifest = { format: 'typehtml-capture/1', root,
         allowedOrigins: [origin], inputs: [{ kind: 'form-projection', path: 'projection.json' }],
         selections: [{ id: 'live', url: `${origin}/form`, bindings: [{ formId: 'form', actionId: 'test.send' }] }],
-      }));
+      };
+      await writeFile(manifestPath, JSON.stringify(manifest));
       const cli = resolve(import.meta.dir, '../../src/cli.ts');
       const execute = async (...args: string[]) => {
         const process = Bun.spawn([Bun.which('bun')!, cli, ...args], { stdout: 'pipe', stderr: 'pipe' });
@@ -94,7 +96,38 @@ describe('Doctor development integrations', () => {
       expect(sarif.runs[0].properties.scope.documents).toBe(1);
       expect(sarif.runs[0].properties.scope.paths).toBe(1);
       expect(sarif.runs[0].properties.applicationCompleteness).toBe('not-evaluated');
+      expect(JSON.parse(await readFile(result.configPath, 'utf8'))).toMatchObject({ root });
+
+      await writeFile(manifestPath, JSON.stringify({ ...manifest, portable: true }));
+      const portable = await execute('capture', '--config', manifestPath, '--out-dir', join(root, 'portable'));
+      expect(portable.exitCode).toBe(0);
+      const configPath = JSON.parse(portable.stdout).configPath;
+      expect(JSON.parse(await readFile(configPath, 'utf8'))).toMatchObject({
+        root: '..', rootRelativeTo: 'config', documents: [{ path: 'portable/live.html' }],
+      });
+      expect((await execute('doctor', '--config', configPath)).exitCode).toBe(0);
+
+      await writeFile(manifestPath, JSON.stringify({ ...manifest, portable: 'yes' }));
+      const invalid = await execute('capture', '--config', manifestPath, '--out-dir', join(root, 'invalid'));
+      expect(invalid.exitCode).toBe(2);
+      expect(JSON.parse(invalid.stdout)).toMatchObject({ status: 'error', message: 'portable must be a boolean' });
     } finally { await server.stop(true); }
+  });
+
+  test('watch can recover a portable config when its projection is initially missing', async () => {
+    const { root, configPath } = await fixture(true);
+    const path = join(root, 'projection.json');
+    const original = await readFile(path);
+    await rm(path);
+    const codes: number[] = [];
+    await watchDoctor(configPath, {
+      signal: AbortSignal.timeout(5000), intervalMs: 10, maxRuns: 2,
+      onReport: async ({ exitCode }) => {
+        codes.push(exitCode);
+        if (codes.length === 1) await writeFile(path, original);
+      },
+    });
+    expect(codes).toEqual([2, 0]);
   });
 
   test('managed watch detects selected document changes without overlapping analyses', async () => {

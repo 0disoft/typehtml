@@ -16,6 +16,8 @@ function report(exitCode: ExitCode, config: ConfigInput, projects: ProjectResult
     ...(error === undefined ? {} : { error }) };
 }
 
+export type VerifyWorkspaceReport = ReturnType<typeof report>;
+
 export function verifyWorkspaceUsageError() {
   return report(2, { path: '<cli>' }, [], 'usage: typehtml verify --workspace <file>');
 }

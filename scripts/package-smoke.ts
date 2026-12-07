@@ -1,6 +1,6 @@
 import { createServer } from 'node:net';
 import { createHash } from 'node:crypto';
-import { access, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { access, copyFile, cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -253,6 +253,37 @@ async function checkCapturedStarter(
   expect(risk.format === 'typehtml-form-diff/5' && risk.status === 'unknown' &&
     risk.changes[0]?.replay.reason === 'out-of-scope', 'installed v5 comparison did not return its unknown reason and any-risk exit');
   checks.push(`standalone rich ${runtime}: installed workspace verification and v5 replay diagnostics`);
+
+  const workspaceAppPath = join(directory, 'workspace-app.json');
+  const workspaceApp = JSON.parse(await readFile(workspaceAppPath, 'utf8'));
+  workspaceApp.comparisons[0].failOn = 'any-risk';
+  await writeFile(workspaceAppPath, JSON.stringify(workspaceApp));
+  const summary = await run('installed verify text summary', [runtime === 'bun' ? bun : node!, cli,
+    'verify', '--workspace', 'verify.workspace.json', '--format', 'text'], directory, 90_000, 1);
+  expect(summary.startsWith('Verify workspace — failed (exit 1)\nproject "diagnostic" — failed (exit 1)\n')
+    && summary.includes('comparison "greeting" — failed (exit 1)')
+    && summary.includes('"/id" — wire unknown, decoded shape unchanged, replay out-of-scope')
+    && summary.endsWith('project "legacy" — passed (exit 0)'), 'installed summary lost project identity, named step or replay reason');
+  checks.push(`standalone rich ${runtime}: installed text summary preserves app and comparison failure details`);
+
+  const portable = await installed.writeRenderedCollection(collection, {
+    root: directory, directory: join(directory, 'portable-capture'), inputs: config.inputs, verifyEvidence: true, portable: true,
+  });
+  const moved = join(directory, 'relocated evidence');
+  await mkdir(moved);
+  await cp(dirname(portable.configPath), join(moved, 'portable-capture'), { recursive: true });
+  for (const [source, generated] of forms) {
+    await cp(join(directory, generated), join(moved, generated), { recursive: true });
+    for (const file of [source, `baseline-${source}`]) await copyFile(join(directory, file), join(moved, file));
+  }
+  const movedConfig = join(moved, 'verify.json');
+  await writeFile(movedConfig, JSON.stringify({ ...namedConfig, doctor: { ...namedConfig.doctor, config: 'portable-capture/doctor.config.json' } }));
+  const movedReport = JSON.parse(await run('installed verify on a relocated bundle', [runtime === 'bun' ? bun : node!, cli,
+    'verify', '--config', movedConfig], directory));
+  expect(portable.config.root === '..' && portable.config.rootRelativeTo === 'config'
+    && movedReport.exitCode === 0 && movedReport.links.length === 4
+    && movedReport.links.every(({ status }: { status: string }) => status === 'verified'), 'installed verify did not link relocated capture evidence');
+  checks.push(`standalone rich ${runtime}: installed verify links portable capture from a different root`);
 }
 
 async function checkStarterVerify(directory: string, runtime: 'bun' | 'node', cli: string): Promise<void> {
