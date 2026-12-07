@@ -4,7 +4,7 @@ import type { DefinedSchemaForm } from './schema-form.ts';
 import { getSchemaFieldId, getSchemaFieldProps } from './schema-field-props.ts';
 import { createFormState, renderErrorSummary, renderFieldErrors, type FormState } from './state.ts';
 import { getActiveTransportFields, getActiveTransportRows, getPreparedFormTransport, resolveTransportField } from './transport.ts';
-import { validateFormAddress } from './form-options.ts';
+import { validateNativeFormActions, type NativeFormAction } from './native-actions.ts';
 import { prepareNativeCollectionRows, type NativeCollectionKeyInput, type NativeCollectionRows } from './native-rows.ts';
 
 export { focusNativeErrorSummary } from './focus.ts';
@@ -35,12 +35,7 @@ export interface NativeFormOptions extends NativeFieldsOptions {
   readonly summaryId?: string;
   readonly summaryAutofocus?: boolean;
   /** Fixed same-origin form actions. The primary button remains first in document order. */
-  readonly additionalActions?: readonly Readonly<{
-    form: Pick<DefinedSchemaForm, 'id' | 'path' | 'multipart' | 'protocol'>;
-    label: string;
-    /** Skip browser constraint validation for this button. Server validation still applies. */
-    formNoValidate?: boolean;
-  }>[];
+  readonly additionalActions?: readonly NativeFormAction[];
 }
 
 function textarea(props: HtmlAttributes, value: string): string {
@@ -196,16 +191,8 @@ export function renderNativeForm(form: DefinedSchemaForm, csrfToken: string, opt
   const summary = renderNativeErrorSummary(state, { title: options.summaryTitle, id: options.summaryId, autofocus: options.summaryAutofocus,
     fieldId: (name) => options.fields?.[name]?.id ?? fieldId(name) });
   const additional = options.additionalActions ?? [];
-  if (additional.length > 7) throw new TypeError('a form supports at most seven additional actions');
-  const paths = new Set([form.path]);
-  const ids = new Set([form.id]);
+  validateNativeFormActions(form, additional);
   const buttons = additional.map(({ form: target, label, formNoValidate }) => {
-    validateFormAddress(target);
-    if (paths.has(target.path) || ids.has(target.id)) throw new TypeError('native form actions must have distinct paths and IDs');
-    if (target.protocol?.requestKey !== form.protocol?.requestKey) throw new TypeError('native actions sharing a form must agree on request-key fields');
-    if (formNoValidate !== undefined && typeof formNoValidate !== 'boolean') throw new TypeError('formNoValidate must be a boolean');
-    paths.add(target.path);
-    ids.add(target.id);
     return `<button${renderAttributes({ type: 'submit', formaction: target.path, formmethod: 'post',
       formenctype: target.multipart === undefined ? 'application/x-www-form-urlencoded' : 'multipart/form-data',
       formnovalidate: formNoValidate,

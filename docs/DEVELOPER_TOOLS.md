@@ -167,6 +167,44 @@ through `redactFields`. The suite never writes request bodies or file contents
 as evidence. Generate a working example with
 `typehtml init <directory> --profile rich --with-scenarios`.
 
+#### Verify rejected submissions
+
+Set `format: 'typehtml-submission-fixture/3'` on
+`runFormSubmissionSuite` to include rejection scenarios alongside the
+existing correction and redirect cases. A rejection scenario runs the initial
+GET and one POST. Choose HTTP 403 or 409 and supply the POST data through
+`rejected.entries` and optional `rejected.files`.
+
+```ts
+const suite = await runFormSubmissionSuite({
+  format: 'typehtml-submission-fixture/3',
+  handler,
+  scenarios: [{
+    id: 'duplicate-order',
+    formId: actions.binding.formId,
+    action: checkout,
+    submitter: 'primary',
+    initial: { id: 'checkout-get', path: '/checkout', bindings: [actions.binding] },
+    rejected: {
+      expectedStatus: 409,
+      entries: [['product', 'sample']],
+      capture: { id: 'checkout-conflict', bindings: [actions.binding] },
+    },
+  }],
+});
+```
+
+Omit `capture` for a status-only check. A captured page must still render the
+selected form and native action so Doctor can link it to the same contract.
+For multipart cases with a tracker, the suite checks disposal of all handles
+opened before rejection. An early rejection may open zero handles.
+
+Use `typehtml-verify/3` to check saved rejection evidence. Set a required
+scenario's `statuses` to `[200, 403]` or `[200, 409]`, and set
+`requireRejectionCapture` to `true` when CI must verify the redacted POST page.
+Include that capture state in `doctor.states` and link its form actions
+through `contracts`.
+
 ## Reuse English and Korean validation messages
 
 `createFormMessages(locale, { fields?, labels? })` provides plain-text messages

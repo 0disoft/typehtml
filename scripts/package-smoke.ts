@@ -96,9 +96,11 @@ async function consumer(directory: string, manager: 'npm' | 'bun'): Promise<void
   }
   await writeFile(join(directory, 'submission-fixture.mjs'), await readFile(join(root, 'scripts/probes/submission-fixture.mjs'), 'utf8'));
   for (const [runtime, executable] of [['node', node], ['bun', bun]] as const) {
-    expect(JSON.parse(await run(`${manager}/${runtime} submission fixture`, [executable!, 'submission-fixture.mjs'], directory)).passed === true,
-      `${manager}/${runtime}: installed submission fixture mismatch`);
+    const submission = JSON.parse(await run(`${manager}/${runtime} submission fixture`, [executable!, 'submission-fixture.mjs'], directory));
+    expect(submission.passed === true, `${manager}/${runtime}: installed submission fixture mismatch`);
     checks.push(`${manager}/${runtime}: multipart 200/422/303 fixture, action and cleanup failures, saved verify linkage`);
+    expect(submission.rejectionEvidence === true, `${manager}/${runtime}: installed rejection suite mismatch`);
+    checks.push(`${manager}/${runtime}: status-only 403, captured 409 and named evidence links`);
   }
   for (const document of ['UPLOADS.md', 'FORM_UX.md', 'FRAMEWORK_CAPTURE.md']) await access(join(installed, 'docs', document));
   await writeFile(join(directory, 'reference.mjs'), REFERENCE_PROBE);
@@ -228,7 +230,7 @@ async function checkStarterVerify(directory: string, runtime: 'bun' | 'node', cl
   const verify = runtime === 'bun' ? [bun, 'run', '--silent', 'verify'] : [node!, 'build/verify.js'];
   const result = JSON.parse(await run('standalone verify script', verify, directory));
   const suite = result.steps.at(-1);
-  expect(result.exitCode === 0 && result.format === 'typehtml-verify-report/2'
+  expect(result.exitCode === 0 && result.format === 'typehtml-verify-report/3'
     && result.links.length === 8 && result.links.every(({ status }: { status: string }) => status === 'verified')
     && suite?.kind === 'submission-suite' && suite.result.status === 'verified'
     && JSON.stringify(suite.result.scenarios.map(({ id }: { id: string }) => id)) === '["final","preview"]'

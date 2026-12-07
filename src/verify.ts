@@ -106,7 +106,7 @@ export async function verifyProject(configPath: string) {
         await step('submission', (input) => inspectSubmissionFixture(selected.root, path, captures, actions, input), index);
       }
       for (const [index, { path, required }] of selected.suites.entries()) {
-        await step('submission-suite', (input) => inspectSubmissionSuite(selected.root, path, required, captures, actions, input), index);
+        await step('submission-suite', (input) => inspectSubmissionSuite(selected.root, path, required, captures, actions, input, version === 3), index);
       }
     }
     if (changed.size > 0) return report(2, config, steps, `Inputs changed during verification: ${JSON.stringify([...changed].sort())}`, links, version);

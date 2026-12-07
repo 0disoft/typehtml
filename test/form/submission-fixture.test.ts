@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createSchemaFormHandler, createTemporaryUploadStore, defineNativeFormView, defineSchemaForm, schemaFormWireManifest } from '../../src/index.ts';
+import { createSchemaFormHandler, createTemporaryUploadStore, defineNativeFormActions, defineNativeFormView, defineSchemaForm, FormHttpError, schemaFormWireManifest } from '../../src/index.ts';
 import { generateFiles } from '../../src/generate.ts';
 import { createFormRequest, runFormSubmissionFixture, runFormSubmissionSuite, trackFixtureUploads,
   writeFormSubmissionFixture, writeFormSubmissionSuite, type FormSubmissionSuiteOptions } from '../../src/testing/index.ts';
@@ -262,3 +262,83 @@ test('a named target fails before posting when multiple enabled buttons resolve 
   ] });
   expect(posts).toBe(0);
 });
+
+test('suite /3 verifies status-only 403 and redacted 409 evidence with upload cleanup', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'typehtml-submission-rejection-'));
+  try {
+    const uploads = trackFixtureUploads();
+    const actions = defineNativeFormActions(primary, { additionalActions: [{ form: draft, label: 'Draft', formNoValidate: true }] });
+    const view = defineNativeFormView(primary, actions.viewOptions);
+    const common = { allowedOrigins: [origin], uploadStore: uploads.store, csrfToken: () => token, authenticate: () => ({}), authorize: () => true,
+      project: (value: unknown) => value, success: () => ({ location: '/done' }) };
+    let deniedExecutions = 0;
+    const denied = createSchemaFormHandler(primary, { ...common, verifyCsrf: () => false, execute: () => { deniedExecutions++; return 'unexpected'; } });
+    const conflict = createSchemaFormHandler(draft, { ...common, execute: () => { throw new FormHttpError(409, 'CONFLICT'); } });
+    const html = (status: number) => new Response(view.render(token), { status, headers: { 'content-type': 'text/html' } });
+    const submission = { entries: [['title', 'private name']] as const, files: [{ field: 'attachment', contents: new Blob(['private data']), filename: 'private.txt' }] };
+    const suite = await runFormSubmissionSuite({ format: 'typehtml-submission-fixture/3', origin, uploads, redactFields: ['title'],
+      scenarios: [
+        { id: 'denied', formId: primary.id, action: primary, submitter: 'primary',
+          initial: { path: '/edit', id: 'denied-get', bindings: [actions.binding] },
+          rejected: { ...submission, expectedStatus: 403 } },
+        { id: 'conflict', formId: primary.id, action: draft, submitter: 'secondary', skipValidation: true,
+          initial: { path: '/edit', id: 'conflict-get', bindings: [actions.binding] },
+          rejected: { ...submission, expectedStatus: 409, capture: { id: 'conflict-post', bindings: [actions.binding] } } },
+      ],
+      async handler(request) {
+        if (request.method === 'GET') return html(200);
+        if (new URL(request.url).pathname === primary.path) return denied(request);
+        const response = await conflict(request);
+        if (response.status !== 409) return response;
+        await response.body?.cancel();
+        return html(409);
+      },
+    });
+    expect(suite.report.status).toBe('passed');
+    expect(deniedExecutions).toBe(0);
+    expect(uploads.snapshot()).toEqual({ opened: 2, disposed: 2, failed: 0 });
+    expect(suite.report.scenarios[0]?.steps[1]).toEqual({ phase: 'rejected', httpStatus: 403, uploads: 1 });
+    expect(suite.report.scenarios[1]?.steps[1]).toMatchObject({ phase: 'rejected', httpStatus: 409, uploads: 1, stateId: 'conflict-post' });
+    expect(suite.collection?.snapshots.map(({ capture }) => capture.httpStatus)).toEqual([200, 200, 409]);
+    const names = ['primary', 'draft'];
+    for (const [index, action] of [primary, draft].entries()) {
+      const contractPath = join(root, names[index]! + '.json');
+      await writeFile(contractPath, JSON.stringify(schemaFormWireManifest(action)));
+      await generateFiles({ contractPath, outDir: join(root, names[index]!), rootDir: root });
+    }
+    const saved = await writeFormSubmissionSuite(suite, { root, directory: join(root, 'capture'),
+      inputs: names.map((name) => ({ kind: 'form-projection', path: name + '/form-check.generated.json' })),
+    });
+    const evidence = await readFile(saved.reportPath, 'utf8');
+    expect(evidence + await readFile(join(root, 'capture', 'conflict-post.html'), 'utf8')).not.toMatch(/private name|private data|private.txt|local-fixture-token/);
+    const states = ['denied-get', 'conflict-get', 'conflict-post'];
+    const configPath = join(root, 'verify.json');
+    const config = {
+      format: 'typehtml-verify/3', doctor: { config: saved.configPath, states },
+      generation: names.map((id) => ({ id, source: id + '.json', outDir: id })),
+      comparisons: names.map((id) => ({ id, before: id + '.json', after: id + '.json' })),
+      contracts: [primary, draft].map((action, index) => ({ generation: names[index], comparison: names[index],
+        actions: states.map((stateId) => ({ stateId, formId: primary.id, actionId: action.id })),
+      })),
+      submissionSuites: [{ path: saved.reportPath, required: [
+        { id: 'denied', formId: primary.id, actionId: primary.id, statuses: [200, 403], requireUploadCleanup: true },
+        { id: 'conflict', formId: primary.id, actionId: draft.id, statuses: [200, 409], requireUploadCleanup: true, requireRejectionCapture: true },
+      ] }],
+    };
+    await writeFile(configPath, JSON.stringify(config));
+    const verified = await verifyProject(configPath);
+    expect(verified.exitCode).toBe(0);
+    expect(verified.steps.at(-1)).toMatchObject({ kind: 'submission-suite', result: { status: 'verified' } });
+    const changed = JSON.parse(evidence);
+    changed.scenarios[1].steps[1].httpStatus = 403;
+    await writeFile(saved.reportPath, JSON.stringify(changed));
+    expect((await verifyProject(configPath)).steps.at(-1)).toMatchObject({ exitCode: 2, result: { reason: 'scenario-status-mismatch' } });
+    const absent = JSON.parse(evidence);
+    delete absent.scenarios[1].steps[1].stateId;
+    delete absent.scenarios[1].steps[1].sha256;
+    await writeFile(saved.reportPath, JSON.stringify(absent));
+    expect((await verifyProject(configPath)).steps.at(-1)).toMatchObject({
+      exitCode: 3, result: { reason: 'rejection-capture-missing', scenarioId: 'conflict' },
+    });
+  } finally { await rm(root, { recursive: true, force: true }); }
+}, 60_000);

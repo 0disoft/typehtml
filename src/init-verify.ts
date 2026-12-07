@@ -15,24 +15,25 @@ import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runFormSubmission${fixtureType}, writeFormSubmission${fixtureType}${withScenarios ? ', type FormSubmissionScenario' : ''} } from '@0disoft/typehtml/testing';
-import { createApp, origin } from './app.ts';
+import { createApp, origin${withScenarios ? ', nativeActions' : ''} } from './app.ts';
 import { wireForm } from './generated/form-definition.ts';
 import { wireForm as preview } from './generated-preview/form-definition.ts';
 
 const root = fileURLToPath(new URL('${runtime === 'node' ? '../' : './'}', import.meta.url));
-const generation = [
+${withScenarios ? NAMED_ACTIONS : `const generation = [
   { source: 'form.json', outDir: 'generated' },
   { source: 'preview.form.json', outDir: 'generated-preview' },
 ];
-${withScenarios ? '' : "const states = ['initial', 'invalid'] as const;\n"}const binding = {
+const states = ['initial', 'invalid'] as const;
+const binding = {
   formId: wireForm.id, actionId: wireForm.id, additionalActionIds: [preview.id],
   required: true, submitterPolicy: 'enumerate-native', constraintMismatchSeverity: 'warning',
-} as const;${withScenarios ? SCENARIOS : ''}
+} as const;`}
 
 async function verify(): Promise<number> {
   const app = createApp(await readFile(join(root, 'index.html'), 'utf8'));
   let sessionCookie: string | undefined;
-  const fixture = await runFormSubmission${fixtureType}({
+  const fixture = await runFormSubmission${fixtureType}({${withScenarios ? "\n    format: 'typehtml-submission-fixture/3'," : ''}
     ${selection}
     async handler(request) {
       if (request.method === 'GET') {
@@ -58,15 +59,18 @@ async function verify(): Promise<number> {
     });
     const config = join(workspace, 'verify.json');
     await writeFile(config, JSON.stringify({
-      format: 'typehtml-verify/2', root: '..', generation,
-      comparisons: generation.map(({ source }) => ({
+      format: 'typehtml-verify/${withScenarios ? '3' : '2'}', root: '..', generation,
+      comparisons: generation.map(({ source${withScenarios ? ', id' : ''} }) => ({${withScenarios ? '\n        id,' : ''}
         before: 'baselines/' + source, after: source, failOn: 'any-risk', profile: '${withScenarios ? 'v4' : 'v3'}',
       })),
       doctor: { config: saved.configPath, states },
-      contracts: [wireForm, preview].map(({ id }, index) => ({
+      ${withScenarios ? `contracts: targets.map(({ action, outDir }) => ({
+        generation: outDir, comparison: outDir,
+        actions: states.map((stateId) => ({ stateId, formId: binding.formId, actionId: action.id })),
+      })),` : `contracts: [wireForm, preview].map(({ id }, index) => ({
         generation: index, comparison: index,
         actions: states.map((stateId) => ({ stateId, formId: wireForm.id, actionId: id })),
-      })),
+      })),`}
       ${withScenarios ? `submissionSuites: [{ path: saved.reportPath,
         required: scenarios.map(({ id, formId, action }) => ({ id, formId, actionId: action.id, statuses: [200, 422, 303] })),
       }],` : 'submissionFixtures: [saved.reportPath],'}
@@ -87,12 +91,15 @@ process.exitCode = await verify();
 `;
 }
 
-const SCENARIOS = `
-const scenarios: FormSubmissionScenario[] = ([
-  { id: 'final', action: wireForm, submitter: 'primary', skipValidation: false },
-  { id: 'preview', action: preview, submitter: 'secondary', skipValidation: true },
-] as const).map(({ id, action, submitter, skipValidation }) => ({
-  id, action, submitter, skipValidation, formId: wireForm.id,
+const NAMED_ACTIONS = `const { binding, viewOptions } = nativeActions;
+const targets = [
+  { id: 'final', action: wireForm, submitter: 'primary', source: 'form.json', outDir: 'generated' },
+  { id: 'preview', action: preview, submitter: 'secondary', source: 'preview.form.json', outDir: 'generated-preview' },
+] as const;
+const generation = targets.map(({ source, outDir }) => ({ id: outDir, source, outDir }));
+const scenarios: FormSubmissionScenario[] = targets.map(({ id, action, submitter }) => ({
+  id, action, submitter, formId: binding.formId,
+  skipValidation: viewOptions.additionalActions.find(({ form }) => form.id === action.id)?.formNoValidate ?? false,
   initial: { id: id + '-initial', path: '/', bindings: [binding] },
   invalid: { id: id + '-invalid', entries: [['contact.name', ''], ['quantity', '2']], bindings: [binding] },
   corrected: {

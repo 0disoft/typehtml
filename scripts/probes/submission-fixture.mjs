@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { createSchemaFormHandler, createTemporaryUploadStore, defineNativeFormView, defineSchemaForm, schemaFormWireManifest } from '@0disoft/typehtml';
-import { runFormSubmissionFixture, trackFixtureUploads, writeFormSubmissionFixture } from '@0disoft/typehtml/testing';
+import { createSchemaFormHandler, createTemporaryUploadStore, defineNativeFormActions, defineNativeFormView, defineSchemaForm, schemaFormWireManifest } from '@0disoft/typehtml';
+import { runFormSubmissionFixture, runFormSubmissionSuite, trackFixtureUploads, writeFormSubmissionFixture, writeFormSubmissionSuite } from '@0disoft/typehtml/testing';
 
 const origin = 'https://fixture.test';
 const csrf = 'unpersisted-fixture-csrf';
@@ -93,4 +93,44 @@ await writeFile(join(auditRoot, 'verify.json'), JSON.stringify({
 const verification = command(['verify', '--config', 'verify.json']);
 assert.equal(verification.steps.at(-1)?.kind, 'submission');
 assert.equal(verification.steps.at(-1)?.result.status, 'verified');
-console.log(JSON.stringify({ passed: true }));
+
+const description = defineNativeFormActions(save, { additionalActions: [{ form: preview, label: 'Preview' }] });
+const rejectionView = defineNativeFormView(save, description.viewOptions);
+const rejectionUploads = trackFixtureUploads(baseStore);
+const html = (status) => new Response(rejectionView.render(csrf), { status, headers: { 'content-type': 'text/html' } });
+const rejections = await runFormSubmissionSuite({
+  format: 'typehtml-submission-fixture/3', origin, uploads: rejectionUploads,
+  scenarios: [403, 409].map((status) => ({
+    id: `rejection-${status}`, formId: save.id, action: status === 403 ? save : preview,
+    submitter: status === 403 ? 'primary' : 'secondary',
+    initial: { path: '/edit', id: `get-${status}`, bindings: [description.binding] },
+    rejected: { expectedStatus: status, entries: [['title', 'synthetic']], files,
+      ...(status === 409 ? { capture: { id: 'conflict-post', bindings: [description.binding] } } : {}) },
+  })),
+  handler(request) {
+    if (request.method === 'GET') return html(200);
+    if (new URL(request.url).pathname === save.path) return new Response('denied', { status: 403 });
+    return html(409);
+  },
+});
+assert.deepEqual(rejections.report.scenarios.map(({ steps }) => steps.map(({ httpStatus, uploads }) => [httpStatus, uploads])),
+  [[[200, undefined], [403, 0]], [[200, undefined], [409, 0]]]);
+const rejectionStates = ['get-403', 'get-409', 'conflict-post'];
+const rejectionEvidence = await writeFormSubmissionSuite(rejections, { root: auditRoot, directory: join(auditRoot, 'rejections'),
+  inputs: actions.map((_, index) => ({ kind: 'form-projection', path: `generated-${index}/form-check.generated.json` })),
+});
+await writeFile(join(auditRoot, 'verify.json'), JSON.stringify({
+  format: 'typehtml-verify/3', doctor: { config: rejectionEvidence.configPath, states: rejectionStates },
+  generation: actions.map((_, index) => ({ id: `step-${index}`, source: `form-${index}.json`, outDir: `generated-${index}` })),
+  comparisons: actions.map((_, index) => ({ id: `step-${index}`, before: `form-${index}.json`, after: `form-${index}.json` })),
+  contracts: actions.map((action, index) => ({ generation: `step-${index}`, comparison: `step-${index}`,
+    actions: rejectionStates.map((stateId) => ({ stateId, formId: save.id, actionId: action.id })),
+  })),
+  submissionSuites: [{ path: rejectionEvidence.reportPath, required: [403, 409].map((status, index) => ({
+    id: `rejection-${status}`, formId: save.id, actionId: actions[index].id, statuses: [200, status],
+    requireUploadCleanup: true, requireRejectionCapture: status === 409,
+  })) }],
+}));
+const rejectionReport = command(['verify', '--config', 'verify.json']);
+assert.equal(rejectionReport.steps.at(-1)?.result.status, 'verified');
+console.log(JSON.stringify({ passed: true, rejectionEvidence: true }));

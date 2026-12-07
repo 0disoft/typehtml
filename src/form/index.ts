@@ -9,6 +9,7 @@ export * from './attributes.ts';
 export * from './state.ts';
 export * from './submission.ts';
 export * from './native-render.ts';
+export { defineNativeFormActions, type NativeFormAction, type NativeFormActionTarget, type NativeFormActions, type NativeFormActionOptions } from './native-actions.ts';
 export { defineNativeFormView, type NativeFormView, type NativeFormViewOptions } from './native-view.ts';
 export { prepareNativeCollectionRows, type NativeCollectionRows, type NativeCollectionKeyInput,
   type PreparedNativeCollectionRow, type PreparedNativeCollectionRows } from './native-rows.ts';

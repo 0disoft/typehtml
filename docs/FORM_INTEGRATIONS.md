@@ -273,6 +273,28 @@ alternative IDs in the same document binding. `enumerate-native` verifies
 each selected submitter and flags declared paths without a native POST.
 `implicit-only` follows the first native submitter in document order.
 
+Use `defineNativeFormActions` when the same action list drives a view and a
+Doctor capture. Pass `viewOptions` to the native view and use `binding` in the
+selected state's `bindings`. The helper uses the primary action ID as the
+rendered form ID and enumerates its native actions in Doctor.
+
+```ts
+const actions = defineNativeFormActions(checkout, {
+  additionalActions: [{ form: saveDraft, label: 'Save draft', formNoValidate: true }],
+});
+const view = defineNativeFormView(checkout, { ...actions.viewOptions, submitLabel: 'Place order' });
+const selection = {
+  id: 'checkout-initial',
+  url: 'https://shop.example/checkout',
+  expectedStatus: 200,
+  bindings: [actions.binding],
+};
+```
+
+Import both helpers from `@0disoft/typehtml`. Register the handlers for each
+fixed POST path and include those actions' generated projections in the
+Doctor configuration.
+
 ## Framework bridges
 
 To verify the packed package against real Next.js and SvelteKit Node production

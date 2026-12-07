@@ -1,12 +1,32 @@
 import { expect, test } from 'bun:test';
 import { z } from 'zod';
-import { createSchemaFormHandler, defineNativeFormView, defineSchemaForm } from '../../src/index.ts';
+import { createSchemaFormHandler, defineNativeFormActions, defineNativeFormView, defineSchemaForm } from '../../src/index.ts';
 import { findSubmitters, parseHtmlDocument, resolveEffectiveTarget } from '../../src/doctor/html.ts';
 
 const origin = 'https://forms.test';
 const define = (id: string, path: string) => defineSchemaForm({
   id, path, fields: { name: { type: 'string', required: true } }, protocol: { requestKey: 'required' },
   input: z.object({ name: z.string().trim().min(1, 'Enter a name') }), output: z.string(),
+});
+
+test('one native action declaration supplies view targets and the Doctor binding', () => {
+  const primary = define('profile.save', '/save');
+  const draft = define('profile.draft', '/draft');
+  const preview = define('profile.preview', '/preview');
+  const entries = [{ form: draft, label: 'Draft', formNoValidate: true }, { form: preview, label: 'Preview', formNoValidate: false }];
+  const { viewOptions, binding } = defineNativeFormActions(primary, { additionalActions: entries });
+  entries.reverse();
+  entries[1]!.formNoValidate = false;
+  expect(binding).toEqual({ formId: primary.id, actionId: primary.id, additionalActionIds: [draft.id, preview.id],
+    required: true, submitterPolicy: 'enumerate-native', constraintMismatchSeverity: 'warning' });
+  const view = defineNativeFormView(primary, viewOptions);
+  const [form] = parseHtmlDocument(view.render('fixture'), origin + '/edit').forms;
+  expect(findSubmitters(form!).map((button) => {
+    const { target } = resolveEffectiveTarget(form!, button);
+    return [target?.url.pathname, target?.skipValidation];
+  })).toEqual([['/save', false], ['/draft', true], ['/preview', false]]);
+  expect(() => defineNativeFormActions(primary, { additionalActions: [entries[0]!, entries[0]!] })).toThrow('distinct paths and IDs');
+  expect(defineNativeFormActions(primary).binding.additionalActionIds).toBeUndefined();
 });
 
 test('only the opted-in secondary button skips browser validation and the server still validates', async () => {

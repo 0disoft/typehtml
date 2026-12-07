@@ -68,7 +68,7 @@ Maintainers can also build an installable npm tarball from the public source rep
 # Run from the TypeHTML repository.
 bun install
 bun run pack
-node dist/cli.js init ../my-typehtml-app --package-manager bun --package-source artifacts/0disoft-typehtml-0.17.0.tgz
+node dist/cli.js init ../my-typehtml-app --package-manager bun --package-source artifacts/0disoft-typehtml-0.18.0.tgz
 ```
 
 The package artifact is copied into the generated project automatically:
@@ -85,7 +85,7 @@ For npm installation:
 
 ```sh
 # Run the initializer from the built TypeHTML checkout.
-node dist/cli.js init ../my-typehtml-app --runtime node --package-manager npm --package-source artifacts/0disoft-typehtml-0.17.0.tgz
+node dist/cli.js init ../my-typehtml-app --runtime node --package-manager npm --package-source artifacts/0disoft-typehtml-0.18.0.tgz
 cd ../my-typehtml-app
 npm install
 npm run generate
@@ -111,7 +111,7 @@ To check both final submission and preview in CI, pass
 from its local archive, run `bun run pack` and then:
 
 ```sh
-node dist/cli.js init ../verified-app --profile rich --with-scenarios --runtime node --package-manager npm --package-source artifacts/0disoft-typehtml-0.17.0.tgz
+node dist/cli.js init ../verified-app --profile rich --with-scenarios --runtime node --package-manager npm --package-source artifacts/0disoft-typehtml-0.18.0.tgz
 cd ../verified-app
 npm install
 npm run generate
@@ -124,7 +124,7 @@ script exercises each action with an initial 200, an invalid 422, and a
 corrected 303 directly against the generated app. Preview skips browser
 validation and still receives a 422 from the server for invalid input. The script writes temporary redacted
 captures, checks them alongside generated files and wire baselines with
-`typehtml-verify/2`, then removes the temporary files. It returns the gate's
+`typehtml-verify/3`, then removes the temporary files. It returns the gate's
 exit code and needs no running server.
 
 `--profile rich --with-verify` remains available in the CLI and starter-kit

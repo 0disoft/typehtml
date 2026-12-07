@@ -2,5 +2,7 @@ export * from './request.ts';
 export { runFormSubmissionFixture, writeFormSubmissionFixture, trackFixtureUploads,
   type FormSubmissionFixture, type FormSubmissionFixtureOptions, type FixtureUploadTracker } from './submission-fixture.ts';
 export { runFormSubmissionSuite, writeFormSubmissionSuite,
-  type FormSubmissionScenario, type FormSubmissionSuite, type FormSubmissionSuiteOptions } from './submission-fixture.ts';
-export type { FormSubmissionReport, FormSubmissionSuiteReport } from './submission-report.ts';
+  type FormSubmissionScenario, type FormSubmissionSuite, type FormSubmissionSuiteOptions,
+  type FormSubmissionRejection, type FormSubmissionScenarioV3, type FormSubmissionSuiteV3, type FormSubmissionSuiteOptionsV3 } from './submission-fixture.ts';
+export type { FormSubmissionReport, FormSubmissionSuiteReport, FormSubmissionSuiteReportV3 } from './submission-report.ts';
+export type { SubmissionRejectionStatus } from './submission-steps.ts';

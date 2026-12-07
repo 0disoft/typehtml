@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, open, readdir, rename, rm, rmdir, writeFile, lstat } fr
 import { basename, dirname, resolve } from 'node:path';
 import { VERSION } from './version.ts';
 import { bindSchemaForm } from './form/schema-form.ts';
+import { defineNativeFormActions } from './form/native-actions.ts';
 import { defineNativeFormView } from './form/native-view.ts';
 import { createFormState } from './form/state.ts';
 import { defineWireForm, WIRE_FORM_FORMAT } from './form/wire-manifest.ts';
@@ -164,7 +165,10 @@ function starterFiles(directory: string, packageManager: PackageManager, runtime
       { kind: 'form-projection', path: 'generated/form-check.generated.json' },
       ...(rich ? [{ kind: 'form-projection', path: 'generated-preview/form-check.generated.json' }] : []),
     ], documents: [{
-      path: 'index.html', documentUrl: 'http://127.0.0.1:3000/', sourceKind: 'template-snapshot', executionAssumption: 'native-no-script-by-example', bindings: [{
+      path: 'index.html', documentUrl: 'http://127.0.0.1:3000/', sourceKind: 'template-snapshot', executionAssumption: 'native-no-script-by-example',
+      bindings: [withScenarios ? defineNativeFormActions(RICH_MANIFEST, {
+        additionalActions: [{ form: RICH_PREVIEW, label: 'Preview greeting', formNoValidate: true }],
+      }).binding : {
         formId: rich ? RICH_MANIFEST.id : 'greeting', actionId: 'greeting.create', required: true, submitterPolicy: 'enumerate-native', constraintMismatchSeverity: 'warning',
         ...(rich ? { additionalActionIds: [RICH_PREVIEW.id] } : {}),
       }],
@@ -211,7 +215,9 @@ function richSnapshot(withScenarios: boolean): string {
   const preview = bindSchemaForm(defineWireForm(RICH_PREVIEW), { input: identity, output: identity });
   const view = defineNativeFormView(form, {
     fields: RICH_LABELS, submitLabel: 'Send greeting',
-    additionalActions: [{ form: preview, label: 'Preview greeting', ...(withScenarios ? { formNoValidate: true } : {}) }],
+    ...(withScenarios ? defineNativeFormActions(form, {
+      additionalActions: [{ form: preview, label: 'Preview greeting', formNoValidate: true }],
+    }).viewOptions : { additionalActions: [{ form: preview, label: 'Preview greeting' }] }),
     document: (markup) => RICH_HTML.replace('<!-- typehtml:form -->', () => '<!-- typehtml:form -->' + markup + '<!-- /typehtml:form -->'),
   });
   return view.render('snapshot-token', { state: createFormState({ quantity: '2' }, []) });
@@ -245,7 +251,7 @@ const preview = bindTypedSchemaForm(wirePreview, { input, output });
 const richRender = (withScenarios: boolean) => `const view = defineNativeFormView(form, {
   fields: ${JSON.stringify(RICH_LABELS)},
   submitLabel: 'Send greeting',
-  additionalActions: [{ form: preview, label: 'Preview greeting'${withScenarios ? ', formNoValidate: true' : ''} }],
+  ${withScenarios ? '...nativeActions.viewOptions,' : "additionalActions: [{ form: preview, label: 'Preview greeting' }],"}
   summaryAutofocus: true,
   document: (markup) => template.replace(/<!-- typehtml:form -->[\\s\\S]*?<!-- \\/typehtml:form -->/, () => markup),
 });
@@ -275,7 +281,11 @@ function starterApp(rich: boolean, withScenarios: boolean): string {
   const handler = rich
     ? 'const forAction = (target: DefinedSchemaForm<FormFields, typeof input, typeof output>, isPreview: boolean) => createSchemaFormHandler(target, {'
     : 'const submit = createFormHandler(form, {';
-  return `${rich ? RICH_SETUP : PLAIN_SETUP}
+  const setup = rich && withScenarios ? RICH_SETUP.replace('defineNativeFormView,', 'defineNativeFormView, defineNativeFormActions,') + `export const nativeActions = defineNativeFormActions(form, {
+  additionalActions: [{ form: preview, label: 'Preview greeting', formNoValidate: true }],
+});
+` : rich ? RICH_SETUP : PLAIN_SETUP;
+  return `${setup}
 
 export const port = Number(process.env.PORT ?? 3000);
 if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw new Error('Invalid PORT');

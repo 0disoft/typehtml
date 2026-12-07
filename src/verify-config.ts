@@ -2,6 +2,7 @@ import { dirname, resolve } from 'node:path';
 import type { JsonObject, JsonValue } from './contract/strict-json.ts';
 import { CAPTURE_STATE_ID } from './doctor/capture-redaction.ts';
 import { MAX_SUBMISSION_SCENARIOS } from './testing/submission-report.ts';
+import { submissionSteps } from './testing/submission-steps.ts';
 import { actionKey, type ContractLink, type VerifyStepKey } from './verify-links.ts';
 import type { RequiredSubmissionScenario } from './verify-submission.ts';
 
@@ -127,19 +128,26 @@ export function parseVerifyConfig(value: JsonValue, configPath: string, version:
     if (required.length > MAX_SUBMISSION_SCENARIOS) throw new TypeError(path + '.required has too many scenarios');
     return { path: toPath(suite.path, path + '.path'), required: required.map((value, index): RequiredSubmissionScenario => {
       const location = path + '.required[' + index + ']';
-      const spec = object(value, location, ['id', 'formId', 'actionId', 'statuses', 'requireUploadCleanup']);
+      const keys = ['id', 'formId', 'actionId', 'statuses', 'requireUploadCleanup'];
+      if (named) keys.push('requireRejectionCapture');
+      const spec = object(value, location, keys);
       const id = text(spec.id, location + '.id');
       if (!CAPTURE_STATE_ID.test(id) || ids.has(id.toLowerCase())) throw new TypeError(location + '.id must be a unique scenario ID');
       ids.add(id.toLowerCase());
       const statuses = spec.statuses === undefined ? undefined : list(spec.statuses, location + '.statuses');
-      if (statuses !== undefined && (statuses[0] !== 200 || !(
-        statuses.length === 2 && (statuses[1] === 422 || statuses[1] === 303) ||
-        statuses.length === 3 && statuses[1] === 422 && statuses[2] === 303
-      ))) throw new TypeError(location + '.statuses must declare a supported HTTP sequence');
+      const steps = statuses === undefined ? undefined : submissionSteps(statuses, named);
+      if (statuses !== undefined && steps === undefined) throw new TypeError(location + '.statuses must declare a supported HTTP sequence');
       const requireUploadCleanup = spec.requireUploadCleanup;
       if (requireUploadCleanup !== undefined && typeof requireUploadCleanup !== 'boolean') throw new TypeError(location + '.requireUploadCleanup must be a boolean');
+      const requireRejectionCapture = spec.requireRejectionCapture;
+      if (requireRejectionCapture !== undefined && typeof requireRejectionCapture !== 'boolean') {
+        throw new TypeError(location + '.requireRejectionCapture must be a boolean');
+      }
+      if (requireRejectionCapture === true && steps !== undefined && !steps.some(({ phase }) => phase === 'rejected')) {
+        throw new TypeError(location + '.requireRejectionCapture requires a rejection sequence');
+      }
       return { id, formId: text(spec.formId, location + '.formId'), actionId: text(spec.actionId, location + '.actionId'),
-        statuses: statuses as number[] | undefined, requireUploadCleanup };
+        statuses: steps?.map(({ status }) => status), requireUploadCleanup, requireRejectionCapture };
     }) };
   });
   if (new Set([...fixtures, ...suites.map(({ path }) => path)]).size !== fixtures.length + suites.length) {

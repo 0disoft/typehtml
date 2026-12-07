@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.18.0 — Shared native action declarations and rejection scenarios
+
+- `defineNativeFormActions` creates view options and a Doctor binding from the same primary and secondary action declaration. The scenario starter uses it with named `verify/3` links.
+- Opt into submission suite `/3` to assert HTTP 403 and 409, optionally capture a rejection page that still renders the selected form, and require that evidence in `verify/3`. Existing fixture and suite formats remain supported.
+
 ## 0.17.0 — Named verification steps and shared Doctor analysis
 
 - Opt into `typehtml-verify/3` to reference generation and comparison steps by ID. The matching report identifies those steps by name. Existing verify configs and reports remain supported.

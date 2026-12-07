@@ -1,37 +1,52 @@
 import type { JsonValue } from '../contract/strict-json.ts';
 import { CAPTURE_STATE_ID } from '../doctor/capture-redaction.ts';
 import { validateFormAddress } from '../form/form-options.ts';
+import { submissionSteps, type SubmissionPhase } from './submission-steps.ts';
 
 export const SUBMISSION_FIXTURE_FORMAT = 'typehtml-submission-fixture/1';
 export const SUBMISSION_SUITE_FORMAT = 'typehtml-submission-fixture/2';
+export const SUBMISSION_SUITE_V3_FORMAT = 'typehtml-submission-fixture/3';
 export const MAX_SUBMISSION_SCENARIOS = 32;
-export type SubmissionPhase = 'initial' | 'invalid' | 'corrected';
+export type { SubmissionPhase } from './submission-steps.ts';
+export type SubmissionPhaseV3 = SubmissionPhase | 'rejected';
 export type SubmissionFailure = 'handler-error' | 'unexpected-status' | 'capture-invalid' | 'wrong-secondary-action' |
   'redirect-mismatch' | 'upload-not-observed' | 'upload-cleanup-failed';
+
+export interface SubmissionObservation<Phase extends SubmissionPhaseV3 = SubmissionPhase> {
+  readonly phase: Phase;
+  readonly httpStatus?: number;
+  readonly stateId?: string;
+  readonly sha256?: string;
+  readonly uploads?: number;
+}
 
 export interface FormSubmissionReport {
   readonly format: typeof SUBMISSION_FIXTURE_FORMAT;
   readonly status: 'passed' | 'failed';
   readonly formId: string;
   readonly action: Readonly<{ id: string; path: string }>;
-  readonly steps: readonly Readonly<{
-    phase: SubmissionPhase;
-    httpStatus?: number;
-    stateId?: string;
-    sha256?: string;
-    uploads?: number;
-  }>[];
+  readonly steps: readonly SubmissionObservation[];
   readonly failure?: Readonly<{ phase: SubmissionPhase; reason: SubmissionFailure }>;
 }
+
+export type SubmissionSuiteScenario<Phase extends SubmissionPhaseV3 = SubmissionPhase> =
+  Omit<FormSubmissionReport, 'format' | 'failure' | 'steps'> & Readonly<{
+    id: string;
+    steps: readonly SubmissionObservation<Phase>[];
+    uploadCleanup?: 'verified';
+    failure?: Readonly<{ phase: Phase; reason: SubmissionFailure | 'wrong-action' }>;
+  }>;
 
 export interface FormSubmissionSuiteReport {
   readonly format: typeof SUBMISSION_SUITE_FORMAT;
   readonly status: 'passed' | 'failed';
-  readonly scenarios: readonly (Omit<FormSubmissionReport, 'format' | 'failure'> & Readonly<{
-    id: string;
-    uploadCleanup?: 'verified';
-    failure?: Readonly<{ phase: SubmissionPhase; reason: SubmissionFailure | 'wrong-action' }>;
-  }>)[];
+  readonly scenarios: readonly SubmissionSuiteScenario[];
+}
+
+export interface FormSubmissionSuiteReportV3 {
+  readonly format: typeof SUBMISSION_SUITE_V3_FORMAT;
+  readonly status: 'passed' | 'failed';
+  readonly scenarios: readonly SubmissionSuiteScenario<SubmissionPhaseV3>[];
 }
 
 function record(value: JsonValue | undefined, keys: readonly string[]) {
@@ -72,9 +87,10 @@ export function readPassedSubmissionReport(value: JsonValue) {
 }
 
 /** A suite links each named action to one or two captured states. */
-export function readPassedSubmissionSuite(value: JsonValue) {
+export function readPassedSubmissionSuite(value: JsonValue, allowV3 = false) {
   const report = record(value, ['format', 'status', 'scenarios']);
-  if (report.format !== SUBMISSION_SUITE_FORMAT || !Array.isArray(report.scenarios) ||
+  const rejection = allowV3 && report.format === SUBMISSION_SUITE_V3_FORMAT;
+  if (!rejection && report.format !== SUBMISSION_SUITE_FORMAT || !Array.isArray(report.scenarios) ||
       report.scenarios.length < 1 || report.scenarios.length > MAX_SUBMISSION_SCENARIOS) throw new TypeError('invalid submission suite report');
   if (report.status === 'failed') return undefined;
   if (report.status !== 'passed') throw new TypeError('invalid submission suite status');
@@ -92,17 +108,18 @@ export function readPassedSubmissionSuite(value: JsonValue) {
     const target = { id: action.id, path: action.path };
     validateFormAddress(target);
     const captures: { stateId: string; sha256: string; httpStatus: number }[] = [];
-    const observations = steps.map((step, index) => {
-      const { phase, httpStatus, stateId, sha256, uploads } = record(step, ['phase', 'httpStatus', 'stateId', 'sha256', 'uploads']);
-      const status = index === 0 && phase === 'initial' ? 200 : index === 1 && phase === 'invalid' ? 422 :
-        index === steps.length - 1 && index > 0 && phase === 'corrected' ? 303 : undefined;
+    const records = steps.map((step) => record(step, ['phase', 'httpStatus', 'stateId', 'sha256', 'uploads']));
+    const plan = submissionSteps(records.map(({ httpStatus }) => httpStatus), rejection);
+    if (plan === undefined) throw new TypeError('invalid submission scenario step');
+    const observations = records.map(({ phase, httpStatus, stateId, sha256, uploads }, index) => {
+      const { phase: expectedPhase, status, capture } = plan[index]!;
       const tracked = index > 0 && row.uploadCleanup === 'verified';
-      if (status === undefined || httpStatus !== status || (tracked ? typeof uploads !== 'number' || !Number.isSafeInteger(uploads) || uploads < 0 : uploads !== undefined)) {
+      if (phase !== expectedPhase || httpStatus !== status || (tracked ? typeof uploads !== 'number' || !Number.isSafeInteger(uploads) || uploads < 0 : uploads !== undefined)) {
         throw new TypeError('invalid submission scenario step');
       }
-      if (status === 303) {
+      if (capture === 'none') {
         if (stateId !== undefined || sha256 !== undefined) throw new TypeError('redirect cannot supply capture evidence');
-      } else {
+      } else if (capture === 'required' || stateId !== undefined || sha256 !== undefined) {
         if (typeof stateId !== 'string' || !CAPTURE_STATE_ID.test(stateId) || states.has(stateId.toLowerCase()) ||
             typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(sha256)) throw new TypeError('invalid submission scenario capture');
         states.add(stateId.toLowerCase());

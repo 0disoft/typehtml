@@ -1,10 +1,10 @@
 import { escapeHtml } from '../render/html-escape.ts';
 import { renderNativeForm, type NativeFormOptions } from './native-render.ts';
+import { snapshotNativeAction, type NativeFormActionTarget } from './native-actions.ts';
 import type { DefinedSchemaForm } from './schema-form.ts';
 import { createFormState } from './state.ts';
 import type { NativeCollectionRows } from './native-rows.ts';
 
-type Action = Pick<DefinedSchemaForm, 'id' | 'path' | 'multipart' | 'protocol'>;
 type RenderState = Pick<NativeFormOptions, 'mode' | 'requestKey' | 'state'> & Readonly<{ title?: string }>;
 type DocumentContext = Readonly<{ title: string; locale: string; mode: 'initial' | 'invalid' }>;
 
@@ -16,7 +16,7 @@ export interface NativeFormViewOptions extends Omit<NativeFormOptions, 'mode' | 
 
 export interface NativeFormView {
   readonly render: (csrfToken: string, input?: RenderState) => string;
-  readonly hasAction: (form: Action) => boolean;
+  readonly hasAction: (form: NativeFormActionTarget) => boolean;
 }
 
 export function renderNativeFormDocument(markup: string, { title, locale }: DocumentContext): string {
@@ -27,11 +27,8 @@ export function renderNativeFormDocument(markup: string, { title, locale }: Docu
 /** Share a host-owned page and native submit controls across initial and invalid states. */
 export function defineNativeFormView(form: DefinedSchemaForm, options: NativeFormViewOptions = {}): NativeFormView {
   const { title, document = renderNativeFormDocument, collectionRows, ...appearance } = options;
-  const action = ({ id, path, multipart, protocol }: Action) => Object.freeze({
-    id, path, multipart, protocol: protocol === undefined ? undefined : Object.freeze({ ...protocol }),
-  });
   const additionalActions = appearance.additionalActions?.map(({ form: target, label, formNoValidate }) =>
-    Object.freeze({ form: action(target), label, formNoValidate }));
+    Object.freeze({ form: snapshotNativeAction(target), label, formNoValidate }));
   const fields = appearance.fields === undefined ? undefined : Object.freeze(Object.fromEntries(
     Object.entries(appearance.fields).map(([name, field]) => [name, Object.freeze({
       ...field, choices: field.choices === undefined ? undefined : Object.freeze(field.choices.map((choice) => Object.freeze({ ...choice }))),
@@ -41,9 +38,9 @@ export function defineNativeFormView(form: DefinedSchemaForm, options: NativeFor
     names: appearance.names === undefined ? undefined : Object.freeze([...appearance.names]),
     additionalActions: additionalActions === undefined ? undefined : Object.freeze(additionalActions),
   });
-  const actions = [action(form), ...(additionalActions ?? []).map((button) => button.form)];
+  const actions = [snapshotNativeAction(form), ...(additionalActions ?? []).map((button) => button.form)];
   return Object.freeze({
-    hasAction(candidate: Action) {
+    hasAction(candidate: NativeFormActionTarget) {
       return actions.some((entry) => entry.id === candidate.id && entry.path === candidate.path
         && (entry.multipart === undefined) === (candidate.multipart === undefined)
         && entry.protocol?.requestKey === candidate.protocol?.requestKey);

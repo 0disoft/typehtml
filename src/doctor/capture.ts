@@ -183,7 +183,9 @@ export function collectSelectedHtml(options: CollectSelectedHtmlOptions): Promis
   return collectRedactedHtml(options);
 }
 
-export async function collectRedactedHtml(options: CollectSelectedHtmlOptions, framework?: 'hono' | 'astro' | 'sveltekit'): Promise<SelectedRenderedCollection> {
+export async function collectRedactedHtml(options: CollectSelectedHtmlOptions, framework?: 'hono' | 'astro' | 'sveltekit',
+  additionalStatus?: (status: number) => boolean,
+): Promise<SelectedRenderedCollection> {
   const fields = redactionNames(options.redactFields);
   // The HTML redactor adds the two protocol names itself.
   const customFields = fields.slice(2);
@@ -191,7 +193,7 @@ export async function collectRedactedHtml(options: CollectSelectedHtmlOptions, f
   const maxTotalBytes = options.maxTotalBytes ?? DEFAULTS.maxTotalBytes;
   const statuses = new Map(options.selections.map(({ id, expectedStatus }) => {
     if (!Number.isSafeInteger(expectedStatus) || (framework === undefined
-      ? expectedStatus !== 200 && expectedStatus !== 422 : expectedStatus < 200 || expectedStatus > 499)) {
+      ? expectedStatus !== 200 && expectedStatus !== 422 && additionalStatus?.(expectedStatus) !== true : expectedStatus < 200 || expectedStatus > 499)) {
       throw new TypeError(framework === undefined ? 'capture expectedStatus must be 200 or 422' : 'capture expectedStatus must be between 200 and 499');
     }
     return [id, expectedStatus];
