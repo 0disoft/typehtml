@@ -35,6 +35,21 @@ describe('explicit rendered HTML capture', () => {
     await expect(collectRenderedHtml({ ...options, selections: [selection('invalid')], render })).rejects.toThrow('422');
     await expect(collectSelectedHtml({ ...selected, render: () => '<p>no status</p>' })).rejects.toThrow('require a Response');
   });
+
+  test('accepts 1024 custom fields in addition to the automatic protocol fields', async () => {
+    const selected = { ...options, selections: [{ ...selection(), expectedStatus: 200 }],
+      render: () => '<input name="field1022" value="example"><input name="_bc_csrf" value="test-token">' };
+    const fields = Array.from({ length: 1024 }, (_, index) => 'field' + index);
+    for (const count of [1023, 1024]) {
+      const redactFields = fields.slice(0, count);
+      const result = await collectSelectedHtml({ ...selected, redactFields });
+      expect(result.redactedFields).toEqual(['_bc_csrf', '_bc_request', ...redactFields]);
+      expect(result.snapshots[0]?.capture.controls).toBe(2);
+      expect(result.snapshots[0]?.html).not.toMatch(/value="(?:example|test-token)"/);
+    }
+    await expect(collectSelectedHtml({ ...selected, redactFields: [...fields, 'extra'] }))
+      .rejects.toThrow('invalid capture redaction fields');
+  });
   test('bounds concurrency, preserves selected-state order and does not mutate selections', async () => {
     let active = 0;
     let peak = 0;

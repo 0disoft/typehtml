@@ -168,6 +168,14 @@ function suiteOptions(): FormSubmissionSuiteOptions {
   };
 }
 
+test('named submissions accept the full custom capture field allowance', async () => {
+  const options = suiteOptions();
+  const fields = Array.from({ length: 1024 }, (_, index) => 'field' + index);
+  const suite = await runFormSubmissionSuite({ ...options, scenarios: options.scenarios.slice(0, 1), redactFields: fields });
+  expect(suite.report.status).toBe('passed');
+  expect(suite.collection?.redactedFields).toEqual(['_bc_csrf', '_bc_request', ...fields]);
+});
+
 test('named submissions resolve reordered buttons, track uploads, redact evidence, and enforce the CI scenarios', async () => {
   const root = await mkdtemp(join(tmpdir(), 'typehtml-submission-suite-'));
   try {

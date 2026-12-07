@@ -310,7 +310,8 @@ export async function writeFormSubmissionFixture(fixture: FormSubmissionFixture,
 export async function runFormSubmissionSuite(options: FormSubmissionSuiteOptions): Promise<FormSubmissionSuite> {
   const { scenarios, handler, origin, uploads, signal, timeoutMs } = options;
   const headers = new Headers(options.headers);
-  const redactFields = redactionNames(options.redactFields ?? []);
+  const fields = redactionNames(options.redactFields);
+  const redactFields = fields.slice(2);
   if (scenarios.length < 1 || scenarios.length > MAX_SUBMISSION_SCENARIOS) throw new RangeError('invalid submission scenario count');
   const ids = new Set<string>();
   const captures = new Set<string>();
@@ -333,7 +334,6 @@ export async function runFormSubmissionSuite(options: FormSubmissionSuiteOptions
   });
   const observations: FormSubmissionSuiteReport['scenarios'][number][] = [];
   const snapshots: SelectedRenderedCollection['snapshots'][number][] = [];
-  let fields: SelectedRenderedCollection['redactedFields'] = redactFields;
   let bytes = 0;
   for (const [id, plan] of plans) {
     const { report, collection } = await runFixture(plan);
@@ -341,7 +341,6 @@ export async function runFormSubmissionSuite(options: FormSubmissionSuiteOptions
     observations.push(Object.freeze({ id, ...observation,
       ...(report.status === 'passed' && uploads !== undefined ? { uploadCleanup: 'verified' as const } : {}) }));
     if (collection !== undefined) {
-      fields = collection.redactedFields;
       for (const snapshot of collection.snapshots) {
         bytes += Buffer.byteLength(snapshot.html);
         if (bytes > 100 * 1024 * 1024) throw new RangeError('submission suite capture exceeds total byte limit');

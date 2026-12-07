@@ -181,6 +181,8 @@ export function collectSelectedHtml(options: CollectSelectedHtmlOptions): Promis
 
 export async function collectRedactedHtml(options: CollectSelectedHtmlOptions, framework?: 'hono' | 'astro' | 'sveltekit'): Promise<SelectedRenderedCollection> {
   const fields = redactionNames(options.redactFields);
+  // The HTML redactor adds the two protocol names itself.
+  const customFields = fields.slice(2);
   const maxBytes = options.maxBytes ?? DEFAULTS.maxBytes;
   const maxTotalBytes = options.maxTotalBytes ?? DEFAULTS.maxTotalBytes;
   const statuses = new Map(options.selections.map(({ id, expectedStatus }) => {
@@ -193,7 +195,7 @@ export async function collectRedactedHtml(options: CollectSelectedHtmlOptions, f
   const raw = await collectSnapshots(options, statuses);
   let totalBytes = 0;
   const snapshots = raw.map((snapshot) => {
-    const redacted = redactCapturedHtml(snapshot.html, fields);
+    const redacted = redactCapturedHtml(snapshot.html, customFields);
     const size = Buffer.byteLength(redacted.html);
     totalBytes += size;
     if (size > maxBytes || totalBytes > maxTotalBytes) throw new RangeError('redacted capture exceeds byte limits');
