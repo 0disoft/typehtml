@@ -280,7 +280,7 @@ function portablePath(path: string): string {
 }
 
 export async function writeCaptureBundle(collection: RenderedCollection | SelectedRenderedCollection, options: Readonly<CaptureWriteOptions>,
-  submissionReport?: string,
+  evidence?: Readonly<{ file: 'submission-fixture.json' | 'browser-submissions.json'; json: string }>,
 ): Promise<Readonly<{ configPath: string; config: DoctorConfig }>> {
   const root = resolve(options.root);
   const directory = resolve(options.directory);
@@ -332,7 +332,7 @@ export async function writeCaptureBundle(collection: RenderedCollection | Select
       releaseRequiresCompleteDeclaredBoundary: config.releaseRequiresCompleteDeclaredBoundary,
       releaseRequiredRuleGroups: config.releaseRequiredRuleGroups,
     } }, null, 2), { flag: 'wx' });
-    if (submissionReport !== undefined) await writeFile(join(stage, SUBMISSION_FIXTURE_FILE), submissionReport, { flag: 'wx' });
+    if (evidence !== undefined) await writeFile(join(stage, evidence.file), evidence.json, { flag: 'wx' });
     // rename cannot replace a nonempty directory. Refuse even an existing empty target explicitly.
     try { await lstat(directory); throw new Error('capture output directory already exists'); }
     catch (error) { if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error; }

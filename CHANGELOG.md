@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.22.0 — Browser submission evidence and native form verification
+
+- Save host-observed no-JavaScript form submissions as portable, redacted Doctor
+  captures. Opt in to checking their request paths, status sequence, and capture
+  digests against contract links in project and workspace verification.
+- Derive native form scenarios and named verification steps from the app's action
+  declarations and a mapping to its current and baseline contract files.
+
 ## 0.21.0 — Faster rich-form validation and comparison replay
 
 - Group rich-form inputs once for codec validation and 422 form state. Reuse the scalar

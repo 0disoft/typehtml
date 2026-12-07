@@ -14,14 +14,14 @@ export type RequiredSubmissionScenario = Readonly<{
   id: string; formId: string; actionId: string; statuses?: readonly number[]; requireUploadCleanup?: boolean; requireRejectionCapture?: boolean;
 }>;
 
-async function readEvidence(root: string, file: string, onInput: InputDigestSink) {
+export async function readSubmissionEvidence(root: string, file: string, onInput: InputDigestSink) {
   const path = withinRoot(await realpath(root), await realpath(withinRoot(root, file)));
   const bytes = await readBoundedJsonBytes(path);
   onInput(path, sourceSha256(bytes));
   return decodeStrictJson(bytes, { integerOnly: true });
 }
 
-function checkCaptures(saved: Observation, states: States, links: Links) {
+export function checkSubmissionCaptures(saved: Observation, states: States, links: Links) {
   const { captures, action, formId } = saved;
   for (const { stateId, httpStatus, sha256 } of captures) {
     const evidence = states.get(stateId);
@@ -38,15 +38,15 @@ function checkCaptures(saved: Observation, states: States, links: Links) {
 }
 
 export async function inspectSubmissionFixture(root: string, file: string, states: States, links: Links, onInput: InputDigestSink) {
-  const saved = readPassedSubmissionReport(await readEvidence(root, file, onInput));
+  const saved = readPassedSubmissionReport(await readSubmissionEvidence(root, file, onInput));
   if (saved === undefined) return { exitCode: 1, result: { status: 'failed', reason: 'fixture-did-not-pass' } } as const;
-  return checkCaptures(saved, states, links) ?? { exitCode: 0, result: { status: 'verified', ...saved } } as const;
+  return checkSubmissionCaptures(saved, states, links) ?? { exitCode: 0, result: { status: 'verified', ...saved } } as const;
 }
 
 export async function inspectSubmissionSuite(root: string, file: string, required: readonly RequiredSubmissionScenario[],
   states: States, links: Links, onInput: InputDigestSink, allowV3 = false,
 ) {
-  const scenarios = readPassedSubmissionSuite(await readEvidence(root, file, onInput), allowV3);
+  const scenarios = readPassedSubmissionSuite(await readSubmissionEvidence(root, file, onInput), allowV3);
   if (scenarios === undefined) return { exitCode: 1, result: { status: 'failed', reason: 'suite-did-not-pass' } } as const;
   const byId = new Map(scenarios.map((scenario) => [scenario.id, scenario]));
   for (const { id, formId, actionId, statuses, requireUploadCleanup, requireRejectionCapture } of required) {
@@ -67,7 +67,7 @@ export async function inspectSubmissionSuite(root: string, file: string, require
     }
   }
   const checks = scenarios.flatMap((scenario) => {
-    const check = checkCaptures(scenario, states, links);
+    const check = checkSubmissionCaptures(scenario, states, links);
     return check === undefined ? [] : [{ ...check, result: { ...check.result, scenarioId: scenario.id } }];
   });
   return checks.find(({ exitCode }) => exitCode === 2) ?? checks[0] ??

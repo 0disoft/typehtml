@@ -350,7 +350,8 @@ async function runFixture(options: FixtureOptions, allowRejection: boolean): Pro
 /** Atomically write the report beside its redacted HTML and Doctor configuration. */
 export async function writeFormSubmissionFixture(fixture: FormSubmissionFixture, options: Omit<CaptureWriteOptions, 'verifyEvidence'>) {
   if (!ownedFixtures.has(fixture) || fixture.report.status !== 'passed' || fixture.collection === undefined) throw new TypeError('only a passed submission fixture can be written with capture evidence');
-  const result = await writeCaptureBundle(fixture.collection, { ...options, verifyEvidence: true }, JSON.stringify(fixture.report, null, 2));
+  const result = await writeCaptureBundle(fixture.collection, { ...options, verifyEvidence: true },
+    { file: SUBMISSION_FIXTURE_FILE, json: JSON.stringify(fixture.report, null, 2) });
   return Object.freeze({ ...result, reportPath: join(dirname(result.configPath), SUBMISSION_FIXTURE_FILE) });
 }
 
@@ -422,6 +423,7 @@ export async function runFormSubmissionSuite(options: FormSubmissionSuiteOptions
 /** Atomically write a passed suite and all its redacted capture states. */
 export async function writeFormSubmissionSuite(suite: FormSubmissionSuite | FormSubmissionSuiteV3, options: Omit<CaptureWriteOptions, 'verifyEvidence'>) {
   if (!ownedSuites.has(suite) || suite.report.status !== 'passed' || suite.collection === undefined) throw new TypeError('only a passed submission suite can be written with capture evidence');
-  const result = await writeCaptureBundle(suite.collection, { ...options, verifyEvidence: true }, JSON.stringify(suite.report, null, 2));
+  const result = await writeCaptureBundle(suite.collection, { ...options, verifyEvidence: true },
+    { file: SUBMISSION_FIXTURE_FILE, json: JSON.stringify(suite.report, null, 2) });
   return Object.freeze({ ...result, reportPath: join(dirname(result.configPath), SUBMISSION_FIXTURE_FILE) });
 }

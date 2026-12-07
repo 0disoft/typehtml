@@ -608,6 +608,61 @@ on a named comparison to include [replay reasons](#review-wire-changes-before-me
 in that step. Comparisons still default to v2, and submission evidence and exit
 codes follow the verify/2 rules.
 
+### Verify native browser submissions
+
+Run your browser test with JavaScript disabled and record the original responses
+from a document GET returning 200, an invalid native POST returning 422, and a
+corrected native POST returning 303. Use the original POST response before the
+browser follows its redirect.
+
+`writeBrowserSubmissionEvidence` from `@0disoft/typehtml/testing` accepts these
+observations as `{ request: { method, url }, response }` with a Fetch `Response`.
+Set `javaScriptEnabled: false`, provide the app's origin, and give the initial and
+invalid observations their selected `stateId`. Each scenario also declares an
+`id`, a native Doctor `binding`, and the selected `action` with its ID and path.
+Convert the two HTML responses from your browser runner using the original bytes,
+status, and content type. For the 303 supply a response with no body and the
+observed status. The writer masks declared `redactFields` and protocol controls,
+then saves a portable Doctor bundle and `browser-submissions.json` together.
+Only pathnames are saved from request URLs. Choose test pages with fixture data
+throughout, since field redaction does not cover unrelated text elsewhere on a page.
+
+Add `browserEvidence` to a `typehtml-verify/3` project to require the report.
+The GET and 422 states must be selected by Doctor and linked to the specified
+form and action. The gate checks the captured paths, statuses, hashes, and
+contract links. The browser runtime and its JavaScript setting are host-reported.
+
+```json
+{
+  "browserEvidence": {
+    "path": "capture/browser-submissions.json",
+    "required": [{
+      "id": "preview",
+      "formId": "profile.save",
+      "actionId": "profile.preview",
+      "initialStateId": "preview-initial",
+      "invalidStateId": "preview-invalid"
+    }]
+  }
+}
+```
+
+A missing report or required scenario leaves verification incomplete. A
+malformed report or an observation that conflicts with the selected action or
+capture is a verification error. The workspace gate includes the result with
+the rest of the project's checks.
+
+For an existing app, use `defineNativeFormVerification(primary, nativeActions,
+{ contracts, scenarios })` from the testing entry point. Key `contracts` by
+action ID and supply that action's `source`, `baseline`, and `outDir`. Define
+each scenario with an `id`, `actionId`, `initial` state ID and path, `invalid`
+state ID and entries, and `corrected` entries and redirect location. Use
+`plan.scenarios` with `runFormSubmissionSuite`, `plan.inputs` to write the
+Doctor bundle, and
+`plan.config({ doctorConfig, submissionReport })` for saved HTTP test evidence.
+For browser evidence use `plan.config({ doctorConfig, browserReport })`.
+Pass `root` if the verification config lives below the app root.
+
 ### Verify multiple apps in CI
 
 ```sh

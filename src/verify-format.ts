@@ -47,6 +47,7 @@ function stepDetails(step: VerifyStep): string[] {
       ];
     }
     case 'submission':
+    case 'browser-evidence':
     case 'submission-suite': {
       const result = step.result;
       if (!('reason' in result)) return [result.status];

@@ -1,16 +1,19 @@
 import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
 import {createServer} from 'node:http';
-import {readFile} from 'node:fs/promises';
+import {mkdtemp, readFile, writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
+import {dirname, join, resolve} from 'node:path';
 import {chromium, firefox, webkit} from 'playwright';
 import React from 'react';
 import {renderToString} from 'react-dom/server';
 import {render} from 'svelte/server';
 import {
-  createSchemaFormHandler, defineNativeFormView, defineSchemaForm, createFormState, getFormProps,
+  createSchemaFormHandler, defineNativeFormActions, defineNativeFormView, defineSchemaForm, createFormState, getFormProps, schemaFormWireManifest,
   getSchemaFieldProps, prepareNativeCollectionRows, renderNativeErrorSummary, renderNativeField, renderAttributes, renderFieldErrors,
 } from '@0disoft/typehtml';
 import {toNodeListener} from '@0disoft/typehtml/adapters/node';
+import {defineNativeFormVerification, writeBrowserSubmissionEvidence} from '@0disoft/typehtml/testing';
 import {App} from './ReactApp.mjs';
 import SvelteApp from './SvelteComponent-server.mjs';
 const require=createRequire(import.meta.url);
@@ -59,8 +62,9 @@ async function verifyNativeView(browser, origin) {
     fields:{name:{type:'string',required:true,...(nonempty?{minLength:1}:{})}},input,output:input});
   const save=define('native.save','/native-view/save',true);
   const preview=define('native.preview','/native-view/preview');
+  const native=defineNativeFormActions(save,{additionalActions:[{form:preview,label:'Preview',formNoValidate:true}]});
   const view=defineNativeFormView(save,{summaryAutofocus:true,submitLabel:'Save',
-    fields:{name:{id:'shared-name',label:'Display name'}},additionalActions:[{form:preview,label:'Preview',formNoValidate:true}]});
+    fields:{name:{id:'shared-name',label:'Display name'}},...native.viewOptions});
   const handler=(form)=>createSchemaFormHandler(form,{
     allowedOrigins:[origin],authenticate:()=>({id:'fixture'}),csrfToken:()=>'fixture-token',authorize:()=>true,
     execute:({input})=>input,project:(value)=>value,
@@ -76,8 +80,14 @@ async function verifyNativeView(browser, origin) {
     return actions.get(pathname)?.(request) ?? new Response(null,{status:404});
   },{origin});
   const page=await browser.newPage({javaScriptEnabled:false});
+  async function observe(response, captureBody) {
+    return { request: {method:response.request().method(),url:response.request().url()},
+      response:new Response(captureBody ? await response.body() : null, {
+        status:response.status(),headers:captureBody ? {'content-type':await response.headerValue('content-type')} : {},
+      }) };
+  }
   try {
-    await page.goto(origin+'/native-view');
+    const initialEvidence=await observe(await page.goto(origin+'/native-view'),true);
     const field=page.getByRole('textbox',{name:'Display name'});
     const previewButton=page.getByRole('button',{name:'Preview'});
     const saveButton=page.getByRole('button',{name:'Save'});
@@ -89,7 +99,8 @@ async function verifyNativeView(browser, origin) {
     assert.equal(primaryPosts,0);
     const rejected=page.waitForResponse(response=>response.url()===origin+preview.path);
     await previewButton.click();
-    assert.equal((await rejected).status(),422);
+    const invalidEvidence=await observe(await rejected,true);
+    assert.equal(invalidEvidence.response.status,422);
     assert.equal(await field.inputValue(),'');
     assert.equal(await page.locator('form').getAttribute('action'),save.path);
     assert.equal(await previewButton.getAttribute('formaction'),preview.path);
@@ -101,7 +112,8 @@ async function verifyNativeView(browser, origin) {
     await field.fill('Ada');
     const corrected=page.waitForResponse(response=>response.url()===origin+preview.path);
     await previewButton.click();
-    assert.equal((await corrected).status(),303);
+    const correctedEvidence=await observe(await corrected,false);
+    assert.equal(correctedEvidence.response.status,303);
     await page.waitForURL(origin+'/native-view/done?action=native.preview');
     assert.equal(await page.locator('body').textContent(),'Done');
     await page.goto(origin+'/native-view');
@@ -111,7 +123,35 @@ async function verifyNativeView(browser, origin) {
     assert.equal((await saved).status(),303);
     assert.equal(primaryPosts,1);
     await page.waitForURL(origin+'/native-view/done?action=native.save');
-    return {nativeView:true,javaScript:false,primaryConstraintValidation:true,secondary422:true,errorFocus:true,corrected303:true,enterUsesPrimary:true};
+    const plan=defineNativeFormVerification(save,native,{
+      contracts:{
+        [save.id]:{source:'save.json',baseline:'save.json',outDir:'generated-save'},
+        [preview.id]:{source:'preview.json',baseline:'preview.json',outDir:'generated-preview'},
+      },
+      scenarios:[{id:'preview',actionId:preview.id,initial:{id:'initial',path:'/native-view'},
+        invalid:{id:'invalid',entries:[['name','']]},corrected:{entries:[['name','Ada']],location:'/native-view/done?action=native.preview'}}],
+    });
+    const root=await mkdtemp(resolve('native-browser-evidence-'));
+    const cli=join(dirname(require.resolve('@0disoft/typehtml/package.json')),'dist','cli.js');
+    const callCli=(...args)=>JSON.parse(execFileSync(process.execPath,[cli,...args],{cwd:root,encoding:'utf8'}));
+    await Promise.all([writeFile(join(root,'save.json'),JSON.stringify(schemaFormWireManifest(save))),
+      writeFile(join(root,'preview.json'),JSON.stringify(schemaFormWireManifest(preview)))]);
+    const config=plan.config({doctorConfig:'capture/doctor.config.json',browserReport:'capture/browser-submissions.json'});
+    for(const {source,outDir} of config.generation) callCli('generate','--contract',source,'--out-dir',outDir);
+    await writeBrowserSubmissionEvidence({origin,javaScriptEnabled:false,redactFields:['name'],scenarios:[{
+      id:'preview',binding:native.binding,action:preview,initial:{...initialEvidence,stateId:'initial'},
+      invalid:{...invalidEvidence,stateId:'invalid'},corrected:correctedEvidence,
+    }]},{root,directory:join(root,'capture'),inputs:plan.inputs});
+    await writeFile(join(root,'verify.json'),JSON.stringify(config));
+    const verified=callCli('verify','--config','verify.json');
+    assert.equal(verified.status,'passed');
+    const browserStep=verified.steps.find(({kind})=>kind==='browser-evidence');
+    assert.equal(browserStep.result.status,'verified');
+    assert.equal(browserStep.result.scenarios[0].action.id,preview.id);
+    assert.deepEqual(browserStep.result.scenarios[0].steps.map(({method,httpStatus})=>[method,httpStatus]),[['GET',200],['POST',422],['POST',303]]);
+    assert.ok(verified.links.length===4&&verified.links.every(({status})=>status==='verified'));
+    return {nativeView:true,javaScript:false,primaryConstraintValidation:true,secondary422:true,errorFocus:true,corrected303:true,enterUsesPrimary:true,
+      browserEvidenceVerified:true,browserAction:preview.id};
   } finally {await page.close();}
 }
 

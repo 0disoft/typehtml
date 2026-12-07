@@ -44,17 +44,24 @@ async function run(label: string, command: string[], timeoutMs: number): Promise
   } finally { clearTimeout(timer); }
 }
 
-const route = `import { bindSchemaForm, createSchemaFormHandler, createTemporaryUploadStore, defineWireForm, renderNativeForm } from '@0disoft/typehtml';
+const route = `import { bindSchemaForm, createSchemaFormHandler, createTemporaryUploadStore, defineNativeFormActions, defineNativeFormView, defineWireForm, renderNativeForm } from '@0disoft/typehtml';
 const validator = { '~standard': { version: 1, vendor: 'fixture', validate: (value) => ({value}) } };
 const fields = { name: { type: 'string', required: true, minLength: 2 } };
-const draft = bindSchemaForm(defineWireForm({ id: 'profile.draft', path: '/draft', fields }), { input: validator, output: validator });
+export const profileWire = defineWireForm({ id: 'profile.save', path: '/profile', fields });
+export const draftWire = defineWireForm({ id: 'profile.draft', path: '/draft', fields });
+const bind = (wire) => bindSchemaForm(wire, { input: validator, output: validator });
+const profile = bind(profileWire);
+const draft = bind(draftWire);
+export const nativeActions = defineNativeFormActions(profile, { additionalActions: [{ form: draft, label: 'Save draft' }] });
+const view = defineNativeFormView(profile, { ...nativeActions.viewOptions, submitLabel: 'Save' });
 export function fixtureRoute(path, multipart) {
-  const form = path === '/draft' ? draft : bindSchemaForm(defineWireForm({ id: multipart ? 'attachments.save' : 'profile.save', path, fields,
-    ...(multipart ? { multipart: {}, uploads: { attachment: { required: true } } } : {}),
-  }), { input: validator, output: validator });
+  const form = path === '/draft' ? draft : path === '/profile' ? profile : bind(defineWireForm({
+    id: 'attachments.save', path, fields, multipart: {}, uploads: { attachment: { required: true } },
+  }));
   const submit = createSchemaFormHandler(form, {
     allowedOrigins: [process.env.TYPEHTML_FIXTURE_ORIGIN ?? 'http://127.0.0.1:3000'], authenticate: () => ({id:'fixture'}),
     csrfToken: () => 'local-fixture', authorize: ({ request }) => path !== '/draft' || request.headers.get('x-fixture-draft') === 'yes',
+    ...(!multipart ? { errors: { view } } : {}),
     ...(multipart ? { uploadStore: createTemporaryUploadStore({ directory: process.env.TYPEHTML_UPLOAD_DIR }) } : {}),
     execute: async ({input}) => {
       if (multipart && (!input.attachment || input.attachment.size !== 5)) throw new Error('file missing');
@@ -63,16 +70,19 @@ export function fixtureRoute(path, multipart) {
     }, project: (result) => result,
     success: ({name}) => ({location: (path === '/draft' ? '/draft-saved' : '/done') + '?name=' + encodeURIComponent(name)}),
   });
-  return { submit, render: () => new Response(renderNativeForm(form, 'local-fixture', path === '/profile' ?
-    { submitLabel: 'Save', additionalActions: [{ form: draft, label: 'Save draft' }] } : {}), { headers: {'Content-Type':'text/html; charset=utf-8'} }) };
+  return { submit, render: () => new Response(multipart ? renderNativeForm(form, 'local-fixture') : view.render('local-fixture'),
+    { headers: {'Content-Type':'text/html; charset=utf-8'} }) };
 }
 `;
 
 const runner = `import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
-import { mkdir, readdir } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { mkdir, readdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { defineNativeFormVerification, runFormSubmissionSuite, writeFormSubmissionSuite } from '@0disoft/typehtml/testing';
+import { profileWire, draftWire, nativeActions } from './fixture-route.js';
 const require = createRequire(import.meta.url);
 let handle;
 const server = createServer((req, res) => { void Promise.resolve().then(() => handle(req, res)).catch(error => { console.error(error); res.statusCode = 500; res.end(); }); });
@@ -128,9 +138,41 @@ try {
   const uploaded = await upload('Ada');
   assert.equal(uploaded.status, 303);
   assert.deepEqual(await readdir(uploadDir), []);
+  const plan = defineNativeFormVerification(profileWire, nativeActions, {
+    contracts: {
+      [profileWire.id]: { source: 'profile.json', baseline: 'profile.json', outDir: 'generated-profile' },
+      [draftWire.id]: { source: 'draft.json', baseline: 'draft.json', outDir: 'generated-draft' },
+    },
+    scenarios: [
+      { id: 'save', actionId: profileWire.id, initial: { id: 'save-initial', path: '/profile' },
+        invalid: { id: 'save-invalid', entries: [['name', 'A']] }, corrected: { entries: [['name', 'Ada']], location: '/done?name=Ada' } },
+      { id: 'draft', actionId: draftWire.id, initial: { id: 'draft-initial', path: '/profile' },
+        invalid: { id: 'draft-invalid', entries: [['name', 'A']] }, corrected: { entries: [['name', 'Ada']], location: '/draft-saved?name=Ada' } },
+    ],
+  });
+  await Promise.all([writeFile('profile.json', JSON.stringify(profileWire.definition)), writeFile('draft.json', JSON.stringify(draftWire.definition))]);
+  const cli = resolve('node_modules/@0disoft/typehtml/dist/cli.js');
+  const callCli = (...args) => JSON.parse(execFileSync(process.execPath, [cli, ...args], { encoding: 'utf8' }));
+  const config = plan.config({ doctorConfig: 'capture/doctor.config.json', submissionReport: 'capture/submission-fixture.json' });
+  for (const { source, outDir } of config.generation) callCli('generate', '--contract', source, '--out-dir', outDir);
+  const suite = await runFormSubmissionSuite({
+    origin, scenarios: plan.scenarios, redactFields: ['name'],
+    handler(request) {
+      if (new URL(request.url).pathname === '/draft') request.headers.set('x-fixture-draft', 'yes');
+      return fetch(request, { redirect: 'manual' });
+    },
+  });
+  assert.equal(suite.report.status, 'passed', JSON.stringify(suite.report));
+  await writeFormSubmissionSuite(suite, { root: process.cwd(), directory: resolve('capture'), inputs: plan.inputs, portable: true });
+  await writeFile('verify.json', JSON.stringify(config));
+  const verified = callCli('verify', '--config', 'verify.json');
+  assert.equal(verified.status, 'passed');
+  assert.equal(verified.links.length, 8);
+  assert.ok(verified.links.every(({ status }) => status === 'verified'));
   result = { framework: '${framework}', version: require('${sveltekit ? '@sveltejs/kit' : 'next'}/package.json').version,
     mode: '${production ? 'production' : 'development'}', typehtml: require('@0disoft/typehtml/package.json').version,
-    initial: 200, invalid: 422, valid: 303, draftDenied: 404, draftCsrfRejected: 403, draftSaved: 303, multipartInvalid: 422, multipart: 303, uploadCleanup: true };
+    initial: 200, invalid: 422, valid: 303, draftDenied: 404, draftCsrfRejected: 403, draftSaved: 303, multipartInvalid: 422, multipart: 303, uploadCleanup: true,
+    verifiedActions: verified.steps.find(({kind}) => kind === 'submission-suite').result.scenarios.map(({id}) => id), verifiedContractLinks: verified.links.length };
 } finally {
   await new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); });
   await closeApp?.();

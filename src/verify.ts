@@ -11,6 +11,7 @@ import { generateFiles, type GenerationEvidence } from './generate.ts';
 import { parseVerifyConfig, verifyConfigVersion, type VerifyConfigVersion } from './verify-config.ts';
 import { actionKey, verifyLinks, type ComparedContract, type ContractLinkResult, type VerifyStepKey } from './verify-links.ts';
 import { inspectSubmissionFixture, inspectSubmissionSuite } from './verify-submission.ts';
+import { inspectBrowserEvidence } from './verify-browser.ts';
 
 export type ExitCode = 0 | 1 | 2 | 3;
 type StepResults = {
@@ -19,6 +20,7 @@ type StepResults = {
   doctor: { report: DoctorEvidenceReport; selectedStates: { stateId: string; status: NonNullable<DoctorStateEvidence['capture']>['status'] | 'state-missing' }[] };
   submission: Awaited<ReturnType<typeof inspectSubmissionFixture>>['result'];
   'submission-suite': Awaited<ReturnType<typeof inspectSubmissionSuite>>['result'];
+  'browser-evidence': Awaited<ReturnType<typeof inspectBrowserEvidence>>['result'];
 };
 type StepKind = keyof StepResults;
 type Outcome<K extends StepKind> = { exitCode: ExitCode; result: StepResults[K] } | { exitCode: 2; error: string };
@@ -110,6 +112,7 @@ export async function verifyProject(configPath: string, appRoot?: string) {
       }, key));
     }
     let captures = new Map<string | null, DoctorStateEvidence['capture']>();
+    const capturePaths = new Map<string, string>();
     steps.push(await step('doctor', async (onInput) => {
       const projections = new Map<string, VerifiedProjection>();
       const result = await inspectDoctorEvidence(selected.doctor.config, {}, {
@@ -117,6 +120,13 @@ export async function verifyProject(configPath: string, appRoot?: string) {
         onVerifiedProjection: selected.links === undefined ? undefined : (value) => projections.set(value.actionId, value),
       });
       captures = new Map(result.states.map(({ stateId, capture }) => [stateId, capture]));
+      if (selected.browserEvidence !== undefined) {
+        const documentPaths = new Map(result.submissions.map(({ artifact, context }) => [artifact.path, new URL(context.documentUrl).pathname]));
+        for (const { stateId, path } of result.states) {
+          const pathname = documentPaths.get(path);
+          if (stateId !== null && pathname !== undefined) capturePaths.set(stateId, pathname);
+        }
+      }
       const selectedStates: StepResults['doctor']['selectedStates'] = selected.doctor.states.map((stateId) => {
         const evidence = captures.get(stateId);
         return { stateId, status: evidence?.status ?? 'state-missing' };
@@ -125,13 +135,17 @@ export async function verifyProject(configPath: string, appRoot?: string) {
       if (selected.links !== undefined) links = verifyLinks(selected.links, selected.doctor.states, result, generations, comparisons, projections);
       return { exitCode, result: { report: result, selectedStates } };
     }));
-    if (selected.fixtures.length > 0 || selected.suites.length > 0) {
+    if (selected.fixtures.length > 0 || selected.suites.length > 0 || selected.browserEvidence !== undefined) {
       const actions = new Map(links?.map((link) => [actionKey(link), link]));
       for (const [index, path] of selected.fixtures.entries()) {
         steps.push(await step('submission', (input) => inspectSubmissionFixture(selected.root, path, captures, actions, input), index));
       }
       for (const [index, { path, required }] of selected.suites.entries()) {
         steps.push(await step('submission-suite', (input) => inspectSubmissionSuite(selected.root, path, required, captures, actions, input, version === 3), index));
+      }
+      if (selected.browserEvidence !== undefined) {
+        const { path, required } = selected.browserEvidence;
+        steps.push(await step('browser-evidence', (input) => inspectBrowserEvidence(selected.root, path, required, captures, capturePaths, actions, input)));
       }
     }
     if (changed.size > 0) return report(2, config, steps, `Inputs changed during verification: ${JSON.stringify([...changed].sort())}`, links, version);

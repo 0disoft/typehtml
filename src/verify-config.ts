@@ -5,6 +5,8 @@ import { MAX_SUBMISSION_SCENARIOS } from './testing/submission-report.ts';
 import { submissionSteps } from './testing/submission-steps.ts';
 import { actionKey, type ContractLink, type VerifyStepKey } from './verify-links.ts';
 import type { RequiredSubmissionScenario } from './verify-submission.ts';
+import type { RequiredBrowserScenario } from './verify-browser.ts';
+import { uniqueBrowserEvidenceId } from './testing/browser-report.ts';
 
 export type VerifyConfigVersion = 1 | 2 | 3;
 
@@ -108,7 +110,9 @@ export function parseVerifyConfig(value: JsonValue, configPath: string, version:
   const keys = ['format', 'root', 'generation', 'comparisons', 'doctor'];
   const linked = version >= 2;
   const named = version === 3;
-  const config = object(value, '$', linked ? [...keys, 'contracts', 'submissionFixtures', 'submissionSuites'] : keys);
+  if (linked) keys.push('contracts', 'submissionFixtures', 'submissionSuites');
+  if (named) keys.push('browserEvidence');
+  const config = object(value, '$', keys);
   if (config.format !== `typehtml-verify/${version}`) throw new TypeError('unsupported verify config format');
   const root = resolve(dirname(configPath), config.root === undefined ? '.' : text(config.root, '$.root'));
   const toPath = (value: JsonValue | undefined, location: string) => resolve(root, text(value, location));
@@ -180,5 +184,30 @@ export function parseVerifyConfig(value: JsonValue, configPath: string, version:
   if (new Set([...fixtures, ...suites.map(({ path }) => path)]).size !== fixtures.length + suites.length) {
     throw new TypeError('submission evidence paths must be unique');
   }
-  return { root, generation, comparisons, doctor: { config: toPath(doctor.config, '$.doctor.config'), states }, links, fixtures, suites };
+  let browserEvidence: { path: string; required: RequiredBrowserScenario[] } | undefined;
+  if (config.browserEvidence !== undefined) {
+    const evidence = object(config.browserEvidence, '$.browserEvidence', ['path', 'required']);
+    const path = toPath(evidence.path, '$.browserEvidence.path');
+    if (fixtures.includes(path) || suites.some((suite) => suite.path === path)) throw new TypeError('submission evidence paths must be unique');
+    const specs = list(evidence.required, '$.browserEvidence.required');
+    if (specs.length > MAX_SUBMISSION_SCENARIOS) throw new TypeError('too many required browser scenarios');
+    const ids = new Set<string>();
+    const captureIds = new Set<string>();
+    const linkedActions = new Set(links?.map(actionKey));
+    const required = specs.map((value, index) => {
+      const location = '$.browserEvidence.required[' + index + ']';
+      const rule = object(value, location, ['id', 'formId', 'actionId', 'initialStateId', 'invalidStateId']);
+      const id = uniqueBrowserEvidenceId(rule.id, ids, location + '.id');
+      const formId = text(rule.formId, location + '.formId');
+      const actionId = text(rule.actionId, location + '.actionId');
+      const initialStateId = uniqueBrowserEvidenceId(rule.initialStateId, captureIds, location + '.initialStateId');
+      const invalidStateId = uniqueBrowserEvidenceId(rule.invalidStateId, captureIds, location + '.invalidStateId');
+      if ([initialStateId, invalidStateId].some((stateId) => !linkedActions.has(actionKey({ stateId, formId, actionId })))) {
+        throw new TypeError(location + ' must name contract links for both browser capture states');
+      }
+      return { id, formId, actionId, initialStateId, invalidStateId };
+    });
+    browserEvidence = { path, required };
+  }
+  return { root, generation, comparisons, doctor: { config: toPath(doctor.config, '$.doctor.config'), states }, links, fixtures, suites, browserEvidence };
 }
