@@ -1,6 +1,9 @@
 import { parse } from 'parse5';
 import type { DefaultTreeAdapterTypes } from 'parse5';
+import { attribute, groupRadios, hasAttribute, isElement, optionValue, readRadioChoice, readSelectChoices, walkElements } from './control-choices.ts';
 import type { SourceLocation } from './types.ts';
+
+export { attribute, hasAttribute } from './control-choices.ts';
 
 type P5Node = DefaultTreeAdapterTypes.Node;
 type P5Element = DefaultTreeAdapterTypes.Element;
@@ -80,32 +83,10 @@ export interface TargetResult {
   readonly problem: TargetProblem | null;
 }
 
-export function attribute(element: P5Element, name: string): string | null {
-  const found = element.attrs.find((attr) => attr.name === name);
-  return found ? found.value : null;
-}
-
-export function hasAttribute(element: P5Element, name: string): boolean {
-  return element.attrs.some((attr) => attr.name === name);
-}
-
-function isElement(node: P5Node): node is P5Element {
-  return typeof (node as P5Element).tagName === 'string';
-}
-
 function locationOf(element: P5Element, path: string): SourceLocation {
   const loc = element.sourceCodeLocation;
   if (!loc) return { path, line: 1, column: 1, offset: 0 };
   return { path, line: loc.startLine, column: loc.startCol, offset: loc.startOffset };
-}
-
-function walkElements(root: P5Parent, out: P5Element[]): void {
-  for (const child of root.childNodes) {
-    if (!isElement(child)) continue;
-    out.push(child);
-    if (child.tagName === 'template') continue;
-    walkElements(child, out);
-  }
 }
 
 function firstBaseUrl(documentUrl: string, elements: readonly P5Element[]): string {
@@ -285,23 +266,6 @@ function textContent(node: P5Node): string {
   return 'childNodes' in node ? node.childNodes.map(textContent).join('') : '';
 }
 
-function optionIsDisabled(option: P5Element): boolean {
-  return hasAttribute(option, 'disabled') ||
-    (parentOf(option)?.nodeName === 'optgroup' && hasAttribute(parentOf(option) as P5Element, 'disabled'));
-}
-
-function selectOptions(control: ControlFact): P5Element[] {
-  const elements: P5Element[] = [];
-  walkElements(control.element, elements);
-  return elements.filter((option) => option.tagName === 'option');
-}
-
-function optionText(node: P5Node): string {
-  if (isElement(node) && node.tagName === 'script') return '';
-  if (node.nodeName === '#text') return (node as DefaultTreeAdapterTypes.TextNode).value;
-  return 'childNodes' in node ? node.childNodes.map(optionText).join('') : '';
-}
-
 /** Possible successful controls, not an exhaustive enumeration of every user-selected state. */
 export function collectFormEntries(form: FormFact, submitter: ControlFact | null, skipValidation = false): CollectionResult {
   const entries: HtmlEntry[] = [];
@@ -309,13 +273,7 @@ export function collectFormEntries(form: FormFact, submitter: ControlFact | null
   const unsupportedNames = new Set<string>();
   const conditionalNames = new Set<string>();
   const unsupportedControls: { control: ControlFact; reason: string }[] = [];
-  const radioGroups = new Map<string, ControlFact[]>();
-  for (const control of form.controls) {
-    // Disabled radios still participate in group required/checked validation, but not submission.
-    if (control.type !== 'radio' || control.name === null) continue;
-    const group = radioGroups.get(control.name);
-    if (group) group.push(control); else radioGroups.set(control.name, [control]);
-  }
+  const radioGroups = groupRadios(form.controls);
   const emittedRadioGroups = new Set<string>();
   const append = (control: ControlFact, value: string, count = 1) => {
     const name = control.name!;
@@ -343,9 +301,9 @@ export function collectFormEntries(form: FormFact, submitter: ControlFact | null
       if (emittedRadioGroups.has(control.name)) continue;
       emittedRadioGroups.add(control.name);
       const group = radioGroups.get(control.name)!;
-      const checked = group.findLast((item) => hasAttribute(item.element, 'checked'));
+      const { checked, required } = readRadioChoice(group, skipValidation);
       const representative = checked !== undefined && !checked.disabled ? checked : control;
-      if (skipValidation || !group.some((item) => item.required) || checked?.disabled === true) conditionalNames.add(control.name);
+      if (!required) conditionalNames.add(control.name);
       append(representative, attribute(representative.element, 'value') ?? 'on');
       continue;
     }
@@ -355,8 +313,7 @@ export function collectFormEntries(form: FormFact, submitter: ControlFact | null
       continue;
     }
     if (control.tagName === 'select') {
-      const allOptions = selectOptions(control);
-      const options = allOptions.filter((option) => !optionIsDisabled(option));
+      const { enabled: options, disabledSelected } = readSelectChoices(control.element);
       if (options.length === 0) continue;
       const selected = options.findLast((option) => hasAttribute(option, 'selected')) ?? options[0]!;
       const size = Number(attribute(control.element, 'size') ?? 0);
@@ -364,8 +321,8 @@ export function collectFormEntries(form: FormFact, submitter: ControlFact | null
         if (skipValidation || !control.required) conditionalNames.add(control.name);
       }
       // A disabled selected option can satisfy native required validation but supplies no entry.
-      if (allOptions.some((option) => optionIsDisabled(option) && hasAttribute(option, 'selected'))) conditionalNames.add(control.name);
-      append(control, attribute(selected, 'value') ?? optionText(selected).replace(/[\t\n\f\r ]+/g, ' ').replace(/^ | $/g, ''), control.multiple ? options.length : 1);
+      if (disabledSelected) conditionalNames.add(control.name);
+      append(control, optionValue(selected), control.multiple ? options.length : 1);
       continue;
     }
     append(control, control.tagName === 'textarea' ? textContent(control.element).replace(/\r?\n/g, '\r\n') : attribute(control.element, 'value') ?? '');

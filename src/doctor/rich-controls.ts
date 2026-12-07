@@ -1,8 +1,8 @@
 import type { DefaultTreeAdapterTypes } from 'parse5';
-import { attribute, hasAttribute, type ControlFact, type FormFact } from './html.ts';
+import { attribute, groupRadios, hasAttribute, isElement, optionValue, readRadioChoice, readSelectChoices } from './control-choices.ts';
+import type { ControlFact, FormFact } from './html.ts';
 import type { SourceLocation } from './types.ts';
 
-type Element = DefaultTreeAdapterTypes.Element;
 type Node = DefaultTreeAdapterTypes.Node;
 
 export interface RichFieldFact {
@@ -23,33 +23,10 @@ export interface RichCollectionResult {
   readonly unsupportedNames: ReadonlySet<string>;
 }
 
-function isElement(node: Node): node is Element { return 'tagName' in node; }
-
-function optionsIn(element: Element): Element[] {
-  const options: Element[] = [];
-  const visit = (node: Node) => {
-    if (!isElement(node) || node.tagName === 'template') return;
-    if (node.tagName === 'option') options.push(node);
-    for (const child of node.childNodes) visit(child);
-  };
-  for (const child of element.childNodes) visit(child);
-  return options;
-}
-
-function disabledOption(option: Element): boolean {
-  const parent = option.parentNode;
-  return hasAttribute(option, 'disabled') || parent !== null && parent !== undefined &&
-    isElement(parent) && parent.tagName === 'optgroup' && hasAttribute(parent, 'disabled');
-}
-
 function text(node: Node): string {
   if (node.nodeName === '#text') return (node as DefaultTreeAdapterTypes.TextNode).value;
   if (isElement(node) && node.tagName === 'script') return '';
   return 'childNodes' in node ? node.childNodes.map(text).join('') : '';
-}
-
-function optionValue(option: Element): string {
-  return attribute(option, 'value') ?? text(option).replace(/[\t\n\f\r ]+/g, ' ').replace(/^ | $/g, '');
 }
 
 /**
@@ -62,12 +39,7 @@ export function collectRichFormControls(form: FormFact, submitter: ControlFact |
   const fields = new Map<string, MutableFact>();
   const unsupportedControls: { control: ControlFact; reason: string }[] = [];
   const unsupportedNames = new Set<string>();
-  const groups = new Map<string, ControlFact[]>();
-  for (const control of form.controls) {
-    if (control.type !== 'radio' || control.name === null) continue;
-    const group = groups.get(control.name);
-    if (group) group.push(control); else groups.set(control.name, [control]);
-  }
+  const groups = groupRadios(form.controls);
   const emittedGroups = new Set<string>();
   const append = (controls: readonly ControlFact[], minimum: number, maximum: number | null,
     kind: 'text' | 'file', choices: readonly { value: string; control: ControlFact }[] = []) => {
@@ -100,8 +72,7 @@ export function collectRichFormControls(form: FormFact, submitter: ControlFact |
       emittedGroups.add(control.name);
       const group = groups.get(control.name)!;
       const enabled = group.filter((item) => !item.disabled);
-      const checked = group.findLast((item) => hasAttribute(item.element, 'checked'));
-      const minimum = !skipValidation && group.some((item) => item.required) && checked?.disabled !== true ? 1 : 0;
+      const minimum = readRadioChoice(group, skipValidation).required ? 1 : 0;
       append(enabled, minimum, 1, 'text', enabled.map((item) => ({ value: attribute(item.element, 'value') ?? 'on', control: item })));
       continue;
     }
@@ -110,9 +81,7 @@ export function collectRichFormControls(form: FormFact, submitter: ControlFact |
       continue;
     }
     if (control.tagName === 'select') {
-      const all = optionsIn(control.element);
-      const options = all.filter((option) => !disabledOption(option));
-      const disabledSelected = all.some((option) => disabledOption(option) && hasAttribute(option, 'selected'));
+      const { all, enabled: options, disabledSelected } = readSelectChoices(control.element);
       const multiple = hasAttribute(control.element, 'multiple');
       const listbox = multiple || Number(attribute(control.element, 'size') ?? 0) > 1;
       const minimum = redactedValues || options.length === 0 || disabledSelected || listbox && (skipValidation || !control.required) ? 0 : 1;
