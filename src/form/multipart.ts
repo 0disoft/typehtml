@@ -1,5 +1,6 @@
 import { make, defaultIsFile, type PartInfo, type MultipartError } from 'multipasta';
 import { WireError, type FormEntry, type FormEntryPolicy, type FormReadLimits } from '../runtime/wire.ts';
+import { recordRejectedField } from '../runtime/wire-rejection.ts';
 import { captureUploadedFile, createTemporaryUploadStore, type TemporaryUpload, type TemporaryUploadStore, type UploadedFile } from './upload-storage.ts';
 import { UPLOAD_LIMITS, type UploadFields } from './uploads.ts';
 
@@ -87,7 +88,7 @@ export async function readMultipartForm(request: Request, limits: MultipartLimit
   const stop = (error: unknown) => { controller.abort(error); };
   const allowed = (name: string) => {
     active();
-    if (!names.has(name) || name.includes('\0')) throw new WireError(400, 'UNKNOWN_FIELD');
+    if (!names.has(name) || name.includes('\0')) throw recordRejectedField(new WireError(400, 'UNKNOWN_FIELD'), name);
     if (Buffer.byteLength(name) > text.maxKeyBytes) throw new WireError(413, 'KEY_TOO_LARGE');
     if (++partCount > text.maxEntries) throw new WireError(413, 'TOO_MANY_ENTRIES');
     if (partCount > limits.maxParts) throw new WireError(413, 'TOO_MANY_PARTS');

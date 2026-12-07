@@ -13,7 +13,7 @@ const rows = (minItems: number, maxItems: number): WireFormDefinition =>
 const files = (maxFiles: number): WireFormDefinition =>
   ({ ...base, uploads: { files: { multiple: true, maxFiles } }, multipart: {} });
 
-async function fixture(run: (compare: (before: WireFormDefinition, after: WireFormDefinition, profile?: 'v4' | 'v3') =>
+async function fixture(run: (compare: (before: WireFormDefinition, after: WireFormDefinition, profile?: 'v4' | 'v3' | 'v5') =>
   ReturnType<typeof compareFormFiles>) => Promise<void>) {
   const root = await mkdtemp(join(tmpdir(), 'typehtml-compare-v4-'));
   const paths = [join(root, 'before.json'), join(root, 'after.json')] as const;
@@ -87,4 +87,65 @@ test('v4 leaves blocked, patterned, and out-of-budget examples unknown', async (
   expect(await compare(constrained, { ...constrained, limits: { maxBytes: 20 } })).toMatchObject({ status: 'unknown' });
   const large = { ...base, limits: { maxBytes: 600_000, maxValueBytes: 500_000 } };
   expect(await compare(large, { ...large, limits: { ...large.limits, maxBytes: 500_000 } })).toMatchObject({ status: 'unknown' });
+}));
+
+test('v5 attributes row and file witnesses to the actual rejected declaration', async () => fixture(async (compare) => {
+  const row = { minItems: 1, maxItems: 2, rowKey: 'key', fields: { key } };
+  const before = { ...base, collections: { other: row, rows: { ...row, minItems: 0 } } };
+  const after = rows(0, 1);
+  const legacy = await compare(before, after, 'v4');
+  expect(legacy.changes).toContainEqual(expect.objectContaining({ path: '/collections/rows/items', wireEffect: 'breaking' }));
+  const v5 = await compare(before, after, 'v5');
+  expect(v5).toMatchObject({ format: 'typehtml-form-diff/5', status: 'unknown', changes: [
+    { path: '/collections/other', replay: { reason: 'out-of-scope' } },
+    { path: '/collections/rows/items', replay: { reason: 'no-confirmed-rejection' } },
+  ] });
+  expect(v5.changes[1]).not.toHaveProperty('transportWitness');
+  expect(formDiffFailsGate(v5, 'breaking')).toBe(false);
+  expect(formDiffFailsGate(v5, 'any-risk')).toBe(true);
+
+  for (const [previous, next, code] of [
+    [rows(0, 3), rows(0, 1), 'INVALID_KEY'],
+    [{ ...rows(0, 3), multipart: {} }, { ...rows(0, 1), multipart: {} }, 'UNKNOWN_FIELD'],
+    [rows(0, 3), rows(1, 3), 'MIN_ITEMS'],
+    [files(4), files(1), 'MAX_FILES'],
+  ] as const) {
+    const report = await compare(previous, next, 'v5');
+    expect(report).toMatchObject({ status: 'breaking', changes: [{ transportWitness: { before: 'accepted', after: { code } } }] });
+    expect(report.changes[0]).not.toHaveProperty('replay');
+    expect(formDiffFailsGate(report, 'breaking')).toBe(true);
+  }
+}));
+
+test('v5 distinguishes unavailable samples, old rejections and unsupported replay', async () => fixture(async (compare) => {
+  const capped = { maxEntries: 3 };
+  expect(await compare({ ...rows(0, 3), limits: capped }, { ...rows(0, 1), limits: capped }, 'v5')).toMatchObject({
+    changes: [{ path: '/collections/rows/items', replay: { reason: 'no-candidate' } }],
+  });
+  const shortKey = (maxItems: number) => ({ ...base, limits: { maxEntries: 100 }, collections: { rows: {
+    maxItems, rowKey: 'key', fields: { key: { ...key, maxLength: 1 } },
+  } } });
+  expect(await compare(shortKey(40), shortKey(36), 'v5')).toMatchObject({
+    changes: [{ path: '/collections/rows/items', replay: { reason: 'before-rejected' } }],
+  });
+  const patterned = { ...base, fields: { owner: { ...base.fields.owner, pattern: '^x+$' } } };
+  expect(await compare(patterned, { ...patterned, limits: { maxBytes: 15 } }, 'v5')).toMatchObject({
+    changes: [{ path: '/limits/maxBytes', replay: { reason: 'out-of-scope' } }],
+  });
+}));
+
+test('v5 reports the shared replay budget deterministically', async () => fixture(async (compare) => {
+  const groups = (maxItems: number) => ({ ...base, collections: Object.fromEntries(Array.from({ length: 66 }, (_, index) =>
+    ['rows' + String(index).padStart(2, '0'), { maxItems, rowKey: 'key', fields: { key } }],
+  )) });
+  const previous = groups(2);
+  const next = groups(1);
+  const report = await compare(previous, next, 'v5');
+  expect(report.changes).toHaveLength(66);
+  expect(report.changes.slice(0, 64).every((change) => 'transportWitness' in change)).toBe(true);
+  expect(report.changes.slice(64)).toMatchObject([
+    { path: '/collections/rows64/items', wireEffect: 'unknown', replay: { reason: 'budget-exhausted' } },
+    { path: '/collections/rows65/items', wireEffect: 'unknown', replay: { reason: 'budget-exhausted' } },
+  ]);
+  expect(await compare(previous, next, 'v5')).toEqual(report);
 }));

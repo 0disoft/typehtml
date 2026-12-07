@@ -1,4 +1,5 @@
 import type { HttpContract, ProtocolContract } from '../contract/types.ts';
+import { recordRejectedField } from './wire-rejection.ts';
 
 /** HTTP status codes used by the wire layer. */
 export type WireStatus = 400 | 408 | 413 | 415;
@@ -297,7 +298,7 @@ export async function readUrlEncodedEntries(
       const { text: key, size: keyBytes } = decodePart(bytes.subarray(start, split));
       const { text: value, size: valueBytes } = decodePart(bytes.subarray(split < end ? split + 1 : end, end));
       if (deniedKeys.has(key) || (!businessKey.test(key) && !protocolKey.test(key) && !declared.has(key))) {
-        throw new WireError(400, 'INVALID_KEY');
+        throw recordRejectedField(new WireError(400, 'INVALID_KEY'), key);
       }
       if (keyBytes > options.maxKeyBytes) {
         throw new WireError(413, 'KEY_TOO_LARGE');

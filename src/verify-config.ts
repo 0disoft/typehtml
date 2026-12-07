@@ -1,4 +1,4 @@
-import { dirname, resolve } from 'node:path';
+import { dirname, posix, resolve, win32 } from 'node:path';
 import type { JsonObject, JsonValue } from './contract/strict-json.ts';
 import { CAPTURE_STATE_ID } from './doctor/capture-redaction.ts';
 import { MAX_SUBMISSION_SCENARIOS } from './testing/submission-report.ts';
@@ -79,6 +79,31 @@ export function verifyConfigVersion(value: JsonValue): VerifyConfigVersion {
   return value.format === 'typehtml-verify/2' ? 2 : 1;
 }
 
+export function parseVerifyWorkspaceConfig(value: JsonValue) {
+  const config = object(value, '$', ['format', 'concurrency', 'projects']);
+  if (config.format !== 'typehtml-verify-workspace/1') throw new TypeError('unsupported verify workspace config format');
+  const concurrency = config.concurrency === undefined ? 2 : config.concurrency;
+  if (typeof concurrency !== 'number' || !Number.isInteger(concurrency) || concurrency < 1 || concurrency > 8) {
+    throw new TypeError('$.concurrency must be an integer from 1 to 8');
+  }
+  function relativePath(value: JsonValue | undefined, location: string) {
+    const path = text(value, location);
+    if (posix.isAbsolute(path) || win32.parse(path).root !== '') throw new TypeError(`${location} must be relative`);
+    return path;
+  }
+  const ids = new Set<string>();
+  const projects = list(config.projects, '$.projects');
+  if (projects.length > 32) throw new TypeError('$.projects must contain at most 32 projects');
+  return { concurrency, projects: projects.map((value, index) => {
+    const path = `$.projects[${index}]`;
+    const project = object(value, path, ['id', 'root', 'config']);
+    const id = text(project.id, `${path}.id`);
+    if (!CAPTURE_STATE_ID.test(id) || ids.has(id.toLowerCase())) throw new TypeError(`${path}.id must be a unique project ID`);
+    ids.add(id.toLowerCase());
+    return { id, root: relativePath(project.root, `${path}.root`), config: relativePath(project.config, `${path}.config`) };
+  }) };
+}
+
 export function parseVerifyConfig(value: JsonValue, configPath: string, version: VerifyConfigVersion) {
   const keys = ['format', 'root', 'generation', 'comparisons', 'doctor'];
   const linked = version >= 2;
@@ -106,7 +131,9 @@ export function parseVerifyConfig(value: JsonValue, configPath: string, version:
     const failOn = step.failOn === undefined ? 'breaking' : step.failOn;
     if (failOn !== 'breaking' && failOn !== 'any-risk') throw new TypeError(`${path}.failOn must be breaking or any-risk`);
     const profile = step.profile === undefined ? 'v2' : step.profile;
-    if (profile !== 'v2' && profile !== 'v3' && profile !== 'v4') throw new TypeError(`${path}.profile must be v2, v3 or v4`);
+    if (profile !== 'v2' && profile !== 'v3' && profile !== 'v4' && !(named && profile === 'v5')) {
+      throw new TypeError(`${path}.profile must be ${named ? 'v2, v3, v4 or v5' : 'v2, v3 or v4'}`);
+    }
     return { key, before: toPath(step.before, `${path}.before`), after: toPath(step.after, `${path}.after`), failOn, profile } as const;
   });
   const doctor = object(config.doctor, '$.doctor', ['config', 'states']);

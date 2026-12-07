@@ -1,23 +1,24 @@
 import { afterEach, expect, spyOn, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
-import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join, sep } from 'node:path';
 import { compareFormFiles } from '../src/contract/form-diff.ts';
 import { ContractSnapshotCache } from '../src/contract/json-snapshot.ts';
 import { collectSelectedHtml, runDoctorEvidence, writeRenderedCollection } from '../src/doctor/index.ts';
 import { defineWireForm } from '../src/form/wire-manifest.ts';
 import { generateFiles } from '../src/generate.ts';
 import { verifyProject } from '../src/verify.ts';
+import { verifyWorkspace } from '../src/verify-workspace.ts';
 
 const dirs: string[] = [];
 afterEach(async () => { for (const path of dirs.splice(0)) await rm(path, { recursive: true, force: true }); });
 const fields = { name: { type: 'string', required: true }, subscribe: { type: 'boolean' } } as const;
 const wire = (f: typeof fields | Pick<typeof fields, 'name'>) => JSON.stringify(defineWireForm({ id: 'profile.save', path: '/save', fields: f }).definition);
 
-async function fixture() {
-  const root = await mkdtemp(join(tmpdir(), 'typehtml-verify-'));
+async function fixture(parent = tmpdir()) {
+  const root = await mkdtemp(join(parent, 'typehtml-verify-'));
   dirs.push(root);
   const contractPath = join(root, 'form.json');
   const outDir = join(root, 'generated');
@@ -173,6 +174,91 @@ function namedConfig() {
     contracts: config.contracts.map((link) => ({ ...link, generation: 'generate-profile', comparison: 'compare-profile' })),
   };
 }
+
+async function workspaceFixture() {
+  const root = await mkdtemp(join(tmpdir(), 'typehtml-verify-workspace-'));
+  dirs.push(root);
+  const path = join(root, 'workspace.json');
+  const config = (projects: { id: string; root: string; config: string }[], concurrency = 2) =>
+    JSON.stringify({ format: 'typehtml-verify-workspace/1', concurrency, projects });
+  const project = (id: string, app: { root: string }) => ({ id, root: basename(app.root), config: 'verify.json' });
+  return { root, path, config, project };
+}
+
+test('workspace verify aggregates isolated project evidence in declaration order and applies exit precedence', async () => {
+  const workspace = await workspaceFixture();
+  const [primary, missing, failed] = await Promise.all(Array.from({ length: 3 }, () => fixture(workspace.root)));
+  const named = namedConfig();
+  await writeFile(primary!.configPath, JSON.stringify({ ...named, comparisons: [{ ...named.comparisons[0], profile: 'v5', failOn: 'breaking' }] }));
+  const old = JSON.parse(await readFile(primary!.baseline, 'utf8'));
+  await writeFile(primary!.baseline, JSON.stringify({ ...old, id: 'profile.old' }));
+  await missing!.writeConfig(['unselected']);
+  await writeFile(join(failed!.generation.outDir, 'form-definition.ts'), 'stale');
+
+  const projects = [workspace.project('primary', primary!), workspace.project('incomplete', missing!),
+    workspace.project('stale', failed!), { id: 'broken-config', root: '.', config: 'missing.json' }];
+  const bytes = workspace.config(projects);
+  await writeFile(workspace.path, bytes);
+  const result = await verifyWorkspace(workspace.path);
+  expect(result).toMatchObject({ format: 'typehtml-verify-workspace-report/1', status: 'error', exitCode: 2,
+    config: { sha256: createHash('sha256').update(bytes).digest('hex') } });
+  expect(result.projects.map(({ id, exitCode }) => [id, exitCode])).toEqual([
+    ['primary', 0], ['incomplete', 3], ['stale', 1], ['broken-config', 2],
+  ]);
+  expect(result.projects[0]).toMatchObject({ report: { format: 'typehtml-verify-report/3', steps: [
+    { kind: 'generation' },
+    { id: 'compare-profile', result: { format: 'typehtml-form-diff/5', changes: [{ path: '/id', replay: { reason: 'out-of-scope' } }] } },
+    { kind: 'doctor' },
+  ] } });
+  for (const entry of result.projects) {
+    if ('report' in entry) {
+      for (const { inputs } of entry.report.steps) {
+        expect(inputs.every((input) => input.path.startsWith(entry.root + sep))).toBe(true);
+      }
+    }
+  }
+  expect(await verifyWorkspace(workspace.path)).toEqual(result);
+  for (const [count, code, status] of [[3, 1, 'failed'], [2, 3, 'incomplete'], [1, 0, 'passed']] as const) {
+    await writeFile(workspace.path, workspace.config(projects.slice(0, count), 1));
+    expect(await verifyWorkspace(workspace.path)).toMatchObject({ exitCode: code, status });
+  }
+});
+
+test('workspace verify rejects malformed entries and contains project reads including resolved links', async () => {
+  const workspace = await workspaceFixture();
+  const [app, sibling] = await Promise.all([fixture(workspace.root), fixture(workspace.root)]);
+  const target = workspace.project('app', app);
+  await writeFile(workspace.path, workspace.config([target, { ...target, id: 'APP' }]));
+  expect(await verifyWorkspace(workspace.path)).toMatchObject({ exitCode: 2, error: '$.projects[1].id must be a unique project ID', projects: [] });
+  await writeFile(workspace.path, workspace.config([target], 9));
+  expect(await verifyWorkspace(workspace.path)).toMatchObject({ exitCode: 2, error: '$.concurrency must be an integer from 1 to 8', projects: [] });
+  await writeFile(workspace.path, workspace.config([{ ...target, config: app.configPath }]));
+  expect(await verifyWorkspace(workspace.path)).toMatchObject({ exitCode: 2, error: '$.projects[0].config must be relative', projects: [] });
+
+  const link = join(app.root, 'other');
+  await symlink(sibling.root, link, process.platform === 'win32' ? 'junction' : 'dir');
+  const config = JSON.parse(await readFile(app.configPath, 'utf8'));
+  await writeFile(app.configPath, JSON.stringify({
+    ...config, generation: [{ source: 'form.json', outDir: 'other/generated' }],
+    comparisons: [{ before: 'other/form.json', after: 'form.json' }],
+    doctor: { config: 'other/capture/doctor.config.json', states: ['initial'] },
+  }));
+  await writeFile(workspace.path, workspace.config([
+    target, { ...target, id: 'escaped-config', config: 'other/verify.json' }, { ...target, id: 'escaped-root', root: '..' },
+    workspace.project('sibling', sibling),
+  ]));
+  const result = await verifyWorkspace(workspace.path);
+  expect(result.projects).toMatchObject([
+    { id: 'app', exitCode: 2, report: { steps: [
+      { kind: 'generation', exitCode: 2 },
+      { kind: 'comparison', exitCode: 2, inputs: [] },
+      { kind: 'doctor', exitCode: 2, inputs: [] },
+    ] } },
+    { id: 'escaped-config', exitCode: 2, report: { steps: [] } },
+    { id: 'escaped-root', exitCode: 2, error: expect.stringContaining('escapes the workspace root') },
+    { id: 'sibling', exitCode: 0 },
+  ]);
+});
 
 test('verify/3 keeps contract links and evidence stable when both step lists are reordered', async () => {
   const { root, configPath } = await fixture();

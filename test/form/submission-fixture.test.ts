@@ -7,6 +7,7 @@ import { generateFiles } from '../../src/generate.ts';
 import { createFormRequest, runFormSubmissionFixture, runFormSubmissionSuite, trackFixtureUploads,
   writeFormSubmissionFixture, writeFormSubmissionSuite, type FormSubmissionSuiteOptions } from '../../src/testing/index.ts';
 import { verifyProject } from '../../src/verify.ts';
+import { verifyWorkspace } from '../../src/verify-workspace.ts';
 
 const origin = 'https://fixture.test';
 const token = 'local-fixture-token';
@@ -224,6 +225,15 @@ test('named submissions resolve reordered buttons, track uploads, redact evidenc
     omitted.scenarios.pop();
     await writeFile(saved.reportPath, JSON.stringify(omitted));
     expect((await verifyProject(config)).steps.at(-1)).toMatchObject({ exitCode: 3, result: { reason: 'scenario-missing', scenarioId: 'draft' } });
+    const workspacePath = join(root, 'workspace.json');
+    await writeFile(workspacePath, JSON.stringify({ format: 'typehtml-verify-workspace/1',
+      projects: [{ id: 'uploads', root: '.', config: 'verify.json' }] }));
+    const workspace = await verifyWorkspace(workspacePath);
+    expect(workspace).toMatchObject({ exitCode: 3, projects: [{ id: 'uploads', exitCode: 3 }] });
+    const workspaceProject = workspace.projects[0]!;
+    expect('report' in workspaceProject && workspaceProject.report.steps.at(-1)).toMatchObject({
+      kind: 'submission-suite', exitCode: 3, result: { reason: 'scenario-missing', scenarioId: 'draft' },
+    });
     const tampered = JSON.parse(evidence);
     tampered.scenarios[1].steps[1].sha256 = 'a'.repeat(64);
     await writeFile(saved.reportPath, JSON.stringify(tampered));

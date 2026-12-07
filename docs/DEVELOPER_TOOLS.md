@@ -346,6 +346,7 @@ typehtml compare --before previous.wire.json --after current.wire.json --fail-on
 typehtml compare --before previous.wire.json --after current.wire.json --format v2 --fail-on any-risk
 typehtml compare --before previous.wire.json --after current.wire.json --format v3 --fail-on any-risk
 typehtml compare --before previous.wire.json --after current.wire.json --format v4 --fail-on any-risk
+typehtml compare --before previous.wire.json --after current.wire.json --format v5 --fail-on any-risk
 ```
 
 The default report remains `typehtml-form-diff/1`. With `--format v2`, each
@@ -366,9 +367,29 @@ A confirmed rejection includes `transportWitness` with the body SHA-256,
 content type, size, part counts and observed rejection code. Replay uses
 synthetic inputs and a disposable upload store in memory. It does not save
 the body, run declared regexes, call external validators or execute app logic.
-It tries at most 64 distinct bodies across the comparison, with up to 256
-parts and 256 KiB per body. If the replay cannot establish breakage within
+It tries at most 64 bodies across the comparison and skips duplicates within
+each target, with up to 256 parts and 256 KiB per body. If the replay cannot establish breakage within
 that scope, the tightening remains `unknown`. Timeout changes stay unproven.
+
+With `--format v5`, `typehtml-form-diff/5` adds `replay.reason` to every
+`unknown` change. For a transport replay to establish `breaking`, the old
+transport must accept the same bytes that the new transport rejects for the
+declared rule under review. For collection and upload counts, the rejection
+must identify the affected declaration. The report still records body digests
+and verdicts alongside the existing declaration and decoded-shape results.
+
+| `replay.reason` | Meaning |
+| --- | --- |
+| `out-of-scope` | The changed rule or transport is unsupported for replay. This includes regex, timeout, and structural changes. |
+| `no-candidate` | The comparison could not construct a sample within the old declarations and replay size bounds. |
+| `before-rejected` | All attempted samples were rejected by the previous transport. |
+| `no-confirmed-rejection` | The old transport accepted a sample, while the new transport accepted it or rejected it for a different rule. |
+| `budget-exhausted` | The comparison reached its shared 64-attempt limit with a candidate still untried. |
+
+If a change has multiple failed attempts or bounds, its reason uses this
+precedence from highest to lowest — budget exhausted, no confirmed rejection,
+before rejected, no candidate, out of scope. Gate selection works the same
+way as the earlier profiles. The `any-risk` gate includes unknown changes.
 
 The command reads two flat or rich static manifests. Reports exit with code 0 by default, code 1 when the chosen `--fail-on breaking` or `--fail-on any-risk` gate is triggered, and code 2 for invalid arguments or manifests.
 
@@ -582,8 +603,49 @@ IDs are case-sensitive and unique within each step list. They start with an
 ASCII letter, followed by up to 100 ASCII letters, digits, underscores, or
 hyphens. Duplicate IDs and unresolved references fail before checks run.
 `typehtml-verify-report/3` emits an `id` on generation and comparison step
-results and uses the same IDs in its contract links. Comparison profiles,
-submission evidence, and exit codes follow the verify/2 rules.
+results and uses the same IDs in its contract links. Select `"profile": "v5"`
+on a named comparison to include [replay reasons](#review-wire-changes-before-merging)
+in that step. Comparisons still default to v2, and submission evidence and exit
+codes follow the verify/2 rules.
+
+### Verify multiple apps in CI
+
+```sh
+typehtml verify --workspace verify.workspace.json
+```
+
+```json
+{
+  "format": "typehtml-verify-workspace/1",
+  "concurrency": 2,
+  "projects": [
+    { "id": "checkout", "root": "apps/checkout", "config": "verify.json" },
+    { "id": "admin", "root": "apps/admin", "config": "ci/verify.json" }
+  ]
+}
+```
+
+Each `root` is relative to the resolved workspace config directory, and each
+`config` is relative to its app root. Existing app configs keep their verify
+version and resolve their own paths as usual. In workspace mode a project's
+verification inputs must stay within its app root, including through symlinks.
+If an existing CI config reads a shared baseline outside its app root, include
+the baseline in the app root before enabling workspace verification.
+
+List 1–32 projects with IDs unique without regard to case. IDs begin with
+an ASCII letter followed by up to 100 ASCII letters, digits, underscores or
+hyphens. Concurrency defaults to 2 and accepts 1–8. Each app runs read-only
+verification against its saved evidence with its own snapshot cache.
+
+The `typehtml-verify-workspace-report/1` report includes the workspace config
+digest and results in the declared project order, even when a different app
+finishes first. Use `projects[].id` to locate the app and `projects[].report.steps`
+to locate the named comparison, Doctor state or submission scenario alongside
+its original evidence. App configuration errors stay with the app, and a
+workspace configuration error returns an empty project list. All declared
+projects run even when one fails. CI uses the same precedence as single-app
+verification, from highest to lowest — error (2), failed (1), incomplete (3),
+passed (0).
 
 ## Doctor watch and LSP reuse
 

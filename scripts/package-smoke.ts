@@ -209,14 +209,15 @@ async function checkCapturedStarter(
   checks.push(`standalone rich ${runtime}: installed verify/2 comparison v3 opt-in with v2 default`);
 
   const stepIds = ['greeting', 'preview'] as const;
-  await writeFile(join(directory, 'verify.json'), JSON.stringify({
+  const namedConfig = {
     ...verifyConfig, format: 'typehtml-verify/3',
     generation: verifyConfig.generation.map((step, index) => ({ ...step, id: stepIds[index] })).reverse(),
     comparisons: verifyConfig.comparisons.map((step, index) => ({ ...step, id: stepIds[index] })),
     contracts: actionIds.map((actionId, index) => ({
       generation: stepIds[index], comparison: stepIds[index], actions: requiredActionEvidence.filter((action) => action.actionId === actionId),
     })),
-  }));
+  };
+  await writeFile(join(directory, 'verify.json'), JSON.stringify(namedConfig));
   const named = JSON.parse(await run('installed named CI contract links', verifyCommand, directory));
   expect(named.format === 'typehtml-verify-report/3' && named.exitCode === 0 && named.links.length === 4
     && named.links.every(({ status, generation, comparison, actionId }: Record<string, string>) =>
@@ -224,6 +225,34 @@ async function checkCapturedStarter(
     && named.steps.slice(0, 4).map(({ id }: { id: string }) => id).join(',') === 'preview,greeting,greeting,preview',
   'installed verify/3 did not resolve stable IDs from reordered steps');
   checks.push(`standalone rich ${runtime}: installed verify/3 keeps links stable across reordered steps`);
+
+  const baseline = JSON.parse(await readFile(join(directory, 'baseline-form.json'), 'utf8'));
+  await writeFile(join(directory, 'workspace-baseline.json'), JSON.stringify({ ...baseline, id: 'greeting.previous' }));
+  await writeFile(join(directory, 'workspace-app.json'), JSON.stringify({
+    ...namedConfig, comparisons: namedConfig.comparisons.map((step, index) => index === 0
+      ? { ...step, before: 'workspace-baseline.json', profile: 'v5', failOn: 'breaking' }
+      : step),
+  }));
+  await writeFile(join(directory, 'verify.workspace.json'), JSON.stringify({
+    format: 'typehtml-verify-workspace/1', projects: [
+      { id: 'diagnostic', root: '.', config: 'workspace-app.json' },
+      { id: 'legacy', root: '.', config: 'verify.json' },
+    ],
+  }));
+  const workspace = JSON.parse(await run('installed workspace verification', [runtime === 'bun' ? bun : node!, cli,
+    'verify', '--workspace', 'verify.workspace.json'], directory));
+  expect(workspace.format === 'typehtml-verify-workspace-report/1' && workspace.exitCode === 0
+    && workspace.projects.map(({ id }: { id: string }) => id).join(',') === 'diagnostic,legacy'
+    && workspace.projects[0]?.report.steps[2]?.result.format === 'typehtml-form-diff/5'
+    && workspace.projects[0]?.report.steps[2]?.result.changes[0]?.replay.reason === 'out-of-scope'
+    && workspace.projects[1]?.report.steps[2]?.result.format === 'typehtml-form-diff/2',
+  'installed workspace report did not preserve project order and nested compare profiles');
+  const risk = JSON.parse(await run('installed v5 compare risk gate', [runtime === 'bun' ? bun : node!, cli,
+    'compare', '--before', 'workspace-baseline.json', '--after', 'form.json', '--format', 'v5', '--fail-on', 'any-risk'],
+  directory, 90_000, 1));
+  expect(risk.format === 'typehtml-form-diff/5' && risk.status === 'unknown' &&
+    risk.changes[0]?.replay.reason === 'out-of-scope', 'installed v5 comparison did not return its unknown reason and any-risk exit');
+  checks.push(`standalone rich ${runtime}: installed workspace verification and v5 replay diagnostics`);
 }
 
 async function checkStarterVerify(directory: string, runtime: 'bun' | 'node', cli: string): Promise<void> {

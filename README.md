@@ -4,7 +4,7 @@ Typed contracts for native HTML forms and server boundaries.
 
 `@0disoft/typehtml` connects typed input schemas, native forms, and server handlers. Use a flat JSON contract or a Standard Schema validator with explicit transport fields. It provides bounded URL-encoded and opt-in multipart parsing, typed decoded input, public output validation, and a Doctor CLI that finds form/contract mismatches. It uses ordinary HTML and standard `Request`/`Response` routes.
 
-This checkout contains **`0.18.0`**. The npm **`alpha`** channel uses the scoped name `@0disoft/typehtml`.
+This checkout contains **`0.19.0`**. The npm **`alpha`** channel uses the scoped name `@0disoft/typehtml`.
 
 For an existing project:
 
@@ -71,6 +71,7 @@ typehtml doctor --config doctor.config.json --format sarif
 typehtml doctor --config doctor.config.json --format text --watch
 typehtml capture --config capture.json --out-dir snapshots
 typehtml verify --config verify.json
+typehtml verify --workspace verify.workspace.json
 typehtml lsp --config doctor.config.json
 typehtml catalog --config catalog.config.json --out-dir form-catalog
 typehtml compare --before previous.wire.json --after current.wire.json --fail-on any-risk
@@ -81,6 +82,8 @@ typehtml compare --before previous.wire.json --after current.wire.json --fail-on
 Use `typehtml doctor --config snapshots/doctor.config.json --format json-v2` to inspect capture verification and native action coverage by state. See [Doctor action coverage](docs/DEVELOPER_TOOLS.md#check-actions-across-selected-captures).
 
 `typehtml verify --config verify.json` checks generated output, baseline manifests, and required capture states in one CI run. Opt in to `typehtml-verify/2` to require that generation, comparison, and Doctor use the same authoritative contract. Run `compare --format v3` or select `"profile": "v3"` on a verify/2 comparison to check collection and upload counts. [Verification config and exit codes](docs/DEVELOPER_TOOLS.md#verify-generated-files-manifests-and-captures-in-ci)
+
+Use `verify --workspace` to run existing app verifiers together and keep each app's evidence in the CI report. Use `compare --format v5` or opt in with `"profile": "v5"` on a named verify/3 comparison to see why a change remains unknown. [Workspace verification](docs/DEVELOPER_TOOLS.md#verify-multiple-apps-in-ci) · [Comparison profiles](docs/DEVELOPER_TOOLS.md#review-wire-changes-before-merging)
 
 Use `typehtml-verify/3` to link the same evidence by stable generation and comparison IDs. [Named verification steps](docs/DEVELOPER_TOOLS.md#name-verification-steps)
 

@@ -67,12 +67,12 @@ function severity(value: JsonValue | undefined, path: string): 'error' | 'warnin
   return text;
 }
 
-export function withinRoot(rootDir: string, candidate: string): string {
+export function withinRoot(rootDir: string, candidate: string, label = 'the Doctor root'): string {
   const absoluteRoot = resolve(rootDir);
   const absolute = resolve(candidate);
   const rel = relative(absoluteRoot, absolute);
   if (rel === '..' || rel.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`) || isAbsolute(rel)) {
-    throw new DoctorConfigError('CONFIG_PATH_ESCAPE', 'configured path escapes the Doctor root');
+    throw new DoctorConfigError('CONFIG_PATH_ESCAPE', `configured path escapes ${label}`);
   }
   return absolute;
 }
@@ -367,12 +367,14 @@ export async function loadDoctorConfig(configPath: string): Promise<LoadedDoctor
 
 export async function readDoctorConfig(
   configPath: string, cache?: DoctorProjectionCache, onInput?: InputDigestSink, rootBase = process.cwd(),
-  onVerifiedProjection?: VerifiedProjectionSink, snapshots?: ContractSnapshotCache,
+  onVerifiedProjection?: VerifiedProjectionSink, snapshots?: ContractSnapshotCache, inputRoot?: string,
 ): Promise<LoadedDoctorConfig> {
   const absoluteConfig = resolve(configPath);
   let value: JsonValue;
   try {
+    if (inputRoot !== undefined) withinRoot(inputRoot, absoluteConfig, 'the workspace project root');
     const selected = onInput === undefined ? absoluteConfig : await realpath(absoluteConfig);
+    if (inputRoot !== undefined) withinRoot(inputRoot, selected, 'the workspace project root');
     const bytes = await readBoundedJsonBytes(selected);
     onInput?.(selected, sourceSha256(bytes));
     value = decodeStrictJson(bytes);
@@ -385,6 +387,10 @@ export async function readDoctorConfig(
   }
   const rootPath = string(root.root ?? '.', '$.root');
   const baseDir = resolve(rootBase, rootPath);
+  if (inputRoot !== undefined) {
+    const contained = withinRoot(inputRoot, baseDir, 'the workspace project root');
+    withinRoot(inputRoot, await realpath(contained), 'the workspace project root');
+  }
   const inputs = parseInputs(root.inputs);
   const { formChecks, sourceIssues } = await loadProjections(baseDir, inputs, cache, onInput, onVerifiedProjection, snapshots);
   const documents = parseDocuments(root.documents, baseDir);

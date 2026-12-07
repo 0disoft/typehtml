@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.19.0 — Workspace verification and explicit comparison evidence
+
+- Use `verify --workspace` to aggregate existing app configurations with bounded
+  concurrency, stable project ordering and separate app evidence in one CI report.
+- Use `compare --format v5` or a named verify/3 comparison with `"profile": "v5"`
+  to see why transport replay did not confirm a rejection. A replay witness now
+  ties a collection or upload rejection to its own declaration in v5.
+- The default comparison profile, v1–v4 reports and single-app verify formats
+  and exit codes continue to work.
+
 ## 0.18.0 — Shared native action declarations and rejection scenarios
 
 - `defineNativeFormActions` creates view options and a Doctor binding from the same primary and secondary action declaration. The scenario starter uses it with named `verify/3` links.

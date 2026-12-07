@@ -5,16 +5,22 @@ import { ContractSnapshotCache } from './contract/json-snapshot.ts';
 import { inspectFormComparison, formDiffFailsGate } from './contract/form-diff.ts';
 import { decodeStrictJson, readBoundedJsonBytes } from './contract/strict-json.ts';
 import { inspectDoctorEvidence } from './doctor/analyze.ts';
-import type { VerifiedProjection } from './doctor/config.ts';
+import { withinRoot, type VerifiedProjection } from './doctor/config.ts';
 import type { DoctorStateEvidence } from './doctor/types.ts';
 import { generateFiles, type GenerationEvidence } from './generate.ts';
 import { parseVerifyConfig, verifyConfigVersion, type VerifyConfigVersion } from './verify-config.ts';
 import { actionKey, verifyLinks, type ComparedContract, type ContractLinkResult, type VerifyStepKey } from './verify-links.ts';
 import { inspectSubmissionFixture, inspectSubmissionSuite } from './verify-submission.ts';
 
-type ExitCode = 0 | 1 | 2 | 3;
+export type ExitCode = 0 | 1 | 2 | 3;
 type Outcome = { exitCode: ExitCode; result: unknown } | { exitCode: 2; error: string };
 type Step = Outcome & { kind: 'generation' | 'comparison' | 'doctor' | 'submission' | 'submission-suite'; index?: number; id?: string; inputs: InputDigest[] };
+
+export const verifyStatuses = { 0: 'passed', 1: 'failed', 2: 'error', 3: 'incomplete' } as const;
+
+export function aggregateVerifyExit(codes: readonly ExitCode[]): ExitCode {
+  return ([2, 1, 3] as const).find((code) => codes.includes(code)) ?? 0;
+}
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : 'verification failed';
@@ -25,7 +31,7 @@ function report(
 ) {
   return {
     format: `typehtml-verify-report/${version}` as const,
-    status: ({ 0: 'passed', 1: 'failed', 2: 'error', 3: 'incomplete' } as const)[exitCode],
+    status: verifyStatuses[exitCode],
     exitCode, config, steps, ...(links === undefined ? {} : { links }), ...(error === undefined ? {} : { error }),
   };
 }
@@ -35,13 +41,18 @@ export function verifyUsageError() {
 }
 
 /** Orchestrate the existing read-only checks and report the exact file digests each used. */
-export async function verifyProject(configPath: string) {
+export async function verifyProject(configPath: string, appRoot?: string) {
   const config: { path: string; sha256?: string } = { path: resolve(configPath) };
   const steps: Step[] = [];
   let version: VerifyConfigVersion = 1;
   let links: ContractLinkResult[] | undefined;
   const inputs = new Map<string, string>();
   const changed = new Set<string>();
+  async function scopedPath(path: string) {
+    if (appRoot === undefined) return path;
+    const contained = withinRoot(appRoot, path, 'the workspace project root');
+    return withinRoot(appRoot, await realpath(contained), 'the workspace project root');
+  }
   const observeInput: InputDigestSink = (path, sha256) => {
     const previous = inputs.get(path);
     if (previous !== undefined && previous !== sha256) changed.add(path);
@@ -61,7 +72,7 @@ export async function verifyProject(configPath: string) {
     steps.push({ kind, ...identity, ...outcome, inputs: evidence });
   }
   try {
-    config.path = await realpath(config.path);
+    config.path = appRoot === undefined ? await realpath(config.path) : await scopedPath(config.path);
     const bytes = await readBoundedJsonBytes(config.path);
     config.sha256 = sourceSha256(bytes);
     observeInput(config.path, config.sha256);
@@ -69,18 +80,20 @@ export async function verifyProject(configPath: string) {
     version = verifyConfigVersion(value);
     if (version >= 2) links = [];
     const selected = parseVerifyConfig(value, config.path, version);
+    if (appRoot !== undefined) await scopedPath(selected.root);
     const snapshots = new ContractSnapshotCache();
     const generations = new Map<VerifyStepKey, GenerationEvidence>();
     const comparisons = new Map<VerifyStepKey, ComparedContract>();
     for (const { key, ...spec } of selected.generation) {
       await step('generation', async (input) => {
-        const result = await generateFiles({ ...spec, check: true }, input, selected.links === undefined ? undefined : (value) => generations.set(key, value), snapshots);
+        const result = await generateFiles({ ...spec, check: true }, input, selected.links === undefined ? undefined : (value) => generations.set(key, value), snapshots, appRoot);
         return { exitCode: result.status === 'current' ? 0 : 1, result };
       }, key);
     }
     for (const { key, before, after, failOn, profile } of selected.comparisons) {
       await step('comparison', async (input) => {
-        const { report: result, after: current } = await inspectFormComparison(before, after, input, profile, snapshots);
+        const paths = appRoot === undefined ? [before, after] as const : await Promise.all([scopedPath(before), scopedPath(after)] as const);
+        const { report: result, after: current } = await inspectFormComparison(...paths, input, profile, snapshots);
         if (selected.links !== undefined) comparisons.set(key, current);
         return { exitCode: formDiffFailsGate(result, failOn) ? 1 : 0, result };
       }, key);
@@ -89,7 +102,8 @@ export async function verifyProject(configPath: string) {
     await step('doctor', async (onInput) => {
       const projections = new Map<string, VerifiedProjection>();
       const result = await inspectDoctorEvidence(selected.doctor.config, {}, {
-        onInput, rootBase: selected.root, snapshots, onVerifiedProjection: selected.links === undefined ? undefined : (value) => projections.set(value.actionId, value),
+        onInput, rootBase: selected.root, inputRoot: appRoot, snapshots,
+        onVerifiedProjection: selected.links === undefined ? undefined : (value) => projections.set(value.actionId, value),
       });
       captures = new Map(result.states.map(({ stateId, capture }) => [stateId, capture]));
       const selectedStates = selected.doctor.states.map((stateId) => {
@@ -111,7 +125,7 @@ export async function verifyProject(configPath: string) {
     }
     if (changed.size > 0) return report(2, config, steps, `Inputs changed during verification: ${JSON.stringify([...changed].sort())}`, links, version);
     const linkExit = links?.some(({ status }) => status === 'conflict') ? 2 : links?.some(({ status }) => status === 'incomplete') ? 3 : 0;
-    const exitCode = ([2, 1, 3] as const).find((code) => linkExit === code || steps.some((step) => step.exitCode === code)) ?? 0;
+    const exitCode = aggregateVerifyExit([linkExit, ...steps.map((step) => step.exitCode)]);
     return report(exitCode, config, steps, undefined, links, version);
   } catch (error) { return report(2, config, steps, message(error), links, version); }
 }

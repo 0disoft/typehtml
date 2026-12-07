@@ -10,19 +10,27 @@ import { uploadCountBounds } from '../form/uploads.ts';
 import type { DefinedWireForm } from '../form/wire-manifest.ts';
 import { validateBusinessInput } from '../runtime/input.ts';
 import { readUrlEncodedForm, WireError, type FormEntry } from '../runtime/wire.ts';
+import { rejectedField } from '../runtime/wire-rejection.ts';
 import { sampleField, sampleScalar } from './form-diff-rich.ts';
 
 export type ReplayForm = DefinedForm | DefinedWireForm;
-export const replayLimits = {
+const replayLimits = {
   '/limits/maxBytes': 'BODY_TOO_LARGE', '/limits/maxEntries': 'TOO_MANY_ENTRIES',
   '/limits/maxKeyBytes': 'KEY_TOO_LARGE', '/limits/maxValueBytes': 'VALUE_TOO_LARGE',
   '/multipart/maxBytes': 'BODY_TOO_LARGE', '/multipart/maxParts': 'TOO_MANY_PARTS',
   '/multipart/maxFiles': 'TOO_MANY_FILES', '/multipart/maxFileBytes': 'FILE_TOO_LARGE',
   '/multipart/maxTotalFileBytes': 'TOTAL_FILES_TOO_LARGE',
 } as const;
-export type ReplayLimit = keyof typeof replayLimits;
+type ReplayLimit = keyof typeof replayLimits;
 export type ReplayTarget = Readonly<{ kind: 'collection' | 'upload'; name: string; count: number; narrowing: 'lower' | 'upper' }> |
   Readonly<{ kind: 'limit'; path: ReplayLimit; threshold: number }>;
+
+export type ReplayUnknownReason = 'out-of-scope' | 'no-candidate' | 'budget-exhausted' | 'before-rejected' | 'no-confirmed-rejection';
+
+export function limitReplayTargets(domain: 'limits' | 'multipart', key: string, threshold: number): ReplayTarget[] {
+  const path = `/${domain}/${key}`;
+  return Object.hasOwn(replayLimits, path) ? [{ kind: 'limit', path: path as ReplayLimit, threshold }] : [];
+}
 
 type TextPart = FormEntry & { maxLength?: number };
 type FilePart = { name: string; bytes: number };
@@ -216,7 +224,7 @@ function candidate(form: ReplayForm, target: ReplayTarget, mode: Mode) {
   return { contentType, bytes: encode.encode(body), entries: text.length + files.length, files: files.length };
 }
 
-export function createTransportReplay(before: ReplayForm, after: ReplayForm) {
+export function createTransportReplay(before: ReplayForm, after: ReplayForm, strictAttribution = false) {
   const parseBefore = prepareReplay(before);
   const parseAfter = prepareReplay(after);
   let budget = MAX_REPLAYS;
@@ -225,42 +233,55 @@ export function createTransportReplay(before: ReplayForm, after: ReplayForm) {
       const result = await parse(request);
       if (result.ok) return { status: 'accepted' as const, codes: [] };
       return { status: 'rejected' as const, codes: [...result.issues.map(({ code }) => code),
-        ...(result.unknownKeys.length === 0 ? [] : ['UNKNOWN_FIELD'])], unknownKeys: result.unknownKeys };
+        ...(result.unknownKeys.length === 0 ? [] : ['UNKNOWN_FIELD'])], unknownKeys: result.unknownKeys, issues: result.issues };
     } catch (error) {
       if (!(error instanceof WireError)) throw error;
-      return { status: 'rejected' as const, codes: [error.code], httpStatus: error.status };
+      return { status: 'rejected' as const, codes: [error.code], httpStatus: error.status, field: rejectedField(error) };
     }
   }
+  const unknown = (reason: ReplayUnknownReason) => ({ status: 'unknown' as const, reason });
   return async (target: ReplayTarget) => {
     if (parseBefore === undefined || parseAfter === undefined || before.path !== after.path ||
         before.definition.protocol?.requestKey !== after.definition.protocol?.requestKey ||
-        ('prepared' in before && before.definition.multipart !== undefined) !== ('prepared' in after && after.definition.multipart !== undefined)) return;
+        ('prepared' in before && before.definition.multipart !== undefined) !== ('prepared' in after && after.definition.multipart !== undefined)) return unknown('out-of-scope');
     const modes: readonly Mode[] = target.kind === 'limit' ? ['minimal', 'text', 'files', 'rows'] : ['minimal'];
     const seen = new Set<string>();
+    let acceptedBefore = false;
     for (const mode of modes) {
-      if (budget <= 0) break;
+      if (!strictAttribution && budget <= 0) break;
       const sample = candidate(before, target, mode);
       if (sample === undefined) continue;
       const sha256 = sourceSha256(sample.bytes);
       if (seen.has(sha256)) continue;
+      if (budget <= 0) return unknown('budget-exhausted');
       seen.add(sha256);
       budget--;
       const request = () => new Request(ORIGIN + before.path, { method: 'POST', body: sample.bytes,
         headers: { 'content-type': sample.contentType } });
       if ((await outcome(parseBefore, request())).status !== 'accepted') continue;
+      acceptedBefore = true;
       const rejected = await outcome(parseAfter, request());
       if (rejected.status !== 'rejected') continue;
       const codes = target.kind === 'limit' ? [replayLimits[target.path]] : target.kind === 'upload' ?
         target.narrowing === 'lower' ? ['MIN_FILES', 'REQUIRED'] : ['MAX_FILES'] :
         target.narrowing === 'lower' ? ['MIN_ITEMS'] : ['UNKNOWN_FIELD', 'INVALID_KEY'];
-      const code = codes.find((code) => rejected.codes.includes(code));
+      const code = codes.find((code) => {
+        if (!rejected.codes.includes(code)) return false;
+        if (!strictAttribution || target.kind === 'limit') return true;
+        if (target.kind === 'upload') return rejected.issues?.some((issue) => issue.code === code && issue.field === target.name);
+        if (target.narrowing === 'lower') return rejected.issues?.some((issue) =>
+          issue.code === code && rejectedField(issue) === target.name);
+        const prefix = `${target.name}[`;
+        return rejected.field?.startsWith(prefix) || rejected.unknownKeys?.some((key) => key.startsWith(prefix));
+      });
       if (code === undefined || target.kind === 'collection' && target.narrowing === 'upper' &&
           rejected.unknownKeys !== undefined && !rejected.unknownKeys.some((key) => key.startsWith(target.name + '['))) continue;
-      return { contentType: sample.contentType, bodySha256: sha256, bodyBytes: sample.bytes.byteLength,
+      return { status: 'witness' as const, witness: { contentType: sample.contentType, bodySha256: sha256, bodyBytes: sample.bytes.byteLength,
         entries: sample.entries, files: sample.files, ...(target.kind === 'limit' ? {} : { count: target.count }),
-        before: 'accepted' as const, after: { code, ...(rejected.httpStatus === undefined ? {} : { httpStatus: rejected.httpStatus }) } };
+        before: 'accepted' as const, after: { code, ...(rejected.httpStatus === undefined ? {} : { httpStatus: rejected.httpStatus }) } } };
     }
+    return unknown(acceptedBefore ? 'no-confirmed-rejection' : seen.size > 0 ? 'before-rejected' : 'no-candidate');
   };
 }
 
-export type TransportWitness = NonNullable<Awaited<ReturnType<ReturnType<typeof createTransportReplay>>>>;
+export type TransportWitness = Extract<Awaited<ReturnType<ReturnType<typeof createTransportReplay>>>, { status: 'witness' }>['witness'];

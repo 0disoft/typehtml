@@ -10,8 +10,9 @@ Usage:
   typehtml doctor --config <file> [--format json|text|sarif|json-v2] [--watch]
   typehtml capture --config <file> --out-dir <new-directory>
   typehtml catalog --config <file> --out-dir <new-directory>
-  typehtml compare --before <manifest> --after <manifest> [--format v1|v2|v3|v4] [--fail-on breaking|any-risk]
+  typehtml compare --before <manifest> --after <manifest> [--format v1|v2|v3|v4|v5] [--fail-on breaking|any-risk]
   typehtml verify --config <file>
+  typehtml verify --workspace <file>
   typehtml lsp --config <file>
   typehtml generate --form <file> --out-dir <directory> [--root <directory>] [--check]
   typehtml generate --contract <file> --out-dir <directory> [--root <directory>] [--check]
@@ -57,9 +58,10 @@ async function main(): Promise<void> {
       if (version === 'v2') reportFormat = 'typehtml-form-diff/2';
       if (version === 'v3') reportFormat = 'typehtml-form-diff/3';
       if (version === 'v4') reportFormat = 'typehtml-form-diff/4';
+      if (version === 'v5') reportFormat = 'typehtml-form-diff/5';
       if (before === undefined || after === undefined || gate !== undefined && gate !== 'breaking' && gate !== 'any-risk' ||
-          version !== 'v1' && version !== 'v2' && version !== 'v3' && version !== 'v4') {
-        const formats = version === 'v4' ? 'v1|v2|v3|v4' : 'v1|v2';
+          version !== 'v1' && version !== 'v2' && version !== 'v3' && version !== 'v4' && version !== 'v5') {
+        const formats = version === 'v5' ? 'v1|v2|v3|v4|v5' : version === 'v4' ? 'v1|v2|v3|v4' : 'v1|v2';
         throw new TypeError('usage: typehtml compare --before <manifest> --after <manifest> [--format ' + formats + '] [--fail-on breaking|any-risk]');
       }
       const { compareFormFiles, formDiffFailsGate } = await import('./contract/form-diff.ts');
@@ -73,10 +75,12 @@ async function main(): Promise<void> {
     return;
   }
   if (args[0] === 'verify') {
-    const { verifyProject, verifyUsageError } = await import('./verify.ts');
     const file = args[2];
-    const report = args.length === 3 && args[1] === '--config' && file && !file.startsWith('--')
-      ? await verifyProject(file) : verifyUsageError();
+    const selected = args.length === 3 && file && !file.startsWith('--') ? file : undefined;
+    const report = args[1] === '--workspace' ? await import('./verify-workspace.ts').then(({ verifyWorkspace, verifyWorkspaceUsageError }) =>
+      selected === undefined ? verifyWorkspaceUsageError() : verifyWorkspace(selected))
+      : await import('./verify.ts').then(({ verifyProject, verifyUsageError }) =>
+        args[1] === '--config' && selected !== undefined ? verifyProject(selected) : verifyUsageError());
     process.stdout.write(JSON.stringify(report, null, 2) + '\n');
     process.exitCode = report.exitCode;
     return;

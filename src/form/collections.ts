@@ -1,6 +1,7 @@
 import { FIELD_LIMITS, fieldPath, prepareFields, type FormFields } from './fields.ts';
 import type { RawFormValues } from './boundary.ts';
 import type { InputIssue } from '../runtime/input.ts';
+import { recordRejectedField } from '../runtime/wire-rejection.ts';
 
 export interface FormCollection {
   readonly minItems?: number;
@@ -86,7 +87,9 @@ export function collectionIssues(collections: PreparedFormCollections, active: R
   const issues: InputIssue[] = [];
   for (const [name, collection] of Object.entries(collections)) {
     const rows = active[name]!;
-    if (rows.length < collection.minItems) issues.push({ field: null, code: 'MIN_ITEMS', message: `${name} has too few rows` });
+    if (rows.length < collection.minItems) {
+      issues.push(recordRejectedField({ field: null, code: 'MIN_ITEMS', message: `${name} has too few rows` }, name));
+    }
     if (rows.some((index, position) => index !== position)) issues.push({ field: null, code: 'SPARSE_ARRAY', message: 'Indexed form values must be contiguous from zero' });
     const keys = new Set<string>();
     for (const index of rows) {

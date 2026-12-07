@@ -18,11 +18,20 @@ const FILES = ['order-contract.ts', 'form-types.ts', 'form-definition.ts', 'form
 /** Replace only a dedicated generated directory, preserving unrelated files by refusing mixed output. */
 export async function generateFiles(
   options: GenerateOptions, onInput?: InputDigestSink, onCheck?: (evidence: GenerationEvidence) => void,
-  snapshots?: ContractSnapshotCache,
+  snapshots?: ContractSnapshotCache, inputRoot?: string,
 ): Promise<GenerationResult> {
+  function checkInputPath(path: string) {
+    if (inputRoot !== undefined && !isContained(relative(inputRoot, path))) {
+      throw new Error('generation input is outside the workspace project root');
+    }
+  }
+  checkInputPath(options.contractPath);
+  checkInputPath(options.outDir);
   const sourcePath = await realpath(resolve(options.contractPath));
   const outDir = resolve(options.outDir);
   const rootDir = await realpath(resolve(options.rootDir ?? process.cwd()));
+  checkInputPath(sourcePath);
+  checkInputPath(rootDir);
   const designDir = resolve(rootDir, 'docs/design');
   const designRelative = relative(designDir, outDir);
   if (isContained(designRelative)) {
@@ -41,6 +50,7 @@ export async function generateFiles(
     try {
       const path = resolve(outDir, file);
       const selected = onInput === undefined && onCheck === undefined ? path : await realpath(path);
+      checkInputPath(selected);
       const bytes = await readFile(selected);
       const current = bytes.equals(Buffer.from(content));
       const currentProjection = onCheck !== undefined && file.endsWith('form-check.generated.json') && current;

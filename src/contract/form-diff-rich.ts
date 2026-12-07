@@ -4,13 +4,14 @@ import { decodeFormTransport, getActiveTransportFields, type NormalizedTransport
 import type { UploadedFile } from '../form/upload-storage.ts';
 import { decodeUploadFields, uploadCountBounds } from '../form/uploads.ts';
 import type { DefinedWireForm } from '../form/wire-manifest.ts';
+import type { ReplayTarget } from './form-diff-replay.ts';
 
 type Counts = Readonly<{ min: number; max: number }>;
 type CountTarget = Readonly<{ kind: 'collection' | 'upload'; name: string; count: number }> |
   Readonly<{ kind: 'multipart'; count: number }>;
 export type CountEvidence = Readonly<{ before: Counts; after: Counts; witnessCount?: number }>;
 export type AddFormChange = (path: string, effect: 'breaking' | 'compatible' | 'unknown', message: string,
-  shape?: 'changed' | 'unchanged' | 'unknown', counts?: CountEvidence) => void;
+  shape?: 'changed' | 'unchanged' | 'unknown', counts?: CountEvidence, targets?: readonly ReplayTarget[]) => void;
 
 const encoder = new TextEncoder();
 const MAX_WITNESS_PARTS = 256;
@@ -99,7 +100,7 @@ function hasCountWitness(form: DefinedWireForm, target: CountTarget): boolean {
   return remaining === 0 && encoder.encode(body.join('')).byteLength <= multipart.maxBytes && decodeUploadFields(uploads, files).issues.length === 0;
 }
 
-function compareCounts(path: string, kind: CountTarget['kind'], name: string, before: Counts, after: Counts, form: DefinedWireForm,
+function compareCounts(path: string, kind: 'collection' | 'upload', name: string, before: Counts, after: Counts, form: DefinedWireForm,
   comparable: boolean, add: AddFormChange, syntheticWitness: boolean): void {
   if (before.min === after.min && before.max === after.max) return;
   const counts = { before, after };
@@ -113,10 +114,13 @@ function compareCounts(path: string, kind: CountTarget['kind'], name: string, be
     add(path, 'compatible', 'The declared count interval widened.', 'unchanged', counts);
     return;
   }
-  const candidates = [...(lower ? [before.min] : []), ...(upper ? [Math.max(before.min, after.max + 1)] : [])];
-  const witnessCount = syntheticWitness ? candidates.find((count) => hasCountWitness(form, { kind, name, count })) : undefined;
+  const targets: Extract<ReplayTarget, { count: number }>[] = [];
+  if (lower) targets.push({ kind, name, count: before.min, narrowing: 'lower' });
+  if (upper) targets.push({ kind, name, count: Math.max(before.min, after.max + 1), narrowing: 'upper' });
+  const witnessCount = syntheticWitness ? targets.find((target) => hasCountWitness(form, target))?.count : undefined;
   if (witnessCount === undefined) {
-    add(path, 'unknown', 'The count interval narrowed. No previous submission was established within the other declaration limits.', 'unchanged', counts);
+    add(path, 'unknown', 'The count interval narrowed. No previous submission was established within the other declaration limits.',
+      'unchanged', counts, syntheticWitness ? undefined : targets);
   } else {
     add(path, 'breaking', 'The new count interval rejects a submission accepted by the previous declared transport.', 'unchanged', { ...counts, witnessCount });
   }
