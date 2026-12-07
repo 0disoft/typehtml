@@ -51,13 +51,23 @@ describe('TypeHTML CLI', () => {
     } finally { await rm(parent, { recursive: true, force: true }); }
   });
 
-  it('rejects duplicate or unsupported options with one JSON error report', () => {
-    for (const args of [[], ['init'], ['init', 'app', '--package-manager', 'yarn'], ['init', 'a', 'b'], ['init', 'app', '--runtime'], ['init', 'app', '--runtime', 'deno'], ['init', 'app', '--runtime', 'node', '--runtime', 'bun'], ['init', 'app', '--package-source'], ['init', 'app', '--package-source', '--package-manager', 'npm'], ['init', 'app', '--package-source', 'a.tgz', '--package-source', 'b.tgz'], ['generate', '--form', 'a', '--contract', 'b', '--out-dir', 'out']]) {
-      const result = cli(...args);
-      expect(result.exitCode).toBe(2);
-      expect(JSON.parse(result.stdout).status).toBe('configuration-error');
-      expect(result.stderr).toBe('');
-    }
+  it.each([
+    [],
+    ['init'],
+    ['init', 'app', '--package-manager', 'yarn'],
+    ['init', 'a', 'b'],
+    ['init', 'app', '--runtime'],
+    ['init', 'app', '--runtime', 'deno'],
+    ['init', 'app', '--runtime', 'node', '--runtime', 'bun'],
+    ['init', 'app', '--package-source'],
+    ['init', 'app', '--package-source', '--package-manager', 'npm'],
+    ['init', 'app', '--package-source', 'a.tgz', '--package-source', 'b.tgz'],
+    ['generate', '--form', 'a', '--contract', 'b', '--out-dir', 'out'],
+  ].map((args) => [args.join(' ') || '(no arguments)', args] as const))('rejects %s with one JSON error report', (_label, args) => {
+    const result = cli(...args);
+    expect(result.exitCode).toBe(2);
+    expect(JSON.parse(result.stdout).status).toBe('configuration-error');
+    expect(result.stderr).toBe('');
   });
 
   it('creates a Node starter with Bun as the independently selected package manager', async () => {
