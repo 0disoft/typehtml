@@ -119,19 +119,19 @@
     "bench": "bun scripts/order-benchmark.ts"
   },
   "dependencies": {
-    "hono": "^4",
+    "hono": "^4.13.23",
     "multipasta": "^0",
-    "parse5": "^7"
+    "parse5": "^8"
   },
   "bin": {
     "typehtml": "dist/cli.js",
     "boundary": "dist/cli.js"
   },
   "devDependencies": {
-    "@types/bun": "^1.4.4",
-    "arktype": "^2",
+    "@types/bun": "^1.4.5",
+    "arktype": "^3",
     "typescript": "^7.0.2",
-    "valibot": "^1",
+    "valibot": "^1.6.0",
     "zod": "^4"
   }
 }
