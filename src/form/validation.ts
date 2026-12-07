@@ -4,6 +4,7 @@ import type { DefinedSchemaForm } from './schema-form.ts';
 import { validateSchemaEntries } from './schema-request.ts';
 import type { InferStandardOutput } from './standard-schema.ts';
 import type { BoundaryValidation } from './boundary.ts';
+import { urlEncodedLength } from './url-encoded-size.ts';
 
 function wireBytes(value: string, limit: number, code: string): Uint8Array {
   if (value.length > limit) throw new WireError(413, code);
@@ -12,14 +13,6 @@ function wireBytes(value: string, limit: number, code: string): Uint8Array {
   const bytes = new TextEncoder().encode(value);
   if (bytes.length > limit) throw new WireError(413, code);
   return bytes;
-}
-
-/** URLSearchParams canonical encoding: space and *-._/alphanumerics take one byte, others three. */
-function encodedLength(bytes: Uint8Array): number {
-  let size = 0;
-  for (const byte of bytes) size += byte === 32 || byte === 42 || byte === 45 || byte === 46 || byte === 95 ||
-    byte >= 48 && byte <= 57 || byte >= 65 && byte <= 90 || byte >= 97 && byte <= 122 ? 1 : 3;
-  return size;
 }
 
 /**
@@ -44,7 +37,7 @@ export async function validateSchemaFormInput<Form extends DefinedSchemaForm>(
     const keyBytes = wireBytes(key, form.limits.maxKeyBytes, 'KEY_TOO_LARGE');
     const valueBytes = wireBytes(value, form.limits.maxValueBytes, 'VALUE_TOO_LARGE');
     try { fieldPath(key); } catch (cause) { throw new WireError(400, 'INVALID_KEY', 'validation accepts business field names only', { cause }); }
-    const size = encodedLength(keyBytes) + encodedLength(valueBytes) + 1 + (snapshot.length === 0 ? 0 : 1);
+    const size = urlEncodedLength(keyBytes) + urlEncodedLength(valueBytes) + 1 + (snapshot.length === 0 ? 0 : 1);
     if (size > form.limits.maxBytes - total) throw new WireError(413, 'BODY_TOO_LARGE');
     total += size;
     snapshot.push(Object.freeze({ key, value }));

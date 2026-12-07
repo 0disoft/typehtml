@@ -1,6 +1,7 @@
-import { fieldPath, prepareFields, type FormField, type FormFields, type ScalarFormField } from './fields.ts';
-import { prepareFormCollections, collectionFieldName, activeCollectionRows, collectionIssues, type FormCollections, type PreparedFormCollections } from './collections.ts';
-import { decodeFormFields, FIELD_LIMITS } from './fields.ts';
+import { FIELD_LIMITS, fieldPath, groupFormEntries, prepareFields, rawFormValues, validateGroupedFormFields,
+  type FieldDecodeOptions, type FormField, type FormFields, type GroupedFormEntries, type ScalarFormField } from './fields.ts';
+import { prepareFormCollections, collectionFieldName, activeCollectionRows, groupedCollectionIssues,
+  type FormCollections, type PreparedFormCollections } from './collections.ts';
 import type { FormEntry } from '../runtime/wire.ts';
 import type { BoundaryValidation, RawFormValues } from './boundary.ts';
 
@@ -166,21 +167,25 @@ function freezeTree(value: unknown): void {
   Object.freeze(value);
 }
 
+type TransportValidation = BoundaryValidation<Readonly<Record<string, unknown>>>;
+
 /** Decode only activated rows, preserving scalar codec errors and ordered repeated values. */
-export function decodeFormTransport(prepared: PreparedFormTransport, entries: readonly FormEntry[], options: Readonly<{ deferSparseCheck?: boolean }> = {}): Readonly<{ raw: RawFormValues; validation: BoundaryValidation<Readonly<Record<string, unknown>>> }> {
-  if (Object.keys(prepared.collections).length === 0) return decodeFormFields(prepared.declarations, entries, options);
-  const active = getActiveTransportRows(prepared, entries.map(({ key }) => key));
-  const selected: Record<string, FormField> = Object.create(null);
-  for (const field of getActiveTransportFields(prepared, active)) selected[field.name] = field.declaration;
-  const decoded = decodeFormFields(selected, entries, options);
-  const issues = collectionIssues(prepared.collections, active, decoded.raw);
-  if (!decoded.validation.ok) {
-    const sparse = decoded.validation.issues.some((issue) => issue.code === 'SPARSE_ARRAY');
-    const combined = [...decoded.validation.issues, ...issues.filter((issue) => issue.code !== 'SPARSE_ARRAY' || !sparse)];
-    return Object.freeze({ raw: decoded.raw, validation: { ...decoded.validation, issues: Object.freeze(combined) } });
+export function decodeGroupedFormTransport(prepared: PreparedFormTransport, grouped: GroupedFormEntries, options: FieldDecodeOptions = {}):
+  { fields: readonly NormalizedTransportField[]; validation: TransportValidation } {
+  if (Object.keys(prepared.collections).length === 0) {
+    return { fields: prepared.fields, validation: validateGroupedFormFields(prepared.fields, grouped, options) };
   }
-  if (issues.length > 0) return Object.freeze({ raw: decoded.raw, validation: { ok: false, issues, unknownKeys: [] } });
-  const value: Record<string, unknown> = { ...decoded.validation.value };
+  const active = getActiveTransportRows(prepared, grouped.values.keys());
+  const fields = getActiveTransportFields(prepared, active);
+  const decoded = validateGroupedFormFields(fields, grouped, options);
+  const issues = groupedCollectionIssues(prepared.collections, active, grouped.values);
+  if (!decoded.ok) {
+    const sparse = decoded.issues.some((issue) => issue.code === 'SPARSE_ARRAY');
+    const combined = [...decoded.issues, ...issues.filter((issue) => issue.code !== 'SPARSE_ARRAY' || !sparse)];
+    return { fields, validation: { ...decoded, issues: Object.freeze(combined) } };
+  }
+  if (issues.length > 0) return { fields, validation: { ok: false, issues, unknownKeys: [] } };
+  const value: Record<string, unknown> = { ...decoded.value };
   for (const [name, group] of Object.entries(prepared.collections)) {
     if (active[name]!.length > 0) continue;
     let node = value;
@@ -192,5 +197,12 @@ export function decodeFormTransport(prepared: PreparedFormTransport, entries: re
     node[group.path.at(-1)!] = [];
   }
   freezeTree(value);
-  return Object.freeze({ raw: decoded.raw, validation: { ok: true, value } });
+  return { fields, validation: { ok: true, value } };
+}
+
+export function decodeFormTransport(prepared: PreparedFormTransport, entries: readonly FormEntry[], options: FieldDecodeOptions = {}):
+  Readonly<{ raw: RawFormValues; validation: TransportValidation }> {
+  const grouped = groupFormEntries(prepared.declarations, entries);
+  const { fields, validation } = decodeGroupedFormTransport(prepared, grouped, options);
+  return Object.freeze({ raw: rawFormValues(prepared.declarations, grouped, fields.map(({ name }) => name)), validation });
 }

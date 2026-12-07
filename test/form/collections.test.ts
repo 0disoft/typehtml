@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { z } from 'zod';
-import { createFormHelpers, createFormState, createSchemaFormHandler, defineSchemaForm, getSchemaFieldId, getSchemaFieldProps, renderSchemaFormErrors } from '../../src/index.ts';
+import { collectionIssues, createFormHelpers, createFormState, createSchemaFormHandler, defineSchemaForm, getSchemaFieldId, getSchemaFieldProps, renderSchemaFormErrors } from '../../src/index.ts';
 import { appendCollectionRow, collectionFieldName, createCollectionRows, moveCollectionRow, prepareFormCollections, removeCollectionRow, type FormCollections } from '../../src/form/collections.ts';
 import { decodeFormTransport, getPreparedFormTransport, prepareFormTransport, resolveTransportField } from '../../src/form/transport.ts';
 
@@ -23,6 +23,14 @@ const origin = 'https://app.test';
 const request = (values: readonly (readonly [string, string])[]) => new Request(origin + '/rows', { method: 'POST', headers: { origin, 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams([['_bc_csrf', 'token'], ...values.map(([key, value]) => [key, value])]) });
 
 describe('bounded object row collections', () => {
+  test('checks row keys through the public raw-record API', () => {
+    const groups = prepareFormCollections({ items: collection });
+    const active = { items: [0, 1] };
+    const raw = Object.freeze({ 'items[0].rowId': 'same', 'items[1].rowId': 'same' });
+    expect(collectionIssues(groups, active, raw)).toEqual([
+      { field: 'items[1].rowId', code: 'DUPLICATE_ROW_KEY', message: 'items row keys must be unique' },
+    ]);
+  });
   test('expands a finite exact allowlist and preserves rows, duplicates and missing defaults', () => {
     expect(transport().names).toHaveLength(15);
     expect(transport().repeatable).toEqual(['items[0].tags', 'items[1].tags', 'items[2].tags']);

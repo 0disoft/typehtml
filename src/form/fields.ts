@@ -1,5 +1,6 @@
 import type { IntegerFieldSchema, StringFieldSchema } from '../contract/types.ts';
-import { validateBusinessInput, type InputIssue } from '../runtime/input.ts';
+import type { InputIssue } from '../runtime/input.ts';
+import { validateScalarInput } from '../runtime/input-field.ts';
 import type { FormEntry } from '../runtime/wire.ts';
 import type { BoundaryValidation, RawFormValues } from './boundary.ts';
 
@@ -125,8 +126,7 @@ function decodeScalar(name: string, field: ScalarFormField, raw: string): string
     if (field.falseValue !== undefined && raw === field.falseValue) return false;
     return { field: name, code: 'BOOLEAN', message: `${name} must be an allowed checkbox value` };
   }
-  const result = validateBusinessInput({ schema: { type: 'object', additionalProperties: false, required: [name], properties: { [name]: field } }, codecs: { [name]: field.type === 'string' ? 'text' : 'decimal-integer' }, unknownKeys: 'reject', duplicateScalars: 'reject', scalarSemantics: { missing: 'absent', emptyString: 'preserve', textNormalization: 'none', schemaStringLength: 'unicode-code-points', validationMutatesData: false } }, { [name]: raw });
-  return result.ok ? result.value[name]! : result.issues[0]!;
+  return validateScalarInput(name, field, raw);
 }
 
 function assign(root: Record<string, unknown>, path: readonly Segment[], value: unknown): void {
@@ -149,45 +149,84 @@ function hasHoles(value: unknown): boolean {
   return Object.values(value).some(hasHoles);
 }
 
-/** O(entries + declared fields + bounded path depth), preserving repeated-value order. */
-export function decodeFormFields(fields: FormFields, entries: readonly FormEntry[], options: Readonly<{
+export type FieldDecodeOptions = Readonly<{
   /** Internal multipart assembly checks holes after declared file slots have been attached. */
   deferSparseCheck?: boolean;
-}> = {}): Readonly<{
-  raw: RawFormValues; validation: BoundaryValidation<Readonly<Record<string, unknown>>>;
-}> {
-  const grouped = new Map<string, string[]>();
+}>;
+
+export type GroupedFormEntries = Readonly<{
+  values: ReadonlyMap<string, string | readonly string[]>;
+  unknownKeys: readonly string[];
+}>;
+
+export function groupFormEntries(fields: FormFields, entries: readonly FormEntry[]): GroupedFormEntries {
+  const values = new Map<string, string | string[]>();
   const unknownKeys: string[] = [];
-  for (const entry of entries) {
-    if (!Object.hasOwn(fields, entry.key)) { unknownKeys.push(entry.key); continue; }
-    const values = grouped.get(entry.key);
-    if (values === undefined) grouped.set(entry.key, [entry.value]); else values.push(entry.value);
+  for (const { key, value } of entries) {
+    if (!Object.hasOwn(fields, key)) { unknownKeys.push(key); continue; }
+    const group = values.get(key);
+    if (group === undefined) values.set(key, value);
+    else if (typeof group === 'string') values.set(key, [group, value]);
+    else group.push(value);
   }
+  return { values, unknownKeys };
+}
+
+/** The request view keeps submission order. Declaration order is used by the entry decoder. */
+export function rawFormValues(fields: FormFields, grouped: GroupedFormEntries, declarationOrder?: Iterable<string>): RawFormValues {
   const raw: Record<string, string | readonly string[]> = Object.create(null);
+  for (const name of declarationOrder ?? grouped.values.keys()) {
+    const group = grouped.values.get(name);
+    if (group === undefined) continue;
+    if (fields[name]!.type === 'array') raw[name] = Object.freeze(typeof group === 'string' ? [group] : group);
+    else raw[name] = typeof group === 'string' ? group : group[declarationOrder === undefined ? group.length - 1 : 0]!;
+  }
+  return Object.freeze(raw);
+}
+
+type FieldToDecode = Readonly<{ name: string; declaration: FormField; path?: readonly Segment[] }>;
+
+export function validateGroupedFormFields(fields: Iterable<FieldToDecode>, grouped: GroupedFormEntries,
+  options: FieldDecodeOptions,
+): BoundaryValidation<Readonly<Record<string, unknown>>> {
   const value: Record<string, unknown> = Object.create(null);
   const issues: InputIssue[] = [];
-  for (const [name, field] of Object.entries(fields)) {
-    const submitted = grouped.get(name) ?? [];
-    if (submitted.length > 0) raw[name] = field.type === 'array' ? Object.freeze([...submitted]) : submitted[0]!;
-    if (field.required && submitted.length === 0) issues.push({ field: name, code: 'REQUIRED', message: `${name} is required` });
-    if (field.type !== 'array' && submitted.length > 1) {
-      issues.push({ field: name, code: 'DUPLICATE_KEY', message: `${name} must occur once` }); continue;
-    }
-    if (field.type !== 'array' && field.type !== 'boolean' && submitted.length === 0) continue;
-    const decoded: unknown[] = [];
-    for (const text of submitted) {
-      const item = decodeScalar(name, field.type === 'array' ? field.items : field, text);
-      if (typeof item === 'object') issues.push(item); else decoded.push(item);
-    }
+  for (const { name, declaration: field, path } of fields) {
+    const group = grouped.values.get(name);
+    if (field.required && group === undefined) issues.push({ field: name, code: 'REQUIRED', message: `${name} is required` });
     if (field.type === 'array') {
+      const submitted = typeof group === 'string' ? [group] : group ?? [];
+      const decoded: unknown[] = [];
+      for (const text of submitted) {
+        const item = decodeScalar(name, field.items, text);
+        if (typeof item === 'object') issues.push(item); else decoded.push(item);
+      }
       if (submitted.length < (field.minItems ?? 0)) issues.push({ field: name, code: 'MIN_ITEMS', message: `${name} has too few values` });
       if (submitted.length > (field.maxItems ?? Infinity)) issues.push({ field: name, code: 'MAX_ITEMS', message: `${name} has too many values` });
-      assign(value, fieldPath(name), decoded);
-    } else assign(value, fieldPath(name), decoded[0] ?? false);
+      assign(value, path ?? fieldPath(name), decoded);
+    } else if (typeof group === 'string') {
+      const item = decodeScalar(name, field, group);
+      if (typeof item === 'object') issues.push(item);
+      assign(value, path ?? fieldPath(name), typeof item === 'object' ? false : item);
+    } else if (group !== undefined) {
+      issues.push({ field: name, code: 'DUPLICATE_KEY', message: `${name} must occur once` });
+    } else if (field.type === 'boolean') assign(value, path ?? fieldPath(name), false);
   }
   if (options.deferSparseCheck !== true && hasHoles(value)) issues.push({ field: null, code: 'SPARSE_ARRAY', message: 'Indexed form values must be contiguous from zero' });
   freezeTree(value);
-  return Object.freeze({ raw: Object.freeze(raw), validation: issues.length > 0 || unknownKeys.length > 0
-    ? { ok: false, issues: Object.freeze(issues), unknownKeys: Object.freeze(unknownKeys) }
-    : { ok: true, value } });
+  return issues.length > 0 || grouped.unknownKeys.length > 0
+    ? { ok: false, issues: Object.freeze(issues), unknownKeys: Object.freeze(grouped.unknownKeys) }
+    : { ok: true, value };
+}
+
+/** O(entries + declared fields + bounded path depth), preserving repeated-value order. */
+export function decodeFormFields(fields: FormFields, entries: readonly FormEntry[], options: FieldDecodeOptions = {}): Readonly<{
+  raw: RawFormValues; validation: BoundaryValidation<Readonly<Record<string, unknown>>>;
+}> {
+  const grouped = groupFormEntries(fields, entries);
+  const declarations = Object.entries(fields).map(([name, declaration]) => ({ name, declaration }));
+  return Object.freeze({
+    raw: rawFormValues(fields, grouped, Object.keys(fields)),
+    validation: validateGroupedFormFields(declarations, grouped, options),
+  });
 }

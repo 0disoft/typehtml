@@ -83,7 +83,24 @@ export function activeCollectionRows(collections: PreparedFormCollections, names
 }
 
 /** Collection checks supplement ordinary member codecs instead of replacing their errors. */
-export function collectionIssues(collections: PreparedFormCollections, active: Readonly<Record<string, readonly number[]>>, raw: RawFormValues): readonly InputIssue[] {
+export function collectionIssues(collections: PreparedFormCollections, active: Readonly<Record<string, readonly number[]>>,
+  raw: RawFormValues,
+): readonly InputIssue[] {
+  return checkCollectionIssues(collections, active, collectionFieldName, (field) => raw[field]);
+}
+
+export function groupedCollectionIssues(collections: PreparedFormCollections, active: Readonly<Record<string, readonly number[]>>,
+  submitted: ReadonlyMap<string, string | readonly string[]>,
+): readonly InputIssue[] {
+  return checkCollectionIssues(collections, active, (name, index, member) => `${name}[${index}].${member}`, (field) => {
+    const group = submitted.get(field);
+    return typeof group === 'string' ? group : group?.[0];
+  });
+}
+
+function checkCollectionIssues(collections: PreparedFormCollections, active: Readonly<Record<string, readonly number[]>>,
+  nameFor: typeof collectionFieldName, keyFor: (field: string) => RawFormValues[string] | undefined,
+): readonly InputIssue[] {
   const issues: InputIssue[] = [];
   for (const [name, collection] of Object.entries(collections)) {
     const rows = active[name]!;
@@ -93,8 +110,8 @@ export function collectionIssues(collections: PreparedFormCollections, active: R
     if (rows.some((index, position) => index !== position)) issues.push({ field: null, code: 'SPARSE_ARRAY', message: 'Indexed form values must be contiguous from zero' });
     const keys = new Set<string>();
     for (const index of rows) {
-      const field = collectionFieldName(name, index, collection.rowKey);
-      const key = raw[field];
+      const field = nameFor(name, index, collection.rowKey);
+      const key = keyFor(field);
       if (typeof key !== 'string') continue; // The required member codec supplies the missing-key error.
       if (keys.has(key)) issues.push({ field, code: 'DUPLICATE_ROW_KEY', message: `${name} row keys must be unique` });
       keys.add(key);

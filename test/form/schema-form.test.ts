@@ -103,6 +103,33 @@ describe('Standard Schema native forms', () => {
     expect(html).toContain('checked'); expect(html).toContain('aria-invalid');
   });
 
+  test('retains the request key order and repeated values in the codec failure snapshot', async () => {
+    const entries = new URLSearchParams([
+      ['tags', 'b'], ['_bc_csrf', 'token'], ['items[0].quantity', 'invalid'], ['tags', 'a'],
+      ['user.name', 'Ada'], ['tags', 'b'], ['note', '메모'],
+    ]);
+    const handle = createSchemaFormHandler(form, {
+      allowedOrigins: [origin], authenticate: () => ({}), csrfToken: () => 'token', authorize: () => true,
+      execute: () => { throw new Error('invalid input must never reach execute'); },
+      project: (value) => value, success: () => ({ location: '/' }),
+      invalid: ({ rawValues }) => {
+        expect(Object.entries(rawValues)).toEqual([
+          ['tags', ['b', 'a', 'b']], ['items[0].quantity', 'invalid'], ['user.name', 'Ada'], ['note', '메모'],
+        ]);
+        expect(Object.getPrototypeOf(rawValues)).toBeNull();
+        expect(Object.isFrozen(rawValues)).toBe(true);
+        expect(Object.isFrozen(rawValues.tags)).toBe(true);
+        return 'invalid snapshot checked';
+      },
+    });
+    entries.set('_bc_csrf', 'wrong');
+    expect((await handle(request(entries))).status).toBe(403);
+    entries.set('_bc_csrf', 'token');
+    const response = await handle(request(entries));
+    expect(response.status).toBe(422);
+    expect(await response.text()).toBe('invalid snapshot checked');
+  });
+
   test('validates using actual Zod, Valibot, and ArkType Standard Schema implementations', async () => {
     const data = { name: 'Ada', age: 2 };
     for (const schema of [z.object({ name: z.string(), age: z.number() }), v.object({ name: v.string(), age: v.number() }), type({ name: 'string', age: 'number' })]) {

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.21.0 — Faster rich-form validation and comparison replay
+
+- Group rich-form inputs once for codec validation and 422 form state. Reuse the scalar
+  runtime validator for URL-encoded and multipart submissions with collection rows.
+- Count comparison candidate bytes as entries are added and serialize each candidate
+  once. Preserve comparison report formats, witness hashes, and gate behavior.
+
 ## 0.20.0 — CI verification summaries and portable captures
 
 - Add `--format text` to single-project and workspace verification. The summary

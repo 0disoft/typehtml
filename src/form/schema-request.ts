@@ -1,12 +1,14 @@
 import type { DefinedSchemaForm } from './schema-form.ts';
-import { getPreparedFormTransport, decodeFormTransport, resolveTransportField } from './transport.ts';
+import { getPreparedFormTransport, decodeGroupedFormTransport, resolveTransportField, type PreparedFormTransport } from './transport.ts';
 import { readUrlEncodedEntries, WireError, type FormEntry } from '../runtime/wire.ts';
 import { readMultipartForm } from './multipart.ts';
 import { decodeUploadFields } from './uploads.ts';
 import { cloneUploadInput, type TemporaryUploadStore, type UploadedFile } from './upload-storage.ts';
-import { fieldPath } from './fields.ts';
+import { fieldPath, groupFormEntries, rawFormValues, type GroupedFormEntries } from './fields.ts';
 import { validateStandard, standardIssuesToInputIssues, type InferStandardOutput } from './standard-schema.ts';
 import type { BoundaryValidation, RawFormValues } from './boundary.ts';
+
+const noFiles: ReadonlyMap<string, readonly UploadedFile[]> = new Map();
 
 function assignUpload(root: Record<string, unknown>, name: string, value: unknown): void {
   const path = fieldPath(name);
@@ -26,22 +28,29 @@ function sparse(value: unknown): boolean {
 
 /** Internal input-only path; it has no authorization or business-operation callbacks. */
 export async function validateSchemaEntries<Form extends DefinedSchemaForm>(form: Form, entries: readonly FormEntry[], request: Pick<Request, 'signal'>,
-  files: ReadonlyMap<string, readonly UploadedFile[]> = new Map(),
+  files: ReadonlyMap<string, readonly UploadedFile[]> = noFiles,
 ): Promise<BoundaryValidation<InferStandardOutput<Form['input']>>> {
   const transport = getPreparedFormTransport(form.fields, form.collections);
+  return validateGroupedSchema(form, transport, groupFormEntries(transport.declarations, entries), request, files);
+}
+
+async function validateGroupedSchema<Form extends DefinedSchemaForm>(form: Form, transport: PreparedFormTransport, grouped: GroupedFormEntries,
+  request: Pick<Request, 'signal'>, files: ReadonlyMap<string, readonly UploadedFile[]> = noFiles,
+): Promise<BoundaryValidation<InferStandardOutput<Form['input']>>> {
   // Fixed indexed text and file slots may fill different rows of one dense array.
   // Check actual holes only after both declared domains have been assembled.
-  const decoded = decodeFormTransport(transport, entries, { deferSparseCheck: Object.keys(form.uploads).length > 0 });
+  const hasUploads = Object.keys(form.uploads).length > 0;
+  const { validation: decoded } = decodeGroupedFormTransport(transport, grouped, { deferSparseCheck: hasUploads });
   const uploads = decodeUploadFields(form.uploads, files);
-  if (!decoded.validation.ok || uploads.issues.length > 0) return {
-    ok: false, issues: Object.freeze([...(decoded.validation.ok ? [] : decoded.validation.issues), ...uploads.issues]),
-    unknownKeys: decoded.validation.ok ? [] : decoded.validation.unknownKeys,
+  if (!decoded.ok || uploads.issues.length > 0) return {
+    ok: false, issues: Object.freeze([...(decoded.ok ? [] : decoded.issues), ...uploads.issues]),
+    unknownKeys: decoded.ok ? [] : decoded.unknownKeys,
   };
-  const value = Object.keys(form.uploads).length === 0 ? decoded.validation.value : cloneUploadInput(decoded.validation.value) as Record<string, unknown>;
+  const value = hasUploads ? cloneUploadInput(decoded.value) as Record<string, unknown> : decoded.value;
   for (const [name, file] of Object.entries(uploads.value)) assignUpload(value as Record<string, unknown>, name, file);
   if (sparse(value)) return { ok: false, issues: [{ field: null, code: 'SPARSE_ARRAY', message: 'Indexed form values must be contiguous from zero' }], unknownKeys: [] };
   const result = await validateStandard(form.input, value, { signal: request.signal, timeoutMs: form.validationTimeoutMs,
-    ...(Object.keys(form.uploads).length === 0 ? {} : { cloneInput: cloneUploadInput }),
+    ...(hasUploads ? { cloneInput: cloneUploadInput } : {}),
   });
   if (result.issues === undefined) return { ok: true, value: result.value as InferStandardOutput<Form['input']> };
   const issues = standardIssuesToInputIssues(result.issues).map((issue) => {
@@ -86,19 +95,12 @@ export async function readSchemaRequest<Form extends DefinedSchemaForm>(form: Fo
     if (csrf === undefined) throw new WireError(400, 'MISSING_CSRF');
     if (acceptRequestKey && requestKey === undefined) throw new WireError(400, 'MISSING_REQUEST_KEY');
     if (requestKey !== undefined && !/^[A-Za-z0-9_-]{16,128}$/.test(requestKey)) throw new WireError(400, 'INVALID_REQUEST_KEY');
-    const raw: Record<string, string | readonly string[]> = Object.create(null);
-    for (const entry of business) {
-      const field = resolveTransportField(transport, entry.key);
-      if (field === null) continue;
-      if (field.cardinality === 'repeated') {
-        const values = raw[entry.key] as string[] | undefined;
-        if (values === undefined) raw[entry.key] = [entry.value]; else values.push(entry.value);
-      } else raw[entry.key] = entry.value;
-    }
-    for (const value of Object.values(raw)) if (Array.isArray(value)) Object.freeze(value);
-    return { csrf, raw: Object.freeze(raw), ...(requestKey === undefined ? {} : { requestKey }),
+    let grouped: GroupedFormEntries | undefined;
+    let raw: RawFormValues | undefined;
+    const getGrouped = () => grouped ??= groupFormEntries(transport.declarations, business);
+    return { csrf, get raw() { return raw ??= rawFormValues(transport.declarations, getGrouped()); }, ...(requestKey === undefined ? {} : { requestKey }),
       ...(multipart === undefined ? {} : { dispose: multipart.dispose }),
-      validate: () => validateSchemaEntries(form, business, request, multipart?.files),
+      validate: () => validateGroupedSchema(form, transport, getGrouped(), request, multipart?.files),
     };
   } catch (error) {
     if (multipart !== undefined) try { await multipart.dispose(); } catch (cleanup) { throw new AggregateError([error, cleanup], 'multipart protocol and cleanup failed', { cause: error }); }

@@ -16,9 +16,12 @@ export { prepareNativeCollectionRows, type NativeCollectionRows, type NativeColl
 export * from './validation.ts';
 export * from './i18n.ts';
 export * from './standard-schema.ts';
-export * from './fields.ts';
-export * from './transport.ts';
-export * from './collections.ts';
+export { FIELD_LIMITS, fieldPath, prepareFields, decodeFormFields, type ScalarFormField, type FormField, type FormFields } from './fields.ts';
+export { prepareFormTransport, getPreparedFormTransport, resolveTransportField, getActiveTransportRows, getActiveTransportFields,
+  decodeFormTransport, type NormalizedTransportField, type PreparedFormTransport } from './transport.ts';
+export { COLLECTION_LIMITS, prepareFormCollections, collectionFieldName, collectionFieldId, activeCollectionRows, collectionIssues,
+  createCollectionRows, appendCollectionRow, removeCollectionRow, moveCollectionRow,
+  type FormCollection, type FormCollections, type PreparedFormCollection, type PreparedFormCollections, type CollectionRow } from './collections.ts';
 export * from './uploads.ts';
 export * from './upload-storage.ts';
 export * from './upload-html.ts';

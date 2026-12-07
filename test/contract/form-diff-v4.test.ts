@@ -76,6 +76,27 @@ test('v4 replays multipart file counts, part counts, content size and body caps'
   }
 }));
 
+test.each(['v4', 'v5'] as const)('%s retains exact encoded text and multipart file witness bytes', async (profile) => fixture(async (compare) => {
+  const note = 'a +?/%~';
+  const text = new URLSearchParams([['_bc_csrf', 'fixture'], ['owner', 'x'], ['note', note]]).toString();
+  const before = { ...base, fields: { ...base.fields, note: { type: 'string', const: note } as const }, limits: { maxBytes: text.length } };
+  expect(await compare(before, { ...before, limits: { maxBytes: text.length - 1 } }, profile)).toMatchObject({ changes: [
+    { transportWitness: { bodyBytes: text.length, bodySha256: sourceSha256(Buffer.from(text)), entries: 3,
+      after: { code: 'BODY_TOO_LARGE', httpStatus: 413 } } },
+  ] });
+
+  const boundary = 'typehtml-compatibility-v4';
+  const multipartBody = `--${boundary}\r\nContent-Disposition: form-data; name="_bc_csrf"\r\n\r\nfixture\r\n` +
+    `--${boundary}\r\nContent-Disposition: form-data; name="owner"\r\n\r\nx\r\n` +
+    `--${boundary}\r\nContent-Disposition: form-data; name="files"; filename="fixture.txt"\r\nContent-Type: text/plain\r\n\r\nxxx\r\n` +
+    `--${boundary}--\r\n`;
+  const upload = { ...files(4), multipart: { maxFileBytes: 100 } };
+  expect(await compare(upload, { ...upload, multipart: { maxFileBytes: 2 } }, profile)).toMatchObject({ changes: [
+    { transportWitness: { bodyBytes: multipartBody.length, bodySha256: sourceSha256(Buffer.from(multipartBody)), entries: 3, files: 1,
+      after: { code: 'FILE_TOO_LARGE', httpStatus: 413 } } },
+  ] });
+}));
+
 test('v4 leaves blocked, patterned, and out-of-budget examples unknown', async () => fixture(async (compare) => {
   const cap = { maxEntries: 3 };
   const blocked = await compare({ ...rows(0, 3), limits: cap }, { ...rows(0, 1), limits: cap });

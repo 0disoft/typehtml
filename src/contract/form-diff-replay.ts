@@ -7,6 +7,7 @@ import { readSchemaRequest } from '../form/schema-request.ts';
 import { getActiveTransportFields } from '../form/transport.ts';
 import type { TemporaryUploadStore } from '../form/upload-storage.ts';
 import { uploadCountBounds } from '../form/uploads.ts';
+import { urlEncodedLength } from '../form/url-encoded-size.ts';
 import type { DefinedWireForm } from '../form/wire-manifest.ts';
 import { validateBusinessInput } from '../runtime/input.ts';
 import { readUrlEncodedForm, WireError, type FormEntry } from '../runtime/wire.ts';
@@ -39,6 +40,11 @@ const MAX_PARTS = 256;
 const MAX_BODY_BYTES = 256 * 1024;
 const MAX_REPLAYS = 64;
 const BOUNDARY = 'typehtml-compatibility-v4';
+const PART_START = `--${BOUNDARY}\r\nContent-Disposition: form-data; name="`;
+const TEXT_HEADER_END = '"\r\n\r\n';
+const FILE_HEADER_END = '"; filename="fixture.txt"\r\nContent-Type: text/plain\r\n\r\n';
+const PART_END = '\r\n';
+const BODY_END = `--${BOUNDARY}--\r\n`;
 const ORIGIN = 'http://typehtml.invalid';
 const encode = new TextEncoder();
 
@@ -88,12 +94,22 @@ function stretch(codec: ScalarFormField, value: string, limit: number) {
 
 function bodyFor(text: readonly TextPart[], files: readonly FilePart[], multipart: boolean) {
   if (!multipart) return new URLSearchParams(text.map(({ key, value }) => [key, value])).toString();
-  const parts = text.map(({ key, value }) => `--${BOUNDARY}\r\nContent-Disposition: form-data; name="${key}"\r\n\r\n${value}\r\n`);
+  const parts = text.map(({ key, value }) => PART_START + key + TEXT_HEADER_END + value + PART_END);
   for (const { name, bytes } of files) {
-    parts.push(`--${BOUNDARY}\r\nContent-Disposition: form-data; name="${name}"; filename="fixture.txt"\r\nContent-Type: text/plain\r\n\r\n${'x'.repeat(bytes)}\r\n`);
+    parts.push(PART_START + name + FILE_HEADER_END + 'x'.repeat(bytes) + PART_END);
   }
-  parts.push(`--${BOUNDARY}--\r\n`);
+  parts.push(BODY_END);
   return parts.join('');
+}
+
+function addedTextBytes({ key, value }: TextPart, multipart: boolean): number {
+  // Each URL-encoded entry added after the initial protocol entry starts with &.
+  return multipart ? PART_START.length + key.length + TEXT_HEADER_END.length + value.length + PART_END.length
+    : urlEncodedLength(key) + urlEncodedLength(value) + 2;
+}
+
+function emptyFileBytes(name: string): number {
+  return PART_START.length + name.length + FILE_HEADER_END.length + PART_END.length;
 }
 
 function candidate(form: ReplayForm, target: ReplayTarget, mode: Mode) {
@@ -158,10 +174,12 @@ function candidate(form: ReplayForm, target: ReplayTarget, mode: Mode) {
     for (let index = 0; index < count; index++) files.push({ name, bytes: 0 });
   }
   const partRoom = () => maxParts - text.length - files.length;
-  const serialize = () => bodyFor(text, files, multipart !== undefined);
-  let body = serialize();
-  if (body.length > maxBytes) return;
   if (target.kind === 'limit' && mode !== 'minimal') {
+    // Names and samples are ASCII. Count candidate bytes without materializing each prefix.
+    let bodyBytes = multipart === undefined ? -1 : BODY_END.length;
+    for (const part of text) bodyBytes += addedTextBytes(part, multipart !== undefined);
+    for (const { name } of files) bodyBytes += emptyFileBytes(name);
+    if (bodyBytes > maxBytes) return;
     const { path, threshold } = target;
     const bodyLimit = path.endsWith('/maxBytes');
     const partLimit = path === '/limits/maxEntries' || path === '/multipart/maxParts';
@@ -173,14 +191,14 @@ function candidate(form: ReplayForm, target: ReplayTarget, mode: Mode) {
             path === '/limits/maxValueBytes' && (part.maxLength ?? part.value.length) <= threshold) continue;
         // One optional value suffices to try a key/value limit; count probes can fill repeated fields.
         const count = Math.min(copies, partRoom(), partLimit ? Math.max(0, threshold + 1 - text.length - files.length) : 1);
+        const size = addedTextBytes(part, multipart !== undefined);
         for (let index = 0; index < count; index++) {
+          if (bodyBytes + size > maxBytes) break;
           text.push(part);
-          const next = serialize();
-          if (next.length > maxBytes) { text.pop(); break; }
-          body = next;
-          if (bodyLimit && body.length > threshold) break;
+          bodyBytes += size;
+          if (bodyLimit && bodyBytes > threshold) break;
         }
-        if (bodyLimit && body.length > threshold) break;
+        if (bodyLimit && bodyBytes > threshold) break;
       }
     }
     if (mode === 'files' && multipart !== undefined && (partLimit || bodyLimit || fileSize || maxFiles)) {
@@ -188,37 +206,38 @@ function candidate(form: ReplayForm, target: ReplayTarget, mode: Mode) {
         const needed = maxFiles ? threshold + 1 - files.length : partLimit ? threshold + 1 - text.length - files.length :
           path === '/multipart/maxFileBytes' ? Number(files.length === 0) : Infinity;
         const count = Math.min(max - min, partRoom(), multipart.maxFiles - files.length, Math.max(0, needed));
+        const size = emptyFileBytes(name);
         for (let index = 0; index < count; index++) {
+          if (bodyBytes + size > maxBytes) break;
           files.push({ name, bytes: 0 });
-          const next = serialize();
-          if (next.length > maxBytes) { files.pop(); break; }
-          body = next;
-          if (bodyLimit && body.length > threshold) break;
+          bodyBytes += size;
+          if (bodyLimit && bodyBytes > threshold) break;
         }
-        if (bodyLimit && body.length > threshold) break;
+        if (bodyLimit && bodyBytes > threshold) break;
       }
     }
     if ((mode === 'text' || mode === 'rows') && (bodyLimit || path === '/limits/maxValueBytes')) {
       for (const [index, part] of text.entries()) {
-        const needed = bodyLimit ? threshold + 1 - body.length : threshold + 1 - part.value.length;
-        const extra = Math.min(needed, (part.maxLength ?? part.value.length) - part.value.length, maxBytes - body.length);
+        const needed = bodyLimit ? threshold + 1 - bodyBytes : threshold + 1 - part.value.length;
+        const extra = Math.min(needed, (part.maxLength ?? part.value.length) - part.value.length, maxBytes - bodyBytes);
         if (extra <= 0) continue;
         text[index] = { ...part, value: part.value + 'x'.repeat(extra) };
-        body = serialize();
-        if (!bodyLimit || body.length > threshold) break;
+        bodyBytes += extra;
+        if (!bodyLimit || bodyBytes > threshold) break;
       }
     }
     if (mode === 'files' && multipart !== undefined && (bodyLimit || fileSize)) {
       let total = 0;
       for (const file of files) {
-        const needed = bodyLimit ? threshold + 1 - body.length : path === '/multipart/maxFileBytes' ? threshold + 1 : threshold + 1 - total;
-        file.bytes = Math.max(0, Math.min(needed, multipart.maxFileBytes, multipart.maxTotalFileBytes - total, maxBytes - body.length));
+        const needed = bodyLimit ? threshold + 1 - bodyBytes : path === '/multipart/maxFileBytes' ? threshold + 1 : threshold + 1 - total;
+        file.bytes = Math.max(0, Math.min(needed, multipart.maxFileBytes, multipart.maxTotalFileBytes - total, maxBytes - bodyBytes));
         total += file.bytes;
-        body = serialize();
-        if (bodyLimit ? body.length > threshold : path === '/multipart/maxFileBytes' && file.bytes > threshold) break;
+        bodyBytes += file.bytes;
+        if (bodyLimit ? bodyBytes > threshold : path === '/multipart/maxFileBytes' && file.bytes > threshold) break;
       }
     }
   }
+  const body = bodyFor(text, files, multipart !== undefined);
   if (body.length > maxBytes) return;
   const contentType = multipart === undefined ? 'application/x-www-form-urlencoded' : `multipart/form-data; boundary=${BOUNDARY}`;
   return { contentType, bytes: encode.encode(body), entries: text.length + files.length, files: files.length };
