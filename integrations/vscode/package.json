@@ -42,7 +42,7 @@
     "vscode:prepublish": "npm run typecheck && node scripts/prepare.cjs && npm run build",
     "package": "vsce package --no-dependencies --out ../../artifacts/typehtml-vscode-0.1.4.vsix"
   },
-  "dependencies": { "vscode-languageclient": "^11" },
+  "dependencies": { "vscode-languageclient": "^12" },
   "devDependencies": { "@types/node": "^22", "@types/vscode": "^1", "@vscode/vsce": "^4", "typescript": "^7" },
   "overrides": { "minimatch": "^11" }
 }
