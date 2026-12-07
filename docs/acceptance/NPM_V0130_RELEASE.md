@@ -16,5 +16,18 @@ The public `alpha` publish dry run and file allowlist check passed.
 
 ## Registry
 
-The npm registry did not list `0.13.0` at preflight. Publication is awaiting
-browser login approval for npm.
+Published on December 7, 2026 as `@0disoft/typehtml@0.13.0`. The public registry
+reported `alpha` at `0.13.0` and `latest` at `0.1.0-alpha.8`.
+[npm package](https://www.npmjs.com/package/@0disoft/typehtml/v/0.13.0)
+
+`bun scripts/registry-smoke.ts` passed with Node.js 26.13.1 and Bun 1.4.5.
+
+- The [registry archive](https://registry.npmjs.org/@0disoft/typehtml/-/typehtml-0.13.0.tgz)
+  matched the verified local archive byte for byte and had the SHA-256 and
+  SHA-512 hashes listed above.
+- An anonymous npm install of the exact version succeeded, and the installed
+  CLI reported `0.13.0`.
+- `npx` with `@alpha` initialized a fresh Node starter. Registry installation,
+  generation, checking, and the ESM build passed.
+- `bunx` with `@alpha` initialized a fresh Bun starter. Registry installation,
+  generation, and checking passed.
