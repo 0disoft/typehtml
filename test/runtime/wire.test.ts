@@ -56,6 +56,15 @@ describe('strict urlencoded parser', () => {
     expect(form.fields.productId).toBe('\uFEFFp');
   });
 
+  test('counts decoded UTF-8 bytes and preserves encoded delimiters in separate fields', async () => {
+    const key = '%61'.repeat(64);
+    const emoji = '%F0%9F%98%80';
+    const form = await parse(`_bc_csrf=tok&${key}=${emoji.repeat(256)}&value=A+%26%3D%2B%25&next=B`);
+    expect(form.fields).toEqual({ ['a'.repeat(64)]: '😀'.repeat(256), value: 'A &=+%', next: 'B' });
+    await expect(parse(`_bc_csrf=tok&${key}%61=x`)).rejects.toMatchObject({ code: 'KEY_TOO_LARGE' });
+    await expect(parse(`_bc_csrf=tok&value=${emoji.repeat(257)}`)).rejects.toMatchObject({ code: 'VALUE_TOO_LARGE' });
+  });
+
   test('requires a request key only for existing intents', async () => {
     await expect(parse('_bc_csrf=tok&_bc_request=draft_1&quantity=2', { expectRequestKey: true })).resolves.toMatchObject({
       requestKey: 'draft_1',

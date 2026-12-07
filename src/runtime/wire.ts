@@ -83,6 +83,7 @@ export function formReadOptions(
 }
 
 const encoder = new TextEncoder();
+const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const businessKey = /^[A-Za-z][A-Za-z0-9_]*$/;
 const protocolKey = /^_[A-Za-z][A-Za-z0-9_]*$/;
 const deniedKeys = new Set(['__proto__', 'constructor', 'prototype']);
@@ -94,30 +95,35 @@ function hex(byte: number): number {
   return -1;
 }
 
-function decodePart(bytes: Uint8Array): string {
-  const out: number[] = [];
-  for (let index = 0; index < bytes.length; index++) {
-    const byte = bytes[index]!;
-    if (byte === 37) {
-      const high = bytes[index + 1];
-      const low = bytes[index + 2];
-      if (high === undefined || low === undefined || hex(high) < 0 || hex(low) < 0) {
-        throw new WireError(400, 'INVALID_PERCENT');
+function decodePart(bytes: Uint8Array): { text: string; size: number } {
+  let escape = bytes.indexOf(37);
+  const plus = bytes.indexOf(43);
+  if (plus !== -1 && (escape === -1 || plus < escape)) escape = plus;
+  let size = bytes.length;
+  if (escape !== -1) {
+    // The body reader owns this buffer and unescaping never writes ahead of the read index.
+    size = escape;
+    for (let index = escape; index < bytes.length; index++) {
+      const byte = bytes[index]!;
+      if (byte === 37) {
+        const high = hex(bytes[index + 1] ?? -1);
+        const low = hex(bytes[index + 2] ?? -1);
+        if (high < 0 || low < 0) throw new WireError(400, 'INVALID_PERCENT');
+        bytes[size++] = high * 16 + low;
+        index += 2;
+      } else {
+        bytes[size++] = byte === 43 ? 32 : byte;
       }
-      out.push(hex(high) * 16 + hex(low));
-      index += 2;
-    } else {
-      out.push(byte === 43 ? 32 : byte);
     }
   }
   let text: string;
   try {
-    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(new Uint8Array(out));
+    text = decoder.decode(size === bytes.length ? bytes : bytes.subarray(0, size));
   } catch {
     throw new WireError(400, 'INVALID_UTF8');
   }
   if (text.includes('\u0000')) throw new WireError(400, 'NUL_NOT_ALLOWED');
-  return text;
+  return { text, size };
 }
 
 function mediaType(request: Request): string {
@@ -288,15 +294,15 @@ export async function readUrlEncodedEntries(
       if (entries.length >= options.maxEntries) throw new WireError(413, 'TOO_MANY_ENTRIES');
       let split = start;
       while (split < end && bytes[split] !== 61) split++;
-      const key = decodePart(bytes.subarray(start, split));
-      const value = decodePart(bytes.subarray(split < end ? split + 1 : end, end));
+      const { text: key, size: keyBytes } = decodePart(bytes.subarray(start, split));
+      const { text: value, size: valueBytes } = decodePart(bytes.subarray(split < end ? split + 1 : end, end));
       if (deniedKeys.has(key) || (!businessKey.test(key) && !protocolKey.test(key) && !declared.has(key))) {
         throw new WireError(400, 'INVALID_KEY');
       }
-      if (encoder.encode(key).length > options.maxKeyBytes) {
+      if (keyBytes > options.maxKeyBytes) {
         throw new WireError(413, 'KEY_TOO_LARGE');
       }
-      if (encoder.encode(value).length > options.maxValueBytes) {
+      if (valueBytes > options.maxValueBytes) {
         throw new WireError(413, 'VALUE_TOO_LARGE');
       }
       if (seen.has(key) && !repeatable.has(key)) throw new WireError(400, 'DUPLICATE_KEY');
