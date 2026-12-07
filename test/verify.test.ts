@@ -156,9 +156,20 @@ test('verify/2 can select comparison v3 per step and keeps v2 by default', async
   expect(await verifyProject(configPath)).toMatchObject({ exitCode: 2, error: 'unknown verify option $.comparisons[0].profile' });
 });
 
+async function linkedFixture() {
+  const data = await fixture();
+  const config = linkedConfig();
+  await writeFile(data.configPath, JSON.stringify(config));
+  return { ...data, config };
+}
+
+async function setDoctorProjection(doctor: string, path: string) {
+  const saved = JSON.parse(await readFile(doctor, 'utf8'));
+  await writeFile(doctor, JSON.stringify({ ...saved, inputs: [{ kind: 'form-projection', path }] }));
+}
+
 test('verify/2 binds generated, compared and Doctor evidence to the actual project files', async () => {
-  const { doctor, root, configPath } = await fixture();
-  await writeFile(configPath, JSON.stringify(linkedConfig()));
+  const { root, configPath } = await linkedFixture();
   const report = await verifyProject(configPath);
   expect([report.format, report.exitCode]).toEqual(['typehtml-verify-report/2', 0]);
   expect(report.steps.map(({ exitCode }) => exitCode)).toEqual([0, 0, 0]);
@@ -170,30 +181,37 @@ test('verify/2 binds generated, compared and Doctor evidence to the actual proje
     comparedAfter: { path: source },
     doctor: { source: { path: source }, projection: { path: await realpath(projection) } },
   });
+});
 
+test('verify/2 rejects a comparison against an identical contract at another path', async () => {
+  const { root, configPath } = await linkedFixture();
   const sameId = join(root, 'other.json');
-  await writeFile(sameId, await readFile(source));
+  await writeFile(sameId, await readFile(join(root, 'form.json')));
   await writeFile(configPath, JSON.stringify(linkedConfig('other.json')));
   const wrongComparison = await verifyProject(configPath);
   expect(wrongComparison.steps.map(({ exitCode }) => exitCode)).toEqual([0, 0, 0]);
   expect(wrongComparison.exitCode).toBe(2);
   expect(wrongComparison.links?.map(({ reason }) => reason)).toEqual(['comparison-source-mismatch', 'comparison-source-mismatch']);
+});
 
+test('verify/2 rejects a Doctor projection derived from another contract path', async () => {
+  const { doctor, root, configPath } = await linkedFixture();
+  const sameId = join(root, 'other.json');
+  await writeFile(sameId, await readFile(join(root, 'form.json')));
   await generateFiles({ contractPath: sameId, rootDir: root, outDir: join(root, 'other') });
-  const savedDoctor = JSON.parse(await readFile(doctor, 'utf8'));
-  const withProjection = (path: string) => writeFile(doctor, JSON.stringify({
-    ...savedDoctor, inputs: [{ kind: 'form-projection', path }],
-  }));
-  await withProjection('other/form-check.generated.json');
-  await writeFile(configPath, JSON.stringify(linkedConfig()));
+  await setDoctorProjection(doctor, 'other/form-check.generated.json');
   const wrongDoctor = await verifyProject(configPath);
   expect(wrongDoctor.steps.map(({ exitCode }) => exitCode)).toEqual([0, 0, 0]);
   expect(wrongDoctor.exitCode).toBe(2);
   expect(wrongDoctor.links?.[0]?.reason).toBe('doctor-source-mismatch');
+});
 
+test('verify/2 requires an exact copy of the generated Doctor projection', async () => {
+  const { doctor, root, configPath } = await linkedFixture();
+  const projection = join(root, 'generated', 'form-check.generated.json');
   const copied = join(root, 'copied.json');
   await writeFile(copied, await readFile(projection));
-  await withProjection('copied.json');
+  await setDoctorProjection(doctor, 'copied.json');
   expect((await verifyProject(configPath)).exitCode).toBe(0);
   await writeFile(copied, JSON.stringify(JSON.parse(await readFile(projection, 'utf8'))));
   const changedProjection = await verifyProject(configPath);
@@ -202,33 +220,38 @@ test('verify/2 binds generated, compared and Doctor evidence to the actual proje
   expect(changedProjection.links?.[0]?.reason).toBe('doctor-projection-mismatch');
 });
 
-test('verify/2 rejects ambiguous links and fails incomplete selected evidence', async () => {
-  const { configPath, doctor, root } = await fixture();
-  const config = linkedConfig();
+test('verify/2 rejects a duplicate link for the same state, form and action', async () => {
+  const { configPath, config } = await linkedFixture();
   const actions = config.contracts[0]!.actions;
   actions.push(actions[0]!);
   await writeFile(configPath, JSON.stringify(config));
   const duplicate = await verifyProject(configPath);
   expect([duplicate.format, duplicate.exitCode, duplicate.steps.length]).toEqual(['typehtml-verify-report/2', 2, 0]);
   expect(duplicate.error).toContain('duplicates a state, form, and action link');
-  actions.pop();
+});
+
+test('verify/2 reports incomplete evidence when the linked action is missing', async () => {
+  const { configPath, config } = await linkedFixture();
+  const actions = config.contracts[0]!.actions;
   actions.push({ stateId: 'invalid', formId: 'missing', actionId: 'profile.save' });
   await writeFile(configPath, JSON.stringify(config));
   const missingAction = await verifyProject(configPath);
   expect(missingAction.exitCode).toBe(3);
   expect(missingAction.links?.at(-1)).toMatchObject({ status: 'incomplete', reason: 'action-missing' });
+});
 
-  actions.pop();
+test('verify/2 rejects a selected Doctor action without a contract link', async () => {
+  const { configPath, doctor } = await linkedFixture();
   const savedDoctor = JSON.parse(await readFile(doctor, 'utf8'));
   savedDoctor.documents[1].bindings.push({ formId: 'other', actionId: 'profile.save', required: false });
   await writeFile(doctor, JSON.stringify(savedDoctor));
-  await writeFile(configPath, JSON.stringify(config));
   const unlinked = await verifyProject(configPath);
   expect(unlinked.exitCode).toBe(2);
   expect(unlinked.links?.at(-1)).toMatchObject({ stateId: 'invalid', formId: 'other', status: 'conflict', reason: 'unlinked-action' });
+});
 
-  savedDoctor.documents[1].bindings.pop();
-  await writeFile(doctor, JSON.stringify(savedDoctor));
+test('verify/2 reports incomplete evidence when selected capture metadata is missing', async () => {
+  const { configPath, root } = await linkedFixture();
   await rm(join(root, 'capture', 'capture-metadata.json'));
   const missingCapture = await verifyProject(configPath);
   expect(missingCapture.exitCode).toBe(3);
