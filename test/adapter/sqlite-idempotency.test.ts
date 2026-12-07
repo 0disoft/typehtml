@@ -76,6 +76,41 @@ describe('durable generic SQLite idempotency', () => {
     } finally { store.close(); }
   });
 
+  it('rolls back the business write when completing its durable replay record fails', async () => {
+    const file = await filename();
+    const store = new SqliteIdempotencyStore(file);
+    const reader = new Database(file, { strict: true });
+    let executions = 0;
+    const options = { ...claim, now: () => 100, authorize: () => true, execute: (db: Database) => {
+      executions++;
+      db.query('INSERT INTO receipts VALUES (?)').run('r1');
+      return { receipt: 'r1' };
+    } };
+    try {
+      reader.exec(`CREATE TABLE receipts (id TEXT PRIMARY KEY) STRICT;
+        CREATE TRIGGER refuse_completion BEFORE UPDATE OF state ON typehtml_idempotency
+        WHEN NEW.state = 'complete' BEGIN SELECT RAISE(IGNORE); END;`);
+
+      expect(() => store.executeAtomic(options)).toThrow('IDEMPOTENCY_COMPLETION_UNCERTAIN');
+      expect(executions).toBe(1);
+      expect(reader.query('SELECT id FROM receipts').all()).toEqual([]);
+      expect(reader.query('SELECT state FROM typehtml_idempotency').all()).toEqual([]);
+
+      reader.exec('DROP TRIGGER refuse_completion');
+      expect(store.executeAtomic(options)).toEqual({ value: { receipt: 'r1' }, replayed: false });
+    } finally { reader.close(); store.close(); }
+
+    const reopened = new SqliteIdempotencyStore(file);
+    const persisted = new Database(file, { strict: true });
+    try {
+      expect(reopened.executeAtomic(options)).toEqual({ value: { receipt: 'r1' }, replayed: true });
+      expect(executions).toBe(2);
+      expect(persisted.query('SELECT id FROM receipts').all()).toEqual([{ id: 'r1' }]);
+      expect(persisted.query('SELECT state, outcome_json FROM typehtml_idempotency').all())
+        .toEqual([{ state: 'complete', outcome_json: '{"receipt":"r1"}' }]);
+    } finally { persisted.close(); reopened.close(); }
+  });
+
   it('rejects native async callbacks before they can start an unrollbackable continuation', async () => {
     const store = new SqliteIdempotencyStore(await filename()); let calls = 0;
     const options = { ...claim, now: () => 100, authorize: () => true, execute: () => 'receipt' };
