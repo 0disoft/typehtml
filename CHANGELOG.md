@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.5.0 — Browser engine evidence and action diagnostics
+
+- Require independent native and enhanced submission evidence for each configured
+  Chromium, Firefox, and WebKit engine in a canonical verify project.
+- Opt into order-independent capture and comparison IDs and action-level
+  diagnostics with the affected artifact path. Workspace reuse lists identify
+  matrix cases by engine and scenario.
+- Run the canonical browser starter on all three engines using the public
+  Playwright observation and evidence helpers. Existing single-report verify
+  configs and positional IDs continue to work.
+
 ## 1.4.0 — Decoded contract types and shared form feedback
 
 - Derive `DecodedContractInput` from canonical declarations. Use the optional

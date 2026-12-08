@@ -835,6 +835,48 @@ projects run even when one fails. CI uses the same precedence as single-app
 verification, from highest to lowest — error (2), failed (1), incomplete (3),
 passed (0).
 
+### Browser engine verification
+
+The contract starter runs the same native and enhanced action scenarios in
+Chromium, Firefox, and WebKit. An existing canonical project can opt in by
+passing `requiredEngines` to `defineContractBrowserVerification`.
+
+```ts
+const plan = defineContractBrowserVerification(formContract, {
+  source: 'form.json',
+  baseline: 'baselines/form.json',
+  outDir: 'generated',
+  requiredEngines: ['chromium', 'firefox', 'webkit'],
+  stableIds: true,
+  scenarios: [
+    { id: 'checkout', actionId: 'checkout', location: '/done' },
+  ],
+});
+```
+
+Include every contract action in the scenarios. Pass one recording for each
+scenario and engine to `writeContractPlaywrightEvidence`, using the launched
+browser's engine name as the recording's `engine`. The writer saves one
+portable Doctor capture bundle and a `typehtml-browser-submission-matrix/1`
+report. Each engine must cover the same scenario IDs, form actions, and
+destinations. The total across all engines is limited to 32 scenario runs.
+An absent required case is incomplete. Conflicting capture or action evidence
+is an error. Engine names are observations supplied by the recorder.
+
+`stableIds: true` derives capture and comparison IDs from their declared
+identities. Recapture after enabling it in an existing project. With neither
+engine requirements nor stable IDs, the plan keeps its single v4 report and
+positional IDs.
+
+The plan enables `browserEvidence.details` for a matrix by default. Set it
+explicitly to use the same diagnostics for a single report. The browser step's
+`scenarioDiagnostics` lists the form, action, scenario, optional engine,
+verification status, and evidence file for each case. For failures it includes
+the reason and, when available, the capture state. The text report shows
+failed cases, and the JSON report includes all cases. Incremental workspace
+verification lists reused cases under `incremental.projects[].reused.scenarios`
+using `engine:scenarioId` for matrix cases.
+
 ### Incremental workspace verification
 
 Use `typehtml-verify-workspace/2` to declare the application inputs that can

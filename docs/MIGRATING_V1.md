@@ -13,7 +13,7 @@ leaves opaque rules and application effects outside its proof.
 
 ```sh
 bun run pack
-node dist/cli.js init ../contract-app --profile contract --with-browser --runtime node --package-manager npm --package-source artifacts/0disoft-typehtml-1.4.0.tgz
+node dist/cli.js init ../contract-app --profile contract --with-browser --runtime node --package-manager npm --package-source artifacts/0disoft-typehtml-1.5.0.tgz
 cd ../contract-app
 npm install
 npm run generate
@@ -130,7 +130,12 @@ bodies. Keep the synthetic inputs in the runner. Redact row members with
 selectors such as `items[].quantity` and use synthetic row keys. The report
 stores observed action identities and status, alongside the existing redacted
 HTML captures and destination evidence. A browser `/3` report cannot satisfy
-the new `verify/4` gate because it lacks those observed action identities.
+the `verify/4` gate because it lacks those observed action identities.
+
+TypeHTML 1.5 also supports the optional
+[browser engine matrix](DEVELOPER_TOOLS.md#browser-engine-verification).
+Keep your single-report configuration for existing evidence or recapture each
+declared engine when opting into the matrix.
 
 Deploy v1 HTML, client assets, and handlers together at separately routed
 paths while old tabs are active. Preserve the old generated files, accepted
