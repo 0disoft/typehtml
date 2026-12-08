@@ -3,6 +3,7 @@ import { dirname, relative, resolve, basename, isAbsolute, sep } from 'node:path
 import { createArtifactBundle } from './generate-artifacts.ts';
 import { readBoundedJsonBytes } from './contract/strict-json.ts';
 import { sourceSha256, type InputDigest, type InputDigestSink } from './contract/behavior.ts';
+import { recordVerificationRead } from './verify-metrics.ts';
 import type { ContractSnapshotCache } from './contract/json-snapshot.ts';
 
 export type GenerateOptions = Readonly<{ contractPath: string; outDir: string; rootDir?: string; check?: boolean }>;
@@ -53,6 +54,7 @@ export async function generateFiles(
       const selected = onInput === undefined && onCheck === undefined ? path : await realpath(path);
       checkInputPath(selected);
       const bytes = await readFile(selected);
+      recordVerificationRead(bytes.byteLength);
       const current = bytes.equals(Buffer.from(content));
       const currentProjection = onCheck !== undefined && file.endsWith('form-check.generated.json') && current;
       if (currentProjection || onInput !== undefined) {

@@ -1,6 +1,7 @@
 import { realpath } from 'node:fs/promises';
 import { sourceSha256, type InputDigestSink } from './contract/behavior.ts';
-import { decodeStrictJson, readBoundedJsonBytes } from './contract/strict-json.ts';
+import { decodeStrictJson } from './contract/strict-json.ts';
+import { readVerificationBytes, recordVerificationParse } from './verify-metrics.ts';
 import { withinRoot } from './doctor/config.ts';
 import type { DoctorStateEvidence } from './doctor/types.ts';
 import { readPassedSubmissionReport, readPassedSubmissionSuite, type SubmissionCaptureEvidence, type SubmissionEvidence } from './testing/submission-report.ts';
@@ -15,8 +16,9 @@ export type RequiredSubmissionScenario = Readonly<{
 
 export async function readSubmissionEvidence(root: string, file: string, onInput: InputDigestSink) {
   const path = withinRoot(await realpath(root), await realpath(withinRoot(root, file)));
-  const bytes = await readBoundedJsonBytes(path);
+  const bytes = await readVerificationBytes(path);
   onInput(path, sourceSha256(bytes));
+  recordVerificationParse();
   return decodeStrictJson(bytes, { integerOnly: true });
 }
 

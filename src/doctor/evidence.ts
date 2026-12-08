@@ -1,7 +1,8 @@
 import { realpath, stat } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import { sourceSha256, type InputDigestSink } from '../contract/behavior.ts';
-import { decodeStrictJson, readBoundedJsonBytes, type JsonValue } from '../contract/strict-json.ts';
+import { decodeStrictJson, type JsonValue } from '../contract/strict-json.ts';
+import { readVerificationBytes, recordVerificationParse } from '../verify-metrics.ts';
 import { CAPTURE_STATE_ID, marker, redactCapturedHtml, redactionNames } from './capture-redaction.ts';
 import { MAX_DOCUMENT_BYTES, MAX_TOTAL_DOCUMENT_BYTES, withinRoot } from './config.ts';
 import type {
@@ -87,11 +88,12 @@ class CaptureMetadata {
       const limit = Math.min(MAX_DOCUMENT_BYTES, remaining);
       if (remaining === 0 || info.size > limit) return { status: 'unavailable', reason: 'metadata byte budget exceeded' };
       let bytes: Uint8Array;
-      try { bytes = await readBoundedJsonBytes(path, limit); }
+      try { bytes = await readVerificationBytes(path, limit); }
       catch (error) { this.bytes += limit; throw error; }
       this.bytes += bytes.byteLength;
       const sha256 = this.redactionCache === undefined && this.onInput === undefined ? undefined : sourceSha256(bytes);
       if (sha256 !== undefined) this.onInput?.(path, sha256, file);
+      recordVerificationParse();
       try { return parseMetadata(decodeStrictJson(bytes, { integerOnly: true }), path, sha256); }
       catch { return { status: 'mismatch', reason: 'metadata schema or redaction policy is invalid' }; }
     } catch (error) {
@@ -126,7 +128,7 @@ class CaptureMetadata {
     try {
       if (redactedFields.every((field) => url.searchParams.getAll(field).every((value) => value === marker))) {
         const checkHtml = () => {
-          const masked = redactCapturedHtml(html.html, redactedFields.filter((field) => field !== '_bc_csrf' && field !== '_bc_request'));
+          const masked = redactCapturedHtml(html.html, redactedFields.filter((field) => field !== '_bc_csrf' && field !== '_bc_request'), recordVerificationParse);
           return masked.html === html.html && masked.controls === snapshot.controls;
         };
         const matches = this.redactionCache === undefined ? checkHtml()

@@ -14,6 +14,7 @@ import { verifyProject } from '../src/verify.ts';
 import { formatVerifyText } from '../src/verify-format.ts';
 import { IncrementalBindings } from '../src/doctor/incremental.ts';
 import { verifyWorkspace } from '../src/verify-workspace.ts';
+import { measureVerification } from '../src/verify-metrics.ts';
 
 const origin = 'https://typehtml-v1.invalid';
 const csrf = 'fixture-csrf-value';
@@ -337,7 +338,13 @@ test('verify/4 matrix checks the same scenarios independently in each required b
       projects: [{ id: 'fixture', root: '.', config: 'verify.json', runtimeInputs: ['form.json'] }] }));
     const options = { checkpoint: join(root, 'checkpoint.json'), environment: 'fixture' };
     expect((await verifyWorkspace(workspace, options)).exitCode).toBe(0);
-    const { incremental, ...warm } = await verifyWorkspace(workspace, options);
+    const { result, phases } = await measureVerification(() => verifyWorkspace(workspace, options));
+    const { incremental, ...warm } = result;
+    expect(incremental?.checkpoint).toBe('unchanged');
+    expect(phases.generation).toMatchObject({ reads: 6, parses: 1 });
+    expect(phases.doctor?.reads).toBeGreaterThan(0);
+    expect(phases.doctor?.parses).toBe(0);
+    expect(phases.recheck?.reads).toBeGreaterThan(0);
     expect(incremental?.projects[0]?.reused.scenarios).toEqual(['chromium:save-check', 'chromium:preview-check', 'firefox:save-check', 'firefox:preview-check']);
     expect(JSON.parse(JSON.stringify(warm))).toEqual(JSON.parse(JSON.stringify(await verifyWorkspace(workspace))));
 

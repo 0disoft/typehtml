@@ -353,6 +353,7 @@ export function decodeStrictJson(input: string | Uint8Array, options: StrictJson
 export async function readBoundedJsonBytes(
   path: string,
   maxBytes = DEFAULT_MAX_BYTES,
+  sizeHint?: number,
 ): Promise<Uint8Array> {
   const { open } = await import("node:fs/promises");
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) {
@@ -360,7 +361,7 @@ export async function readBoundedJsonBytes(
   }
   const handle = await open(path, "r");
   try {
-    const bytes = await readUpTo(handle, maxBytes + 1);
+    const bytes = await readUpTo(handle, maxBytes + 1, sizeHint);
     if (bytes.length > maxBytes) {
       throw new StrictJsonError("JSON_TOO_LARGE");
     }

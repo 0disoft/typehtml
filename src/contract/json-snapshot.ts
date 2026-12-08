@@ -23,6 +23,8 @@ export class ContractSnapshotCache {
   private readonly entries = new Map<string, { snapshot: ContractSnapshot; bytes: number }>();
   private bytes = 0;
 
+  constructor(readonly onRead?: (bytes: number) => void, private readonly onParse?: () => void) {}
+
   decode(bytes: Uint8Array, sha256: string): ContractSnapshot {
     const cached = this.entries.get(sha256);
     if (cached !== undefined) {
@@ -30,6 +32,7 @@ export class ContractSnapshotCache {
       this.entries.set(sha256, cached);
       return cached.snapshot;
     }
+    this.onParse?.();
     const snapshot = freezeSnapshot(decodeContractSnapshot(bytes, sha256));
     const maxRetainedBytes = 8 * 1024 * 1024;
     while (this.entries.size >= 128 || this.bytes + bytes.byteLength > maxRetainedBytes) {
@@ -45,6 +48,7 @@ export class ContractSnapshotCache {
 
 export async function readContractSnapshot(path: string, onInput?: InputDigestSink, cache?: ContractSnapshotCache): Promise<ContractSnapshot> {
   const bytes = await readBoundedJsonBytes(path);
+  cache?.onRead?.(bytes.byteLength);
   if (onInput === undefined && cache === undefined) return decodeContractSnapshot(bytes);
   const sha256 = sourceSha256(bytes);
   onInput?.(path, sha256);

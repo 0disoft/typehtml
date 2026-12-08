@@ -1,7 +1,8 @@
 import { open, realpath, stat } from 'node:fs/promises';
+import { readVerificationBytes, recordVerificationRead, recordVerificationParse } from '../verify-metrics.ts';
 import { readUpTo } from '../file-bytes.ts';
 import { dirname, isAbsolute, posix, relative, resolve, win32 } from 'node:path';
-import { decodeStrictJson, readBoundedJsonBytes } from '../contract/strict-json.ts';
+import { decodeStrictJson } from '../contract/strict-json.ts';
 import { boundaryFromSnapshot, formCheckFromSnapshot } from '../contract/load.ts';
 import { decodeContractSnapshot, readContractSnapshot, type ContractSnapshot, type ContractSnapshotCache } from '../contract/json-snapshot.ts';
 import { sourceSha256, type InputDigest, type InputDigestSink } from '../contract/behavior.ts';
@@ -266,9 +267,10 @@ async function readProjection(
   withinRoot(realBaseDir, path);
   if ((await stat(path)).size > MAX_DOCUMENT_BYTES) throw new DoctorConfigError('CONFIG_INPUT_TOO_LARGE', 'form projection exceeds the file size limit');
   try {
-    const bytes = await readBoundedJsonBytes(path);
+    const bytes = await readVerificationBytes(path);
     const sha256 = sourceSha256(bytes);
     onInput?.(path, sha256, lexicalPath);
+    if (cache === undefined) recordVerificationParse();
     const check = cache === undefined ? projectionFromSnapshot(decodeContractSnapshot(bytes, sha256)) : cache.projection(bytes, projectionFromSnapshot, sha256);
     return { check, input: { path, sha256 } };
   } catch (error) {
@@ -294,7 +296,7 @@ async function sourceIssue(
     const realSourcePath = await realpath(sourcePath);
     withinRoot(realBaseDir, realSourcePath);
     if ((await stat(realSourcePath)).size > MAX_DOCUMENT_BYTES) throw new Error('authoritative source exceeds the file size limit');
-    if (cache !== undefined) return cache.source(check, await readBoundedJsonBytes(realSourcePath));
+    if (cache !== undefined) return cache.source(check, await readVerificationBytes(realSourcePath));
     const snapshot = await readContractSnapshot(realSourcePath, onInput === undefined ? undefined :
       (path, sha256) => onInput(path, sha256, sourcePath), snapshots);
     verifySource(check, snapshot);
@@ -396,8 +398,9 @@ export async function readDoctorConfig(
     if (inputRoot !== undefined) withinRoot(inputRoot, absoluteConfig, 'the workspace project root');
     if (onInput !== undefined) selected = await realpath(absoluteConfig);
     if (inputRoot !== undefined) withinRoot(inputRoot, selected, 'the workspace project root');
-    const bytes = await readBoundedJsonBytes(selected);
+    const bytes = await readVerificationBytes(selected);
     onInput?.(selected, sourceSha256(bytes), absoluteConfig);
+    recordVerificationParse();
     value = decodeStrictJson(bytes);
   } catch (error) {
     throw new DoctorConfigError('CONFIG_UNREADABLE', error instanceof Error ? error.message : 'cannot read Doctor config');
@@ -443,6 +446,7 @@ export async function readConfiguredDocumentSnapshot(loaded: LoadedDoctorConfig,
     const handle = await open(path, 'r');
     try {
       const bytes = await readUpTo(handle, MAX_DOCUMENT_BYTES + 1, info.size);
+      recordVerificationRead(bytes.byteLength);
       if (bytes.length > MAX_DOCUMENT_BYTES) throw new DoctorConfigError('CONFIG_DOCUMENT_TOO_LARGE', `document exceeds ${MAX_DOCUMENT_BYTES} bytes`);
       return { path, requestedPath: lexicalPath, size: bytes.length, sha256: sourceSha256(bytes),
         html: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) };

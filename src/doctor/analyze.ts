@@ -1,3 +1,4 @@
+import { recordVerificationParse } from '../verify-metrics.ts';
 import { makeCollector, type Collector } from './collector.ts';
 import { AnalysisBudget, type AnalysisLimits } from './budget.ts';
 import type { FormCheck } from '../contract/types.ts';
@@ -421,9 +422,15 @@ async function analyzeLoaded(
     const sources = await Promise.all(group.map((document) => readSelectedHtml(loaded, document)));
     for (const [index, document] of group.entries()) {
       if (state.budget.exhausted) break;
-      const snapshot = await readStableDocument(loaded, document, sources[index]!, state, start + index, cache);
+      const source = sources[index]!;
+      const reused = bindings?.reused ?? 0;
+      const snapshot = await readStableDocument(loaded, document, source, state, start + index, cache);
       if (snapshot === 'budget-exceeded') return completeReport(loaded, state);
-      if (snapshot === null || snapshot === 'replayed') continue;
+      if (snapshot === null) continue;
+      if (snapshot === 'replayed') {
+        if (!('error' in source)) bindings?.document(source.requestedPath, true);
+        continue;
+      }
       state.documents += 1;
       state.forms += snapshot.parsed.forms.length;
       for (const [bindingIndex, binding] of document.bindings.entries()) {
@@ -432,6 +439,7 @@ async function analyzeLoaded(
         state.bindings += 1;
         analyzeSelectedBinding(loaded, snapshot, binding, state, start + index, bindingIndex);
       }
+      if (bindings !== undefined && !('error' in source)) bindings.document(source.requestedPath, bindings.reused > reused);
     }
   }
   return completeReport(loaded, state);
@@ -531,6 +539,7 @@ async function readStableDocument(
     return { document, parsed: cached, artifactHash };
   }
   let parsed: ParsedDocument;
+  recordVerificationParse();
   try { parsed = parseHtmlDocument(html, document.documentUrl, document.path); }
   catch (error) {
     state.executionErrors.push(`${document.path}: ${error instanceof Error ? error.message : 'cannot parse selected document'}`);

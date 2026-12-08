@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { sourceSha256, type InputDigest, type InputDigestSink } from './contract/behavior.ts';
 import { ContractSnapshotCache } from './contract/json-snapshot.ts';
 import { inspectFormComparison, formDiffFailsGate } from './contract/form-diff.ts';
-import { decodeStrictJson, readBoundedJsonBytes } from './contract/strict-json.ts';
+import { decodeStrictJson } from './contract/strict-json.ts';
 import { inspectDoctorEvidence } from './doctor/analyze.ts';
 import { withinRoot, type VerifiedProjection } from './doctor/config.ts';
 import type { DoctorEvidenceReport, DoctorStateEvidence } from './doctor/types.ts';
@@ -14,6 +14,7 @@ import { projectionKey } from './form/contract-projection.ts';
 import { inspectSubmissionFixture, inspectSubmissionSuite } from './verify-submission.ts';
 import { inspectBrowserEvidence } from './verify-browser.ts';
 import { fingerprint, type ObservedVerifyInput, type VerificationCheckpoint } from './verify-checkpoint.ts';
+import { readVerificationBytes, recordVerificationParse, recordVerificationRead, verificationPhase } from './verify-metrics.ts';
 
 export type ExitCode = 0 | 1 | 2 | 3;
 type StepResults = {
@@ -77,10 +78,10 @@ export async function verifyProject(configPath: string, appRoot?: string, checkp
     const seen = new Map<string, InputDigest>();
     let outcome: Outcome<K>;
     try {
-      outcome = await run((path, sha256) => {
+      outcome = await verificationPhase(kind, () => run((path, sha256) => {
         observeInput(path, sha256);
         seen.set(JSON.stringify([path, sha256]), { path, sha256 });
-      });
+      }));
     } catch (error) { outcome = { exitCode: 2, error: message(error) }; }
     const evidence = [...seen.values()].sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : a.sha256.localeCompare(b.sha256));
     const identity = typeof key === 'string' ? { id: key } : key === undefined ? {} : { index: key };
@@ -88,16 +89,17 @@ export async function verifyProject(configPath: string, appRoot?: string, checkp
   }
   try {
     config.path = appRoot === undefined ? await realpath(config.path) : await scopedPath(config.path);
-    const bytes = await readBoundedJsonBytes(config.path);
+    const bytes = await readVerificationBytes(config.path);
     config.sha256 = sourceSha256(bytes);
     observeInput(config.path, config.sha256);
+    recordVerificationParse();
     const value = decodeStrictJson(bytes);
     version = verifyConfigVersion(value);
     if (version >= 2) links = [];
     const selected = parseVerifyConfig(value, config.path, version);
     if (appRoot !== undefined) await scopedPath(selected.root);
     const incremental = checkpoint?.start(config.path, config.sha256, version) ? checkpoint : undefined;
-    const snapshots = new ContractSnapshotCache();
+    const snapshots = new ContractSnapshotCache(recordVerificationRead, recordVerificationParse);
     const generations = new Map<VerifyStepKey, GenerationEvidence>();
     const comparisons = new Map<VerifyStepKey, ComparedContract>();
     for (const { key, ...spec } of selected.generation) {
@@ -121,7 +123,7 @@ export async function verifyProject(configPath: string, appRoot?: string, checkp
     steps.push(await step('doctor', async (onInput) => {
       const projections = new Map<string, VerifiedProjection>();
       const addProjection = (value: VerifiedProjection) => projections.set(projectionKey(value.formId, value.actionId), value);
-      const saved = await incremental?.reuseDoctor();
+      const saved = await incremental?.reuseDoctor(inputs);
       let result: DoctorEvidenceReport;
       if (saved !== undefined) {
         for (const { path, sha256 } of saved.files) onInput(path, sha256);
@@ -174,8 +176,8 @@ export async function verifyProject(configPath: string, appRoot?: string, checkp
     if (incremental !== undefined) {
       let unchanged = false;
       try {
-        unchanged = await realpath(resolve(configPath)) === config.path &&
-          sourceSha256(await readBoundedJsonBytes(config.path)) === config.sha256 && await incremental.recheck();
+        unchanged = await verificationPhase('recheck', async () => await realpath(resolve(configPath)) === config.path &&
+          sourceSha256(await readVerificationBytes(config.path)) === config.sha256 && await incremental.recheck());
       } catch { /* Re-read through the full verifier. */ }
       if (!unchanged) {
         incremental.invalidate('evidence-changed-during-verification');

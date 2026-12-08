@@ -14,7 +14,7 @@ export function redactionNames(fields: readonly string[] = []): readonly string[
 }
 
 /** Remove only declared control values, preserving native structural flags and surrounding source. */
-export function redactCapturedHtml(html: string, fields: readonly string[] = []): Readonly<{ html: string; fields: readonly string[]; controls: number }> {
+export function redactCapturedHtml(html: string, fields: readonly string[] = [], onParse?: () => void): Readonly<{ html: string; fields: readonly string[]; controls: number }> {
   const names = redactionNames(fields);
   const sensitive = new Set(names);
   const matches = (name: string) => {
@@ -23,10 +23,13 @@ export function redactCapturedHtml(html: string, fields: readonly string[] = [])
     return row !== undefined && sensitive.has(`${row.collection}[].${row.member}`);
   };
   let incompleteTag = false;
-  const parseDocument = (scriptingEnabled: boolean) => parse(html, {
-    scriptingEnabled, sourceCodeLocationInfo: true,
-    onParseError: (error) => { if (error.code === 'eof-in-tag') incompleteTag = true; },
-  });
+  const parseDocument = (scriptingEnabled: boolean) => {
+    onParse?.();
+    return parse(html, {
+      scriptingEnabled, sourceCodeLocationInfo: true,
+      onParseError: (error) => { if (error.code === 'eof-in-tag') incompleteTag = true; },
+    });
+  };
   const elements: Element[] = [];
   const visit = (node: Node) => {
     if ('tagName' in node) elements.push(node);

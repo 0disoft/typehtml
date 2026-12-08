@@ -2,12 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { link, lstat, opendir, realpath, rename, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, relative, resolve } from 'node:path';
 import { sourceSha256, type InputDigest } from './contract/behavior.ts';
-import { decodeStrictJson, readBoundedJsonBytes, type JsonValue } from './contract/strict-json.ts';
+import { decodeStrictJson, type JsonValue } from './contract/strict-json.ts';
 import { withinRoot, type VerifiedProjection } from './doctor/config.ts';
-import { IncrementalBindings, validDoctorBindings, type SavedDoctorBinding } from './doctor/incremental.ts';
+import { IncrementalBindings, decodeDoctorBindings, encodeDoctorBindings } from './doctor/incremental.ts';
 import type { DoctorEvidenceReport } from './doctor/types.ts';
 import type { IncrementalComparison } from './contract/form-diff.ts';
 import { VERSION } from './version.ts';
+import { readVerificationBytes, recordVerificationParse } from './verify-metrics.ts';
 
 const FORMAT = 'typehtml-verify-checkpoint/1';
 const MAX_CHECKPOINT_BYTES = 8 * 1024 * 1024;
@@ -45,7 +46,7 @@ export async function fingerprintRuntimeInputs(root: string, inputs: readonly st
         return;
       }
       if (!info.isFile() || info.size > MAX_INPUT_BYTES) throw new Error('unsupported verification input');
-      const contents = await readBoundedJsonBytes(file, Math.min(MAX_INPUT_BYTES, MAX_TRACKED_BYTES - bytes));
+      const contents = await readVerificationBytes(file, Math.min(MAX_INPUT_BYTES, MAX_TRACKED_BYTES - bytes));
       bytes += contents.byteLength;
       files.set(key, sourceSha256(contents));
     }
@@ -62,7 +63,7 @@ export interface DoctorCheckpoint {
   readonly files: readonly ObservedVerifyInput[];
   readonly report: DoctorEvidenceReport;
   readonly projections: readonly VerifiedProjection[];
-  readonly bindings?: readonly SavedDoctorBinding[];
+  readonly bindings?: string;
 }
 interface BrowserEntry { readonly id: string; readonly digest: string }
 export interface ProjectCheckpoint {
@@ -102,7 +103,7 @@ function validDoctor(value: JsonValue): boolean {
       const file = object(value);
       return typeof file?.path === 'string' && typeof file.requestedPath === 'string' && hash(file.sha256);
     })
-    && (entry?.bindings === undefined || validDoctorBindings(entry.bindings))
+    && (entry?.bindings === undefined || typeof entry.bindings === 'string' && entry.bindings.length <= 4 * 1024 * 1024)
     && projections !== undefined && projections.every(value => {
       const projection = object(value);
       const source = object(projection?.source);
@@ -114,6 +115,7 @@ function validDoctor(value: JsonValue): boolean {
 }
 
 function decodeCheckpoint(bytes: Uint8Array): Checkpoint | undefined {
+  recordVerificationParse();
   const envelope = object(decodeStrictJson(bytes, { maxBytes: MAX_CHECKPOINT_BYTES }));
   const checkpoint = object(envelope?.checkpoint);
   const projects = object(checkpoint?.projects);
@@ -145,7 +147,7 @@ export async function readCheckpoint(path: string): Promise<CheckpointFile> {
   try {
     file = resolve(await realpath(dirname(file)), basename(file));
     if (!(await lstat(file)).isFile()) return { file, state: 'unavailable' };
-    const bytes = await readBoundedJsonBytes(file, MAX_CHECKPOINT_BYTES);
+    const bytes = await readVerificationBytes(file, MAX_CHECKPOINT_BYTES);
     const value = decodeCheckpoint(bytes);
     return value === undefined ? { file, state: 'unavailable' } : { file, value, bytesHash: sourceSha256(bytes), state: 'available' };
   } catch (error) {
@@ -154,11 +156,15 @@ export async function readCheckpoint(path: string): Promise<CheckpointFile> {
 }
 
 /** Keep the previous successful checkpoint if writing fails or another run updated it. */
-export async function writeCheckpoint(previous: CheckpointFile, checkpoint: Checkpoint): Promise<boolean> {
-  if (previous.state === 'unavailable') return false;
-  const temporary = resolve(dirname(previous.file), `.typehtml-verify-${randomUUID()}.tmp`);
+export async function writeCheckpoint(previous: CheckpointFile, checkpoint: Checkpoint): Promise<'written' | 'unchanged' | 'unavailable'> {
+  if (previous.state === 'unavailable') return 'unavailable';
+  let temporary: string | undefined;
   try {
-    const encode = (checkpoint: Checkpoint) => JSON.stringify({ format: FORMAT, checksum: fingerprint(checkpoint), checkpoint });
+    const encode = (checkpoint: Checkpoint) => {
+      const data = JSON.stringify(checkpoint);
+      const checksum = sourceSha256(Buffer.from(data));
+      return '{"format":"' + FORMAT + '","checksum":"' + checksum + '","checkpoint":' + data + '}';
+    };
     let payload = encode(checkpoint);
     if (Buffer.byteLength(payload) > MAX_CHECKPOINT_BYTES) {
       const projects = Object.fromEntries(Object.entries(checkpoint.projects).map(([id, project]) => {
@@ -167,18 +173,23 @@ export async function writeCheckpoint(previous: CheckpointFile, checkpoint: Chec
         return [id, { ...project, doctor }];
       }));
       payload = encode({ ...checkpoint, projects });
-      if (Buffer.byteLength(payload) > MAX_CHECKPOINT_BYTES) return false;
+      if (Buffer.byteLength(payload) > MAX_CHECKPOINT_BYTES) return 'unavailable';
     }
+    if (previous.bytesHash === sourceSha256(Buffer.from(payload))) return 'unchanged';
+    temporary = resolve(dirname(previous.file), `.typehtml-verify-${randomUUID()}.tmp`);
     await writeFile(temporary, payload, { flag: 'wx', mode: 0o600 });
-    const current = await readCheckpoint(previous.file);
-    if (current.state !== previous.state || current.bytesHash !== previous.bytesHash) return false;
-    if (current.state === 'missing') await link(temporary, previous.file);
-    else await rename(temporary, previous.file);
-    return true;
+    if (previous.state === 'missing') await link(temporary, previous.file);
+    else {
+      const selected = resolve(await realpath(dirname(previous.file)), basename(previous.file));
+      if (selected !== previous.file || !(await lstat(selected)).isFile() ||
+          sourceSha256(await readVerificationBytes(selected, MAX_CHECKPOINT_BYTES)) !== previous.bytesHash) return 'unavailable';
+      await rename(temporary, selected);
+    }
+    return 'written';
   } catch {
-    return false;
+    return 'unavailable';
   } finally {
-    await unlink(temporary).catch(() => undefined);
+    if (temporary !== undefined) await unlink(temporary).catch(() => undefined);
   }
 }
 
@@ -226,8 +237,8 @@ export class VerificationCheckpoint {
 
   recordScenario(id: string, digest: string) { this.browser.push({ id, digest }); }
 
-  async reuseDoctor(): Promise<DoctorCheckpoint | undefined> {
-    if (this.prior?.doctor === undefined || !await this.matches(this.prior.doctor.files)) return;
+  async reuseDoctor(observed: ReadonlyMap<string, string>): Promise<DoctorCheckpoint | undefined> {
+    if (this.prior?.doctor === undefined || !await this.matches(this.prior.doctor.files, observed)) return;
     this.doctor = this.prior.doctor;
     this.reusedDoctorInputs = this.doctor.files;
     this.reused.doctor = true;
@@ -235,19 +246,19 @@ export class VerificationCheckpoint {
   }
 
   doctorBindings() {
-    return new IncrementalBindings(this.prior?.doctor?.bindings);
+    return new IncrementalBindings(decodeDoctorBindings(this.prior?.doctor?.bindings));
   }
 
   recordDoctor(report: DoctorEvidenceReport, projections: readonly VerifiedProjection[], files: readonly ObservedVerifyInput[],
     trace: IncrementalBindings,
   ) {
     this.doctorBindingsReused = trace.reused;
-    if (trace.reused > 0) this.reusedDoctorInputs = files;
+    if (trace.reused > 0) this.reusedDoctorInputs = files.filter(({ requestedPath }) => trace.needsRecheck(requestedPath));
     if (report.exitCode === 0 && !report.analysisTruncated && !report.findingsTruncated && files.length > 0 && files.length <= MAX_TRACKED_ENTRIES &&
         report.states.every(({ capture }) => capture?.status === 'verified') &&
         report.actionCoverage.every(({ status }) => status === 'verified')) {
-      const bindings = trace.snapshot();
-      this.doctor = { report, projections, files, ...(bindings.length === 0 ? {} : { bindings }) };
+      const bindings = encodeDoctorBindings(trace.snapshot());
+      this.doctor = { report, projections, files, ...(bindings === undefined ? {} : { bindings }) };
     }
   }
 
@@ -268,16 +279,33 @@ export class VerificationCheckpoint {
       comparisons: this.comparisons, browser: this.browser };
   }
 
-  private async matches(files: readonly ObservedVerifyInput[]): Promise<boolean> {
+  private async matches(files: readonly ObservedVerifyInput[], observed?: ReadonlyMap<string, string>): Promise<boolean> {
     try {
       let remaining = MAX_TRACKED_BYTES;
-      for (const { path, requestedPath, sha256 } of files) {
-        const contained = withinRoot(this.root, requestedPath);
-        const selected = withinRoot(this.root, await realpath(contained));
-        if (selected !== path || !(await lstat(selected)).isFile()) return false;
-        const bytes = await readBoundedJsonBytes(selected, Math.min(remaining, MAX_INPUT_BYTES));
-        if (sourceSha256(bytes) !== sha256) return false;
-        remaining -= bytes.byteLength;
+      const concurrency = 4;
+      for (let start = 0; start < files.length; start += concurrency) {
+        const batch = await Promise.all(files.slice(start, start + concurrency).map(async ({ path, requestedPath, sha256 }) => {
+          try {
+            const selected = withinRoot(this.root, await realpath(withinRoot(this.root, requestedPath)));
+            if (selected !== path) return undefined;
+            const info = await lstat(selected);
+            return info.isFile() ? { path, sha256, size: info.size, known: observed?.get(path) } : undefined;
+          } catch { return undefined; }
+        }));
+        const pending: { path: string; sha256: string; size: number }[] = [];
+        for (const entry of batch) {
+          if (entry === undefined || entry.size > Math.min(remaining, MAX_INPUT_BYTES)) return false;
+          remaining -= entry.size;
+          if (entry.known === undefined) pending.push(entry);
+          else if (entry.known !== entry.sha256) return false;
+        }
+        const matches = await Promise.all(pending.map(async ({ path, sha256, size }) => {
+          try {
+            const bytes = await readVerificationBytes(path, size, size);
+            return bytes.byteLength === size && sourceSha256(bytes) === sha256;
+          } catch { return false; }
+        }));
+        if (!matches.every(Boolean)) return false;
       }
       return true;
     } catch { return false; }

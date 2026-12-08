@@ -1,5 +1,6 @@
+import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import { sourceSha256 } from '../contract/behavior.ts';
-import type { JsonValue } from '../contract/strict-json.ts';
+import { decodeStrictJson, type JsonValue } from '../contract/strict-json.ts';
 import { projectionIdentity, projectionKey } from '../form/contract-projection.ts';
 import { RICH_FORM_CHECK_FORMAT } from '../form/wire-manifest.ts';
 import type { AnalysisCost } from './budget.ts';
@@ -75,7 +76,7 @@ type BindingEntry = { work: BindingWork; bytes: number; forms: number };
 export type SavedDoctorBinding = Readonly<{ key: string } & BindingEntry>;
 
 /** Check the trace envelope before using a checkpoint from disk. */
-export function validDoctorBindings(value: JsonValue): boolean {
+function validDoctorBindings(value: JsonValue): boolean {
   if (!Array.isArray(value) || value.length > 1024 || Buffer.byteLength(JSON.stringify(value)) > MAX_PERSISTED_BYTES) return false;
   const record = (value: JsonValue | undefined) =>
     value !== null && typeof value === 'object' && !Array.isArray(value) ? value : undefined;
@@ -117,17 +118,39 @@ export function validDoctorBindings(value: JsonValue): boolean {
   });
 }
 
+export function encodeDoctorBindings(entries: SavedDoctorBinding[]): string | undefined {
+  if (entries.length === 0) return;
+  return deflateRawSync(JSON.stringify(entries), { level: 1 }).toString('base64');
+}
+
+export function decodeDoctorBindings(encoded?: string): SavedDoctorBinding[] {
+  if (encoded === undefined) return [];
+  try {
+    const bytes = inflateRawSync(Buffer.from(encoded, 'base64'), { maxOutputLength: MAX_PERSISTED_BYTES });
+    const value = decodeStrictJson(bytes, { maxBytes: MAX_PERSISTED_BYTES });
+    if (validDoctorBindings(value)) return value as unknown as SavedDoctorBinding[];
+  } catch { /* The whole report and full verification remain available. */ }
+  return [];
+}
+
 export class IncrementalBindings {
   private config?: string;
   private readonly bindings = new Map<string, BindingEntry>();
   private readonly previous: ReadonlyMap<string, SavedDoctorBinding>;
   private readonly projectionDigests = new WeakMap<DoctorProjection, string>();
   private bytes = 0;
+  private readonly documents = new Map<string, boolean>();
   reused = 0;
 
   constructor(entries: readonly SavedDoctorBinding[] = []) {
     this.previous = new Map(entries.map(entry => [entry.key, entry]));
   }
+
+  document(path: string, reused: boolean) {
+    this.documents.set(path, reused || this.documents.get(path) === true);
+  }
+
+  needsRecheck(path: string) { return this.documents.get(path) !== false; }
 
   snapshot(): SavedDoctorBinding[] {
     const selected: SavedDoctorBinding[] = [];
@@ -150,6 +173,7 @@ export class IncrementalBindings {
   clear(): void {
     this.config = undefined;
     this.bindings.clear();
+    this.documents.clear();
     this.reused = 0;
     this.bytes = 0;
   }

@@ -1,7 +1,8 @@
 import { realpath } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { sourceSha256 } from './contract/behavior.ts';
-import { decodeStrictJson, readBoundedJsonBytes } from './contract/strict-json.ts';
+import { decodeStrictJson } from './contract/strict-json.ts';
+import { readVerificationBytes, recordVerificationParse, verificationPhase } from './verify-metrics.ts';
 import { withinRoot } from './doctor/config.ts';
 import { parseVerifyWorkspaceConfig } from './verify-config.ts';
 import { aggregateVerifyExit, type ExitCode, verifyProject, verifyStatuses } from './verify.ts';
@@ -51,7 +52,7 @@ function selection(id: string, state?: VerificationCheckpoint, fallback?: string
 async function workspaceConfigUnchanged(path: string, expected: { path: string; sha256: string }) {
   try {
     return await realpath(resolve(path)) === expected.path &&
-      sourceSha256(await readBoundedJsonBytes(expected.path)) === expected.sha256;
+      sourceSha256(await readVerificationBytes(expected.path)) === expected.sha256;
   } catch { return false; }
 }
 
@@ -59,13 +60,14 @@ export async function verifyWorkspace(configPath: string, options?: VerifyWorksp
   const config: ConfigInput = { path: resolve(configPath) };
   try {
     config.path = await realpath(config.path);
-    const bytes = await readBoundedJsonBytes(config.path);
+    const bytes = await readVerificationBytes(config.path);
     config.sha256 = sourceSha256(bytes);
+    recordVerificationParse();
     const { projects, concurrency, sharedInputs } = parseVerifyWorkspaceConfig(decodeStrictJson(bytes));
     const workspaceRoot = dirname(config.path);
     const environment = options === undefined ? undefined : environmentFingerprint(options.environment);
-    const saved = options === undefined ? undefined : await readCheckpoint(options.checkpoint);
-    const shared = options === undefined ? undefined : await fingerprintRuntimeInputs(workspaceRoot, sharedInputs);
+    const saved = options === undefined ? undefined : await verificationPhase('checkpoint', () => readCheckpoint(options.checkpoint));
+    const shared = options === undefined ? undefined : await verificationPhase('runtime', () => fingerprintRuntimeInputs(workspaceRoot, sharedInputs));
     const fallback = options === undefined ? undefined
       : shared === undefined ? 'shared-inputs-unavailable'
       : saved?.state === 'unavailable' ? 'checkpoint-unavailable'
@@ -87,11 +89,11 @@ export async function verifyWorkspace(configPath: string, options?: VerifyWorksp
         try {
           const contained = withinRoot(workspaceRoot, root, 'the workspace root');
           root = withinRoot(workspaceRoot, await realpath(contained), 'the workspace root');
-          const runtime = recording ? await fingerprintRuntimeInputs(root, project.runtimeInputs) : undefined;
+          const runtime = recording ? await verificationPhase('runtime', () => fingerprintRuntimeInputs(root, project.runtimeInputs)) : undefined;
           const checkpoint = runtime === undefined ? undefined : new VerificationCheckpoint(root, runtime, previous?.[project.id]);
           const projectConfig = resolve(root, project.config);
           let result = await verifyProject(projectConfig, root, checkpoint);
-          if (checkpoint !== undefined && await fingerprintRuntimeInputs(root, project.runtimeInputs) !== runtime) {
+          if (checkpoint !== undefined && await verificationPhase('recheck', () => fingerprintRuntimeInputs(root, project.runtimeInputs)) !== runtime) {
             checkpoint.invalidate('runtime-inputs-changed-during-verification');
             result = await verifyProject(projectConfig, root);
           }
@@ -110,15 +112,17 @@ export async function verifyWorkspace(configPath: string, options?: VerifyWorksp
     await Promise.all(Array.from({ length: Math.min(concurrency, projects.length) }, worker));
     const exitCode = aggregateVerifyExit(results.map(({ exitCode }) => exitCode));
     if (options === undefined) return report(exitCode, config, results);
-    if (recording && (!await workspaceConfigUnchanged(configPath, { path: config.path, sha256: config.sha256 }) ||
-        await fingerprintRuntimeInputs(workspaceRoot, sharedInputs) !== shared)) {
+    if (recording && !await verificationPhase('recheck', async () =>
+      await workspaceConfigUnchanged(configPath, { path: config.path, sha256: config.sha256! }) &&
+      await fingerprintRuntimeInputs(workspaceRoot, sharedInputs) === shared)) {
       const full = await verifyWorkspace(configPath);
       return { ...full, incremental: { checkpoint: 'unchanged', fallback: 'workspace-inputs-changed-during-verification',
         projects: full.projects.map(({ id }) => selection(id)) } };
     }
     let checkpoint: IncrementalReport['checkpoint'] = recording ? 'unchanged' : 'unavailable';
     if (exitCode === 0 && recording && Object.keys(next).length > 0 && saved !== undefined && environment !== undefined && shared !== undefined) {
-      checkpoint = await writeCheckpoint(saved, { workspace: config.sha256, environment, shared, projects: next }) ? 'written' : 'unavailable';
+      const workspace = config.sha256;
+      checkpoint = await verificationPhase('checkpoint', () => writeCheckpoint(saved, { workspace, environment, shared, projects: next }));
     }
     return report(exitCode, config, results, undefined, { checkpoint, ...(fallback === undefined ? {} : { fallback }), projects: selections });
   } catch (error) {
