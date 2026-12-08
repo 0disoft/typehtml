@@ -2,6 +2,7 @@ import type { DoctorBindingConfig } from '../doctor/types.ts';
 import { validateFormAddress } from './form-options.ts';
 import type { DefinedSchemaForm } from './schema-form.ts';
 import { boundAction } from './contract-runtime.ts';
+import { ACTION_FIELD } from './action-selector.ts';
 
 export type NativeFormActionTarget = Pick<DefinedSchemaForm, 'id' | 'path' | 'multipart' | 'protocol'>;
 export type NativeFormAction = Readonly<{
@@ -18,6 +19,24 @@ export interface NativeFormActionOptions extends Partial<Pick<DoctorBindingConfi
 export interface NativeFormActions {
   readonly viewOptions: Readonly<{ additionalActions: readonly NativeFormAction[] }>;
   readonly binding: DoctorBindingConfig;
+}
+
+/** Button attributes for a custom layout, using the same selection protocol as the native renderer. */
+export function getNativeSubmitterProps(primary: NativeFormActionTarget, additional?: NativeFormAction) {
+  const identity = boundAction(primary);
+  if (additional === undefined) return {
+    type: 'submit' as const,
+    ...(identity?.multiple ? { name: ACTION_FIELD, value: identity.actionId } : {}),
+    formnovalidate: identity?.formNoValidate,
+  };
+  validateNativeFormActions(primary, [additional]);
+  const { form, formNoValidate } = additional;
+  return {
+    type: 'submit' as const, formaction: form.path, formmethod: 'post' as const,
+    formenctype: form.multipart === undefined ? 'application/x-www-form-urlencoded' : 'multipart/form-data',
+    formnovalidate: formNoValidate,
+    ...(identity === undefined ? {} : { name: ACTION_FIELD, value: form.id }),
+  };
 }
 
 export function validateNativeFormActions(primary: NativeFormActionTarget, additional: readonly NativeFormAction[]): void {

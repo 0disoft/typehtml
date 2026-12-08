@@ -3,7 +3,7 @@ import type { InputIssue } from '../runtime/input.ts';
 import type { RawFormValues } from './boundary.ts';
 import type { PreparedFormTransport } from './transport.ts';
 import { ACTION_FIELD } from './action-selector.ts';
-import { decodeRowKey, encodeRowKey, keyedFieldName, rowOrderCollection, rowOrderName, splitRowAddress } from './row-address.ts';
+import { decodeRowKey, getKeyedRowOrderProps, keyedFieldName, rowOrderCollection, splitRowAddress } from './row-address.ts';
 
 export function contractEntryPolicy(transport: PreparedFormTransport, uploads: readonly string[] = []): FormEntryPolicy {
   return {
@@ -83,7 +83,8 @@ export function renderKeyedRows(transport: PreparedFormTransport, raw: RawFormVa
       const key = raw[`${group}[${index}].${declaration.rowKey}`];
       if (index !== position || typeof key !== 'string' || keys.has(key)) throw new TypeError('rendered rows require contiguous positions and unique row keys');
       keys.add(key);
-      order.push({ key: rowOrderName(group), value: encodeRowKey(key) });
+      const props = getKeyedRowOrderProps(group, key);
+      order.push({ key: props.name, value: props.value });
       for (const field of Object.keys(declaration.fields)) names.set(`${group}[${index}].${field}`, keyedFieldName(group, key, field));
     }
   }

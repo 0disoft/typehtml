@@ -28,3 +28,21 @@ export function splitRowAddress(name: string) {
 
 export function rowOrderName(collection: string) { return orderPrefix + collection; }
 export function rowOrderCollection(name: string) { return name.startsWith(orderPrefix) ? name.slice(orderPrefix.length) : undefined; }
+
+export function formatCollectionFieldId(collection: string, key: string, member: string): string {
+  return `row-${Array.from(JSON.stringify([collection, key, member]), character => character.codePointAt(0)!.toString(16)).join('-')}`;
+}
+
+export function getKeyedRowOrderProps(collection: string, key: string) {
+  return { type: 'hidden' as const, name: rowOrderName(collection), value: encodeRowKey(key) };
+}
+
+/** Attributes shared by custom server markup and rows inserted in the browser. */
+export function getKeyedRowProps(collection: string, key: string, rowKey: string) {
+  const order = getKeyedRowOrderProps(collection, key);
+  const field = (member: string) => ({
+    name: keyedFieldName(collection, key, member),
+    id: formatCollectionFieldId(collection, key, member),
+  });
+  return { order, identity: { type: 'hidden' as const, ...field(rowKey), value: key }, field };
+}

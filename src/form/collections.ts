@@ -2,6 +2,7 @@ import { FIELD_LIMITS, fieldPath, prepareFields, type FormFields } from './field
 import type { RawFormValues } from './boundary.ts';
 import type { InputIssue } from '../runtime/input.ts';
 import { recordRejectedField } from '../runtime/wire-rejection.ts';
+import { formatCollectionFieldId } from './row-address.ts';
 
 export interface FormCollection {
   readonly minItems?: number;
@@ -60,7 +61,7 @@ export function collectionFieldName(collection: string, index: number, member: s
 /** Stable UI identity survives index changes; the key confers no server-side authority. */
 export function collectionFieldId(collection: string, rowKey: string, member: string): string {
   assertCollectionRowKey(rowKey);
-  return `row-${Array.from(JSON.stringify([collection, rowKey, member]), (character) => character.codePointAt(0)!.toString(16)).join('-')}`;
+  return formatCollectionFieldId(collection, rowKey, member);
 }
 
 function assertCollectionRowKey(key: string): void {

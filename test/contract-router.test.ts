@@ -7,6 +7,8 @@ import { bindContractAction, createContractFormRouter, createSchemaFormHandler, 
 import { runDoctor } from '../src/doctor/index.ts';
 import { CONTRACT_SUBMISSION_MEDIA_TYPE, readStructuredSubmission } from '../src/form/submission-response.ts';
 import { generateFiles } from '../src/generate.ts';
+import { getKeyedRowProps } from '../src/browser.ts';
+import { collectionFieldId, getNativeSubmitterProps } from '../src/index.ts';
 
 const origin = 'https://shared-form.invalid';
 const csrf = 'shared-fixture-token';
@@ -53,6 +55,22 @@ function fixture(multipart = false) {
 }
 
 const key = 'request-key-fixture';
+
+test('custom row and submitter attributes agree with the canonical native renderer', () => {
+  const { contract, save, view } = fixture(true);
+  const additional = { form: contract.actions.preview.wire.definition, label: 'Preview', formNoValidate: true };
+  const primary = getNativeSubmitterProps(save);
+  const preview = getNativeSubmitterProps(save, additional);
+  expect(primary).toMatchObject({ type: 'submit', name: '_bc_action', value: 'save' });
+  expect(preview).toMatchObject({ type: 'submit', formaction: '/edit', formmethod: 'post',
+    formenctype: 'multipart/form-data', formnovalidate: true, name: '_bc_action', value: 'preview' });
+  expect(view.render(csrf, { requestKey: key })).toContain('formnovalidate name="_bc_action" value="preview"');
+  const row = getKeyedRowProps('items', '품목-1', 'key');
+  expect(row.order).toMatchObject({ type: 'hidden', name: '_bc_order.items' });
+  expect(row.identity).toEqual({ type: 'hidden', name: `items{${row.order.value}}.key`,
+    id: collectionFieldId('items', '품목-1', 'key'), value: '품목-1' });
+  expect(row.field('quantity')).toEqual({ name: `items{${row.order.value}}.quantity`, id: collectionFieldId('items', '품목-1', 'quantity') });
+});
 function body(action: string | undefined, multipart: boolean) {
   const values = multipart ? new FormData() : new URLSearchParams();
   values.append('name', 'Editor');

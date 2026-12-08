@@ -4,10 +4,9 @@ import type { DefinedSchemaForm } from './schema-form.ts';
 import { getSchemaFieldId, getSchemaFieldProps } from './schema-field-props.ts';
 import { createFormState, renderErrorSummary, renderFieldErrors, type FormState } from './state.ts';
 import { getActiveTransportFields, getActiveTransportRows, getPreparedFormTransport, resolveTransportField } from './transport.ts';
-import { validateNativeFormActions, type NativeFormAction } from './native-actions.ts';
+import { getNativeSubmitterProps, validateNativeFormActions, type NativeFormAction } from './native-actions.ts';
 import { prepareNativeCollectionRows, type NativeCollectionKeyInput, type NativeCollectionRows } from './native-rows.ts';
 import { boundAction } from './contract-runtime.ts';
-import { ACTION_FIELD } from './action-selector.ts';
 import { renderKeyedRows } from './keyed-transport.ts';
 
 export { focusNativeErrorSummary } from './focus.ts';
@@ -213,18 +212,12 @@ export function renderNativeForm(form: DefinedSchemaForm, csrfToken: string, opt
   const transport = identity === undefined ? undefined : getPreparedFormTransport(form.fields, form.collections);
   const keyed = transport === undefined ? undefined : renderKeyedRows(transport, state.rawValues, getActiveTransportRows(transport, Object.keys(state.rawValues)));
   const order = keyed === undefined ? '' : keyed.order.map(({ key, value }) => `<input${renderAttributes({ type: 'hidden', name: key, value })}>`).join('');
-  const buttons = additional.map(({ form: target, label, formNoValidate }) => {
-    return `<button${renderAttributes({ type: 'submit', formaction: target.path, formmethod: 'post',
-      formenctype: target.multipart === undefined ? 'application/x-www-form-urlencoded' : 'multipart/form-data',
-      formnovalidate: formNoValidate,
-      ...(identity === undefined ? {} : { name: ACTION_FIELD, value: target.id }),
-    })}>${escapeHtml(label)}</button>`;
-  }).join('');
+  const buttons = additional.map((action) =>
+    `<button${renderAttributes(getNativeSubmitterProps(form, action))}>${escapeHtml(action.label)}</button>`).join('');
   const formProps = getFormProps(form);
   const attributes = identity === undefined ? formProps : { ...formProps, id: identity.formId };
-  const primary = identity === undefined ? '' : renderAttributes({
-    ...(identity.multiple ? { name: ACTION_FIELD, value: identity.actionId } : {}), formnovalidate: identity.formNoValidate,
-  });
+  const { type: _type, ...submitter } = getNativeSubmitterProps(form);
+  const primary = renderAttributes(submitter);
   return `${summary}<form${renderAttributes(attributes)}><input type="hidden" name="_bc_csrf" value="${escapeHtml(csrfToken)}">${options.requestKey === undefined ? '' : `<input type="hidden" name="_bc_request" value="${escapeHtml(options.requestKey)}">`}${order}${renderFields(form, state, options, rows?.hiddenKeys, keyed?.names)}<button type="submit"${primary}>${escapeHtml(options.submitLabel ?? 'Submit')}</button>${buttons}</form>`;
 }
 
