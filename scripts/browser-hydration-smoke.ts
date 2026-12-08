@@ -118,24 +118,27 @@ async function main(): Promise<void> {
 }
 
 const APPLY_RECOVERY = String.raw`
-const fieldIds={name:'structured-name','items[0].title':'item-0-title','items[1].title':'item-1-title'};
-export function recoveryLink(field) { return '#'+fieldIds[field]; }
-export function applyRecovery(form, state) {
-  for (const name of Object.keys(fieldIds)) {
-    const value=state.rawValues[name];
-    if(typeof value==='string')form.elements.namedItem(name).value=value;
+export function prepareControlledName(markup) {
+  return {formId:markup.includes('id="structured.rows"')?'structured.rows':'structured.save',
+    markup:markup.replace('<input id="structured-name" name="name" value="Ada" required>','')};
+}
+export function applyUncontrolled(form, values) {
+  for (const [name,value] of Object.entries(values)) {
+    if(name!=='name')form.elements.namedItem(name).value=value;
   }
 }
 `;
 const REACT_APP = String.raw`
 import React from 'react';
-import {captureFormRecovery,createReactSubmissionHook,submitNativeForm,toReactFieldProps} from '@0disoft/typehtml/adapters/react';
-import {applyRecovery,recoveryLink} from './apply-recovery.mjs';
+import {captureFormFeedback,createReactSubmissionHook,submitNativeForm,toReactFieldProps} from '@0disoft/typehtml/adapters/react';
+import {applyUncontrolled,prepareControlledName} from './apply-recovery.mjs';
 const useSubmission=createReactSubmissionHook(React);
 export function App({markup,structured=false}) {
   const task=useSubmission();
   const scope=React.useRef(null);
   const [invalid,setInvalid]=React.useState(undefined);
+  const [name,setName]=React.useState('Ada');
+  const owned=structured?prepareControlledName(markup):undefined;
   React.useEffect(()=>{window.qa={...task, framework:'react'};window.ready=true;return()=>{window.disposed=true;};},[task.state]);
   const start=()=>task.run(({signal})=>new Promise((resolve)=>{window.resolveTask=resolve;window.lastSignal=signal;})).catch(()=>{});
   React.useEffect(()=>{invalid?.recovery.focusSummary(scope.current);},[invalid]);
@@ -144,19 +147,22 @@ export function App({markup,structured=false}) {
     React.createElement('label',null,'React props field',React.createElement('input',toReactFieldProps({name:'react-props',value:'Ada',maxlength:80}))),
     structured&&React.createElement('form',null,React.createElement('section',{'data-typehtml-error-summary':'',tabIndex:-1},'Other form')),
     React.createElement('div',{ref:scope,'data-recovery-scope':''},
-      invalid&&React.createElement('section',{'data-typehtml-error-summary':'','data-restored-fields':Object.keys(invalid.state.rawValues).join(' '),tabIndex:-1,role:'alert'},
-        invalid.state.issues.map(({field,message},index)=>field===null?React.createElement('p',{key:index},message)
-          :React.createElement('a',{key:index,href:recoveryLink(field),'data-error-field':field},message))),
-      React.createElement('div',{dangerouslySetInnerHTML:{__html:markup},onSubmit:e=>{
+      invalid&&React.createElement('section',{'data-typehtml-error-summary':'','data-restored-fields':Object.keys(invalid.plan.values).join(' '),tabIndex:-1,role:'alert'},
+        invalid.plan.summary.items.map(({field,message,targetId},index)=>targetId===null?React.createElement('p',{key:index},message)
+          :React.createElement('a',{key:index,href:'#'+encodeURIComponent(targetId),'data-error-field':field},message))),
+      owned&&React.createElement('input',{id:'structured-name',name:'name',form:owned.formId,value:name,required:true,
+        onChange:e=>setName(e.currentTarget.value),'aria-invalid':invalid?.plan.fields.some(field=>field.controlIds.includes('structured-name'))||undefined}),
+      React.createElement('div',{dangerouslySetInnerHTML:{__html:owned?.markup??markup},onSubmit:e=>{
       if(structured){
         const form=e.target;
-        const recovery=captureFormRecovery(form,{rowKeys:{items:'rowId'}});
+        const recovery=captureFormFeedback(form,{rowKeys:{items:'rowId'}});
         const sent=submitNativeForm(e.nativeEvent,task,{allowAction:url=>!url.endsWith('/fallback')});
         void sent?.then(result=>{
           if(result.status==='success'){window.location.assign(result.location);return;}
-          const state=recovery.plan(result.state);
-          applyRecovery(form,state);
-          setInvalid({recovery,state});
+          const plan=recovery.plan(result.state);
+          if(plan.values.name!==undefined)setName(plan.values.name);
+          applyUncontrolled(form,plan.values);
+          setInvalid({recovery,plan});
         }).catch(()=>{});
         return;
       }
@@ -183,8 +189,8 @@ const SVELTE_APP = String.raw`
 <script>
 import {onMount,onDestroy,tick} from 'svelte';
 import {writable} from 'svelte/store';
-import {captureFormRecovery,connectSvelteSubmission,submitNativeForm} from '@0disoft/typehtml/adapters/svelte';
-import {applyRecovery,recoveryLink} from './apply-recovery.mjs';
+import {captureFormFeedback,connectSvelteSubmission,submitNativeForm} from '@0disoft/typehtml/adapters/svelte';
+import {applyUncontrolled,prepareControlledName} from './apply-recovery.mjs';
 export let markup;
 export let structured=false;
 const task=connectSvelteSubmission(writable);
@@ -194,15 +200,18 @@ onDestroy(()=>{task.dispose();if(typeof window!=='undefined')window.disposed=tru
 function start(){task.run(({signal})=>new Promise(resolve=>{window.resolveTask=resolve;window.lastSignal=signal;})).catch(()=>{});}
 let scope;
 let invalid;
+let name='Ada';
+$: owned=structured?prepareControlledName(markup):undefined;
 function submit(e){
   if(structured){
     const form=e.target;
-    const recovery=captureFormRecovery(form,{rowKeys:{items:'rowId'}});
+    const recovery=captureFormFeedback(form,{rowKeys:{items:'rowId'}});
     const sent=submitNativeForm(e,task,{allowAction:url=>!url.endsWith('/fallback')});
     void sent?.then(async result=>{
       if(result.status==='success'){window.location.assign(result.location);return;}
       invalid=recovery.plan(result.state);
-      applyRecovery(form,invalid);
+      if(invalid.values.name!==undefined)name=invalid.values.name;
+      applyUncontrolled(form,invalid.values);
       await tick();
       recovery.focusSummary(scope);
     }).catch(()=>{});
@@ -214,10 +223,12 @@ function submit(e){
 <main><h1>Svelte native form</h1>
 {#if structured}<form><section data-typehtml-error-summary tabindex="-1">Other form</section></form>{/if}
 <div bind:this={scope} data-recovery-scope>
-  {#if invalid}<section data-typehtml-error-summary data-restored-fields={Object.keys(invalid.rawValues).join(' ')} tabindex="-1" role="alert">
-    {#each invalid.issues as {field,message}}{#if field === null}<p>{message}</p>{:else}<a href={recoveryLink(field)} data-error-field={field}>{message}</a>{/if}{/each}
+  {#if invalid}<section data-typehtml-error-summary data-restored-fields={Object.keys(invalid.values).join(' ')} tabindex="-1" role="alert">
+    {#each invalid.summary.items as {field,message,targetId}}{#if targetId === null}<p>{message}</p>{:else}<a href={'#'+encodeURIComponent(targetId)} data-error-field={field}>{message}</a>{/if}{/each}
   </section>{/if}
-  <div onsubmit={submit}>{@html markup}</div>
+  {#if owned}<input id="structured-name" name="name" form={owned.formId} bind:value={name} required
+    aria-invalid={invalid?.fields.some(field=>field.controlIds.includes('structured-name'))||undefined}>{/if}
+  <div onsubmit={submit}>{@html (owned?.markup??markup)}</div>
 </div>
 <button type="button" onclick={start} disabled={$status.pending} id="start">Start task</button>
 <button type="button" onclick={()=>task.cancel()} disabled={!$status.pending} id="cancel">Cancel task</button>

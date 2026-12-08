@@ -493,8 +493,11 @@ async function verifyStructuredSubmission(browser, origin, engine) {
       if(javascript){
         await page.waitForFunction(()=>document.activeElement?.matches('[data-recovery-scope] [data-typehtml-error-summary]'));
         assert.equal(await summary.locator('[data-error-field]').getAttribute('href'),'#structured-name');
+        assert.equal(await name.getAttribute('aria-invalid'),'true');
+        assert.equal(await page.getByRole('checkbox',{name:'Red'}).isChecked(),true);
+        assert.equal(await page.getByRole('checkbox',{name:'Blue'}).isChecked(),true);
         assert.deepEqual(new Set((await summary.getAttribute('data-restored-fields')).split(' ')),
-          new Set(['name','colors','notes']));
+          new Set(['name','notes']));
       } else {
         const nativeSummary=page.locator('[data-typehtml-error-summary]');
         assert.equal(await nativeSummary.getByRole('link',{name:'Enter two characters'}).getAttribute('href'),'#structured-name');
@@ -554,11 +557,12 @@ async function verifyStructuredSubmission(browser, origin, engine) {
         assert.equal((await invalid).status(),422);
         await page.waitForFunction(()=>document.activeElement?.matches('[data-recovery-scope] [data-typehtml-error-summary]'));
         assert.equal(await name.inputValue(),'Newer edit');
+        assert.equal(await name.getAttribute('aria-invalid'),null);
         assert.equal(await firstItem.inputValue(),'X');
         assert.equal(await secondItem.inputValue(),'Milk');
         assert.equal(await summary.locator('[data-error-field]').count(),0);
         assert.equal(await summary.getByText('Enter two characters',{exact:true}).count(),2);
-        assert.deepEqual(new Set((await summary.getAttribute('data-restored-fields')).split(' ')),new Set(['colors','notes']));
+        assert.deepEqual(new Set((await summary.getAttribute('data-restored-fields')).split(' ')),new Set(['notes']));
 
         await open();
         await name.fill('Fail fixture');

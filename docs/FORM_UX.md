@@ -36,6 +36,28 @@ Use `data-typehtml-field-error` on server-rendered field feedback with matching
 controls and choice groups retain their values; custom normalization for those
 controls can use the lower-level recovery API.
 
+Use `captureFormFeedback` for host-rendered feedback, including controlled
+React and Svelte inputs. It is exported by `/browser`, `/adapters/react`, and
+`/adapters/svelte`. Capture before submitting and compute the plan immediately
+before applying the response. It contains a scalar value patch, field messages
+with control IDs, and summary items with link targets. An edited or replaced
+control receives no patch and its issue appears without a field link.
+
+```ts
+const feedback = captureFormFeedback(form, { rowKeys: { items: 'rowId' } });
+const sent = submitNativeForm(event, task, submissionOptions);
+void sent?.then(result => {
+  if (result.status !== 'invalid') return;
+  const plan = feedback.plan(result.state);
+  // Merge plan.values into host state and render plan.fields and plan.summary.items.
+  // After the summary is committed, call feedback.focusSummary(scope).
+});
+```
+
+The plan changes no DOM or framework state. Repeated fields, file inputs and
+choice groups receive no automatic value patch. They can still use the
+applicable error metadata or a custom recovery policy.
+
 Use `collectionRows` when the application owns row ordering. Give the view a
 list of keys and member defaults per declared collection. Use wire strings or
 arrays of strings for the defaults. The row key itself comes from `key`.

@@ -1,8 +1,8 @@
-import { captureFormRecovery, recoveryControls, type FormRecoveryOptions, type RecoveryControl } from './browser-recovery.ts';
+import { recoveryControls, type FormRecoveryOptions, type RecoveryControl } from './browser-recovery.ts';
+import { captureResolvedFormFeedback, type ResolvedFormFeedback } from './feedback-plan.ts';
 import { submitNativeForm, type BrowserSubmissionOptions } from './browser-submission.ts';
 import type { StructuredSubmissionResult } from './submission-response.ts';
 import type { SubmissionTask } from './submission.ts';
-import type { FormState } from './state.ts';
 
 export interface NativeFormFeedbackOptions extends FormRecoveryOptions {
   readonly title?: string;
@@ -47,14 +47,8 @@ export function createNativeFormFeedback(form: HTMLFormElement, mount: HTMLEleme
     return id;
   }
 
-  function show(title: string, state?: FormState) {
+  function show(title: string, feedback?: ResolvedFormFeedback) {
     clear();
-    const byName = new Map<string, RecoveryControl[]>();
-    for (const control of recoveryControls(form)) {
-      const group = byName.get(control.name) ?? [];
-      group.push(control);
-      byName.set(control.name, group);
-    }
     const box = doc.createElement('section');
     box.tabIndex = -1;
     box.setAttribute('data-typehtml-error-summary', '');
@@ -65,35 +59,25 @@ export function createNativeFormFeedback(form: HTMLFormElement, mount: HTMLEleme
     box.setAttribute('aria-labelledby', heading.id);
     box.append(heading);
 
-    if (state !== undefined) {
-      // Choice groups and repeated controls have host-specific value semantics.
-      for (const [name, value] of Object.entries(state.rawValues)) {
-        const group = byName.get(name);
-        const field = group?.[0];
-        if (group?.length !== 1 || typeof value !== 'string' || field === undefined) continue;
-        if (field instanceof HTMLInputElement && ['checkbox', 'radio'].includes(field.type)) continue;
-        if (field instanceof HTMLSelectElement && (field.multiple || !Array.from(field.options).some(option => option.value === value))) continue;
-        field.value = value;
-      }
-      if (state.issues.length > 0) {
+    if (feedback !== undefined) {
+      const { controls, plan } = feedback;
+      for (const [name, value] of Object.entries(plan.values)) controls.get(name)![0]!.value = value;
+      if (plan.summary.items.length > 0) {
         const list = doc.createElement('ul');
-        for (const issue of state.issues) {
+        for (const { targetId, message } of plan.summary.items) {
           const item = doc.createElement('li');
-          const field = issue.field === null ? undefined : byName.get(issue.field)?.[0];
-          if (field?.id) {
+          if (targetId !== null) {
             const link = doc.createElement('a');
-            link.href = '#' + encodeURIComponent(field.id);
-            link.textContent = issue.message;
+            link.href = '#' + encodeURIComponent(targetId);
+            link.textContent = message;
             item.append(link);
-          } else item.textContent = issue.message;
+          } else item.textContent = message;
           list.append(item);
         }
         box.append(list);
       }
-      for (const [name, messages] of Object.entries(state.fieldErrors)) {
-        const group = byName.get(name);
-        const last = group?.at(-1);
-        if (group === undefined || last === undefined) continue;
+      for (const { name, messages } of plan.fields) {
+        const group = controls.get(name)!;
         const feedback = doc.createElement('span');
         feedback.id = uniqueId((group[0]?.id || 'typehtml-field') + '-error');
         feedback.setAttribute('data-typehtml-field-error', '');
@@ -104,7 +88,7 @@ export function createNativeFormFeedback(form: HTMLFormElement, mount: HTMLEleme
           control.setAttribute('aria-invalid', 'true');
           control.setAttribute('aria-describedby', [...describedBy(control), feedback.id].join(' '));
         }
-        last.after(feedback);
+        group.at(-1)!.after(feedback);
         rendered.add(feedback);
       }
     }
@@ -118,9 +102,9 @@ export function createNativeFormFeedback(form: HTMLFormElement, mount: HTMLEleme
     submit(event: SubmitEvent, task: Pick<SubmissionTask<StructuredSubmissionResult>, 'run'>,
       submission: BrowserSubmissionOptions = {}): Promise<StructuredSubmissionResult> | undefined {
       if (event.target !== form || event.defaultPrevented) return;
-      const recovery = captureFormRecovery(form, options);
+      const recovery = captureResolvedFormFeedback(form, options);
       return submitNativeForm(event, task, submission)?.then(result => {
-        if (result.status === 'invalid' && form.isConnected && mount.isConnected) show(options.title ?? 'Check your entries', recovery.plan(result.state));
+        if (result.status === 'invalid' && form.isConnected && mount.isConnected) show(options.title ?? 'Check your entries', recovery.resolve(result.state));
         return result;
       });
     },
