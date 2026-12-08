@@ -3,6 +3,7 @@ export * from './contract.ts';
 export type { DecodedContractInput } from './contract-input.ts';
 export * from './bind-contract.ts';
 export { createContractFormRouter, type ContractFormRouterOptions, type ContractRouteActionOptions } from './contract-router.ts';
+export type { ContractRouteIdempotencyOptions } from './contract-idempotency.ts';
 export { keyedFieldName, encodeRowKey, getKeyedRowProps, rowOrderName } from './row-address.ts';
 export { readFormActionIdentity, type FormActionIdentity } from './action-identity.ts';
 export { loadForm, projectForm, verifyFormSource, type LoadedForm } from './manifest.ts';

@@ -18,6 +18,8 @@ export interface FormContext<Input, Principal> {
   readonly principal: Readonly<Principal>;
   readonly input: Input;
   readonly requestKey?: string;
+  /** Available to an idempotent router action's execute hook. Includes its operation deadline. */
+  readonly signal?: AbortSignal;
 }
 export interface BoundaryInvalidContext<Principal, Raw = RawFormValues> {
   readonly request: Request;

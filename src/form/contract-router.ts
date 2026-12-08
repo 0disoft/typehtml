@@ -2,6 +2,8 @@ import { WireError } from '../runtime/wire.ts';
 import { ACTION_FIELD, selectFormAction } from './action-selector.ts';
 import { createBoundaryRequestHandler, prepareBoundaryAction, type BoundaryCsrf, type BoundaryGuards } from './boundary.ts';
 import { contractAction, type DefinedFormContract, type FormContractDefinition } from './contract.ts';
+import { prepareContractActionExecution, type ContractRouteIdempotencyOptions } from './contract-idempotency.ts';
+import type { IdempotencyJson } from './idempotency.ts';
 import type { TemporaryUploadStore } from './upload-storage.ts';
 import { prepareSchemaBoundary, type DefinedSchemaForm, type SchemaFormHandlerOptions } from './schema-form.ts';
 import { parseSchemaRequest, readSchemaTransport } from './schema-request.ts';
@@ -13,7 +15,9 @@ export interface ContractFormRouterOptions<Principal extends object> extends Bou
 
 export type ContractRouteActionOptions<Input, Output, Principal extends object, Result, Projected = Output> = Omit<
   SchemaFormHandlerOptions<Input, Output, Principal, Result, Projected>, keyof BoundaryGuards<Principal> | keyof BoundaryCsrf<Principal> | 'acceptRequestKey' | 'uploadStore'
->;
+> & {
+  readonly idempotency?: [NoInfer<Result>] extends [IdempotencyJson] ? ContractRouteIdempotencyOptions<Input, Principal> : never;
+};
 
 type RouteAction = { readonly id: string };
 interface RegisteredAction<Principal extends object> {
@@ -40,7 +44,12 @@ export function createContractFormRouter<const D extends FormContractDefinition,
   const prepare: PrepareRouteAction<Principal> = (form, options) => {
     const boundary = prepareSchemaBoundary(form, { errors: options.errors, invalid: options.invalid, uploadStore: commonStore });
     if (boundary.action === undefined) throw new TypeError('the router requires bound contract actions');
-    const action = prepareBoundaryAction(boundary, { ...options, csrfToken, verifyCsrf });
+    const hooks = { ...options, csrfToken, verifyCsrf };
+    if (options.idempotency !== undefined) {
+      if (!boundary.acceptRequestKey) throw new TypeError('idempotent actions require a declared request key');
+      hooks.execute = prepareContractActionExecution(boundary.action, options.idempotency, hooks.execute);
+    }
+    const action = prepareBoundaryAction(boundary, hooks);
     const token = Object.freeze({ id: form.id });
     runtime.set(token, { form, contractSha256: boundary.action.contractSha256, assertTransport: boundary.assertTransport, uploadStore: boundary.uploadStore,
       run: (request, url, principal, wire) => action.respond(request, url, principal, () => parseSchemaRequest(form, request, boundary.acceptRequestKey, wire)),

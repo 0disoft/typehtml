@@ -514,6 +514,52 @@ Adapt the principal type to the host session. The saved outcome must be bounded 
 
 A pending, unknown, or expired key is never automatically reclaimed. TTL limits replay and is compared using `now >= expiresAt`; it does not erase the uniqueness tombstone. Conflicting input, concurrent work, uncertain completion, and expired replay are distinguishable failures. The bounded in-memory store rejects new claims at capacity and is unsuitable across restarts or replicas. A production provider must define an explicit archival/reconciliation policy rather than silently deleting blocked records.
 
+### Replay a canonical router action
+
+For a contract that declares request keys, opt in per action when registering
+with `createContractFormRouter`. For example, bind a purchase action to the
+same Bun SQLite replay store on each router instance:
+
+```ts
+import { createContractFormRouter } from '@0disoft/typehtml';
+import { SqliteIdempotencyStore } from '@0disoft/typehtml/sqlite/idempotency';
+import { contract, purchaseForm, guards, mayPurchase, savePurchase } from './host.js';
+
+const store = new SqliteIdempotencyStore('./app.sqlite');
+const post = createContractFormRouter(contract, guards, action => ({
+  buy: action(purchaseForm, {
+    authorize: ({ principal, input }) => mayPurchase(principal, input),
+    async execute({ principal, input, signal }) {
+      return savePurchase(principal, input, signal); // a bounded JSON receipt
+    },
+    project: receipt => receipt,
+    success: ({ receiptId }) => ({ location: '/purchase/' + receiptId }),
+    idempotency: {
+      store,
+      principalScope: ({ tenantId, userId }) => JSON.stringify(['purchases', tenantId, userId]),
+    },
+  }),
+}));
+```
+
+The router checks authentication, CSRF, validated input and current action
+authorization on every request. It derives the storage scope from the form ID,
+action ID and application-provided principal scope, and hashes the validated
+input. Choose a stable principal scope that separates applications and tenants
+sharing a store. For a non-JSON input, provide `identifyInput(input)` to return a
+bounded JSON fingerprint containing every value that determines the effect.
+For uploads, use a stable content identity when bytes affect the write.
+
+Keep the receipt suitable for persistence and retain support for older
+receipts across deployments that reuse the same scope. Replays pass the receipt
+through the current projection, output validation and response logic.
+Concurrent requests and a different input under the same key return
+`IDEMPOTENCY_BUSY` and `IDEMPOTENCY_CONFLICT` respectively. A completed request
+can replay even when the client missed the success response. The router uses
+the generic claim/completion protocol, so a crash between a business write
+and completion can still leave a blocked key. For a single-transaction
+SQLite guarantee, call `executeAtomic` from the host hook.
+
 ### Durable Bun SQLite storage and atomic database writes
 
 ```ts
