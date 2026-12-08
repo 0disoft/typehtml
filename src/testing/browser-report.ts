@@ -45,11 +45,13 @@ export function browserEvidenceRecord(value: JsonValue | undefined, keys: readon
   return value;
 }
 
-export function uniqueBrowserEvidenceId(value: unknown, ids: Set<string>, label: string): string {
-  if (typeof value !== 'string' || !CAPTURE_STATE_ID.test(value) || ids.has(value.toLowerCase())) {
+export function uniqueBrowserEvidenceId(value: unknown, ids: Set<string>, label: string, scope?: string): string {
+  if (typeof value !== 'string' || !CAPTURE_STATE_ID.test(value)) throw new TypeError(label + ' must be a unique evidence ID');
+  const key = (scope === undefined ? value : scope + ':' + value).toLowerCase();
+  if (ids.has(key)) {
     throw new TypeError(label + ' must be a unique evidence ID');
   }
-  ids.add(value.toLowerCase());
+  ids.add(key);
   return value;
 }
 

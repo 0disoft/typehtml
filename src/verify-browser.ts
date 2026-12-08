@@ -1,7 +1,7 @@
 import type { InputDigestSink } from './contract/behavior.ts';
 import type { DoctorStateEvidence } from './doctor/types.ts';
 import { readBrowserSubmissionReport } from './testing/browser-report.ts';
-import { readBrowserSubmissionPairs, type BrowserSubmissionPair } from './testing/browser-pair-report.ts';
+import { browserScenarioKey, readBrowserSubmissionMatrix, readBrowserSubmissionPairs, type BrowserEvidenceEngine, type BrowserSubmissionPair } from './testing/browser-pair-report.ts';
 import { checkSubmissionCapture, readSubmissionEvidence } from './verify-submission.ts';
 import { actionKey, type ContractLinkResult } from './verify-links.ts';
 import { sameAction } from './form/action-identity.ts';
@@ -9,6 +9,7 @@ import { fingerprint, type VerificationCheckpoint } from './verify-checkpoint.ts
 
 export type RequiredBrowserScenario = Readonly<{
   readonly id: string;
+  readonly engine?: BrowserEvidenceEngine;
   readonly formId: string;
   readonly actionId: string;
   readonly captureStateIds: readonly string[];
@@ -18,9 +19,10 @@ export interface RequiredBrowserEvidence {
   readonly path: string;
   readonly profile: 'v1' | 'v2' | 'v3' | 'v4';
   readonly required: readonly RequiredBrowserScenario[];
+  readonly matrix: boolean;
 }
 
-export async function inspectBrowserEvidence(root: string, { path, profile, required }: RequiredBrowserEvidence,
+export async function inspectBrowserEvidence(root: string, { path, profile, required, matrix }: RequiredBrowserEvidence,
   states: ReadonlyMap<string | null, DoctorStateEvidence['capture']>, paths: ReadonlyMap<string, string>,
   links: ReadonlyMap<string, ContractLinkResult>, onInput: InputDigestSink, checkpoint?: VerificationCheckpoint,
 ) {
@@ -32,13 +34,21 @@ export async function inspectBrowserEvidence(root: string, { path, profile, requ
     }
     throw error;
   }
-  const scenarios = profile === 'v3' || profile === 'v4' ? readBrowserSubmissionPairs(value, profile) : readBrowserSubmissionReport(value, profile);
-  const byId = new Map<string, BrowserSubmissionPair | ReturnType<typeof readBrowserSubmissionReport>[number]>(
-    scenarios.map((scenario) => [scenario.id, scenario]));
+  const byId = new Map<string, BrowserSubmissionPair | ReturnType<typeof readBrowserSubmissionReport>[number]>();
+  if (matrix) {
+    for (const { engine, scenarios } of readBrowserSubmissionMatrix(value)) {
+      for (const scenario of scenarios) byId.set(browserScenarioKey(scenario.id, engine), scenario);
+    }
+  } else {
+    const scenarios = profile === 'v3' || profile === 'v4' ? readBrowserSubmissionPairs(value, profile) : readBrowserSubmissionReport(value, profile);
+    for (const scenario of scenarios) byId.set(scenario.id, scenario);
+  }
   const checks = required.map((rule) => {
-    const { id, formId, actionId, captureStateIds } = rule;
-    const scenario = byId.get(id);
-    if (scenario === undefined) return { exitCode: 3, result: { status: 'incomplete', reason: 'scenario-missing', scenarioId: id } } as const;
+    const { id, engine, formId, actionId, captureStateIds } = rule;
+    const key = browserScenarioKey(id, engine);
+    const scope = engine === undefined ? {} : { engine };
+    const scenario = byId.get(key);
+    if (scenario === undefined) return { exitCode: 3, result: { status: 'incomplete', reason: 'scenario-missing', scenarioId: id, ...scope } } as const;
     const digest = profile !== 'v4' || checkpoint === undefined ? undefined :
       fingerprint([rule, scenario, captureStateIds.map(stateId => {
         const link = links.get(actionKey({ stateId, formId, actionId }));
@@ -46,9 +56,9 @@ export async function inspectBrowserEvidence(root: string, { path, profile, requ
         return [paths.get(stateId), state?.status, state?.sha256, state?.recordedStatus, link?.status,
           link?.comparedAfter?.actionPath, link?.doctor?.formId, link?.doctor?.source.behaviorSha256];
       })]);
-    if (digest !== undefined && checkpoint?.checkScenario(id, digest)) return;
+    if (digest !== undefined && checkpoint?.checkScenario(key, digest)) return;
     const conflict = (reason: string, stateId?: string) => ({ exitCode: 2, result: {
-      status: 'conflict', reason, scenarioId: id, ...(stateId === undefined ? {} : { stateId }),
+      status: 'conflict', reason, scenarioId: id, ...scope, ...(stateId === undefined ? {} : { stateId }),
     } } as const);
     const posts = 'native' in scenario ? [scenario.native.invalid, scenario.native.success, scenario.enhanced.invalid, scenario.enhanced.success]
       : scenario.steps.filter(({ method }) => method === 'POST');
@@ -84,13 +94,16 @@ export async function inspectBrowserEvidence(root: string, { path, profile, requ
     }
     const captures = selectedCaptures.map((capture) => {
       const check = checkSubmissionCapture(scenario, capture, states, links);
-      if (check !== undefined) return { ...check, result: { ...check.result, scenarioId: id } };
+      if (check !== undefined) return { ...check, result: { ...check.result, scenarioId: id, ...scope } };
       if (paths.get(capture.stateId) !== capture.path) return conflict('browser-capture-path-mismatch', capture.stateId);
     });
     const problem = captures.find((check) => check?.exitCode === 2) ?? captures.find((check) => check !== undefined);
-    if (problem === undefined && digest !== undefined) checkpoint?.recordScenario(id, digest);
+    if (problem === undefined && digest !== undefined) checkpoint?.recordScenario(key, digest);
     return problem;
   });
   return checks.find((check) => check?.exitCode === 2) ?? checks.find((check) => check !== undefined) ??
-    { exitCode: 0, result: { status: 'verified', scenarios: required.map(({ id }) => byId.get(id)!) } } as const;
+    { exitCode: 0, result: { status: 'verified', scenarios: required.map(({ id, engine }) => {
+      const scenario = byId.get(browserScenarioKey(id, engine))!;
+      return engine === undefined ? scenario : { ...scenario, engine };
+    }) } } as const;
 }

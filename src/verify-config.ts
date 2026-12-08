@@ -7,7 +7,7 @@ import { actionKey, type ContractLink, type VerifyStepKey } from './verify-links
 import type { RequiredSubmissionScenario } from './verify-submission.ts';
 import type { RequiredBrowserEvidence } from './verify-browser.ts';
 import { uniqueBrowserEvidenceId } from './testing/browser-report.ts';
-import { browserEvidenceLocation, pairedCaptureKeys } from './testing/browser-pair-report.ts';
+import { browserEvidenceLocation, pairedCaptureKeys, uniqueBrowserEvidenceEngine, type BrowserEvidenceEngine } from './testing/browser-pair-report.ts';
 
 export type VerifyConfigVersion = 1 | 2 | 3 | 4;
 
@@ -207,7 +207,7 @@ export function parseVerifyConfig(value: JsonValue, configPath: string, version:
   }
   let browserEvidence: RequiredBrowserEvidence | undefined;
   if (config.browserEvidence !== undefined) {
-    const evidence = object(config.browserEvidence, '$.browserEvidence', ['path', 'required', 'profile']);
+    const evidence = object(config.browserEvidence, '$.browserEvidence', ['path', 'required', 'profile', ...(canonical ? ['requiredEngines'] : [])]);
     const profile = evidence.profile === undefined ? 'v1' : evidence.profile;
     if (canonical ? profile !== 'v4' : profile !== 'v1' && profile !== 'v2' && profile !== 'v3') throw new TypeError(canonical ? 'verify/4 requires browser evidence profile v4' : '$.browserEvidence.profile must be v1, v2, or v3');
     if (profile !== 'v1' && profile !== 'v2' && profile !== 'v3' && profile !== 'v4') throw new TypeError('invalid browser evidence profile');
@@ -216,6 +216,11 @@ export function parseVerifyConfig(value: JsonValue, configPath: string, version:
     if (fixtures.includes(path) || suites.some((suite) => suite.path === path)) throw new TypeError('submission evidence paths must be unique');
     const specs = list(evidence.required, '$.browserEvidence.required');
     if (specs.length > MAX_SUBMISSION_SCENARIOS) throw new TypeError('too many required browser scenarios');
+    const engines = new Set<BrowserEvidenceEngine>();
+    if (evidence.requiredEngines !== undefined) {
+      for (const engine of list(evidence.requiredEngines, '$.browserEvidence.requiredEngines')) uniqueBrowserEvidenceEngine(engine, engines);
+    }
+    const engineRules = new Map([...engines].map(engine => [engine, new Map<string, string>()]));
     const ids = new Set<string>();
     const captureIds = new Set<string>();
     const linkedActions = new Set(links?.map(actionKey));
@@ -223,8 +228,11 @@ export function parseVerifyConfig(value: JsonValue, configPath: string, version:
       const location = '$.browserEvidence.required[' + index + ']';
       const keys = ['id', 'formId', 'actionId', ...(paired ? [...pairedCaptureKeys, 'location'] : ['initialStateId', 'invalidStateId'])];
       if (profile === 'v2') keys.push('statuses');
+      if (engines.size > 0) keys.push('engine');
       const rule = object(value, location, keys);
-      const id = uniqueBrowserEvidenceId(rule.id, ids, location + '.id');
+      const engine = [...engines].find(engine => engine === rule.engine);
+      if (engines.size > 0 && engine === undefined) throw new TypeError(location + '.engine must name a required browser engine');
+      const id = uniqueBrowserEvidenceId(rule.id, ids, location + '.id', engine);
       const formId = text(rule.formId, location + '.formId');
       const actionId = text(rule.actionId, location + '.actionId');
       if (paired) {
@@ -232,7 +240,9 @@ export function parseVerifyConfig(value: JsonValue, configPath: string, version:
         if (captureStateIds.some((stateId) => !linkedActions.has(actionKey({ stateId, formId, actionId })))) {
           throw new TypeError(location + ' must name contract links for all browser capture states');
         }
-        return { id, formId, actionId, captureStateIds, location: browserEvidenceLocation(rule.location) };
+        const destination = browserEvidenceLocation(rule.location);
+        if (engine !== undefined) engineRules.get(engine)!.set(id, JSON.stringify([formId, actionId, destination]));
+        return { id, formId, actionId, captureStateIds, location: destination, ...(engine === undefined ? {} : { engine }) };
       }
       const plan = profile === 'v1' ? fullSubmissionSteps : submissionSteps(list(rule.statuses, location + '.statuses'), true);
       if (plan === undefined) throw new TypeError(location + '.statuses must declare a supported browser HTTP sequence');
@@ -248,11 +258,16 @@ export function parseVerifyConfig(value: JsonValue, configPath: string, version:
       }
       return { id, formId, actionId, captureStateIds, statuses: plan.map(({ status }) => status) };
     });
+    const [reference, ...otherEngines] = engineRules.values();
+    if (reference !== undefined && otherEngines.some(rules => rules.size !== reference.size ||
+        [...reference].some(([id, signature]) => rules.get(id) !== signature))) {
+      throw new TypeError('each required browser engine must cover the same scenarios, actions, and destinations');
+    }
     if (canonical) {
       const observed = new Set(required.map(({ formId, actionId }) => JSON.stringify([formId, actionId])));
       if (links?.some(({ formId, actionId }) => !observed.has(JSON.stringify([formId, actionId])))) throw new TypeError('verify/4 requires observed browser POSTs for every linked action');
     }
-    browserEvidence = { path, profile, required };
+    browserEvidence = { path, profile, required, matrix: engines.size > 0 };
   }
   if (canonical && browserEvidence === undefined) throw new TypeError('verify/4 requires browser evidence profile v4');
   return { root, generation, comparisons, doctor: { config: toPath(doctor.config, '$.doctor.config'), states }, links, fixtures, suites, browserEvidence };

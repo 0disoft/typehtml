@@ -7,6 +7,21 @@ import { isActionIdentity, type FormActionIdentity } from '../form/action-identi
 
 export const BROWSER_SUBMISSION_V3_FORMAT = 'typehtml-browser-submission/3';
 export const BROWSER_SUBMISSION_V4_FORMAT = 'typehtml-browser-submission/4';
+export const BROWSER_SUBMISSION_MATRIX_FORMAT = 'typehtml-browser-submission-matrix/1';
+
+export type BrowserEvidenceEngine = 'chromium' | 'firefox' | 'webkit';
+
+export function uniqueBrowserEvidenceEngine(value: unknown, engines: Set<BrowserEvidenceEngine>): BrowserEvidenceEngine {
+  if ((value !== 'chromium' && value !== 'firefox' && value !== 'webkit') || engines.has(value)) {
+    throw new TypeError('expected a unique browser evidence engine (chromium, firefox, or webkit)');
+  }
+  engines.add(value);
+  return value;
+}
+
+export function browserScenarioKey(id: string, engine?: BrowserEvidenceEngine): string {
+  return engine === undefined ? id : engine + ':' + id;
+}
 const postObservations = ['nativeInvalid', 'nativeSuccess', 'enhancedInvalid', 'enhancedSuccess'] as const;
 export type ObservedBrowserActions = Readonly<Record<(typeof postObservations)[number], FormActionIdentity>>;
 
@@ -46,6 +61,11 @@ export interface BrowserSubmissionReportV4 {
   readonly scenarios: readonly (BrowserSubmissionPair & { readonly observedActions: ObservedBrowserActions })[];
 }
 
+export interface BrowserSubmissionMatrixReport {
+  readonly format: typeof BROWSER_SUBMISSION_MATRIX_FORMAT;
+  readonly engines: readonly Readonly<{ engine: BrowserEvidenceEngine; scenarios: BrowserSubmissionReportV4['scenarios'] }>[];
+}
+
 export const pairedCaptureKeys = ['nativeInitialStateId', 'nativeInvalidStateId', 'enhancedInitialStateId', 'enhancedDomStateId'] as const;
 
 export function browserEvidenceLocation(value: unknown): string {
@@ -75,6 +95,30 @@ function readObservedActions(value: JsonValue | undefined): ObservedBrowserActio
     return identity;
   };
   return { nativeInvalid: read('nativeInvalid'), nativeSuccess: read('nativeSuccess'), enhancedInvalid: read('enhancedInvalid'), enhancedSuccess: read('enhancedSuccess') };
+}
+
+export function readBrowserSubmissionMatrix(value: JsonValue) {
+  const report = browserEvidenceRecord(value, ['format', 'engines']);
+  if (report.format !== BROWSER_SUBMISSION_MATRIX_FORMAT || !Array.isArray(report.engines) || report.engines.length === 0) {
+    throw new TypeError('invalid browser submission matrix');
+  }
+  const engines = new Set<BrowserEvidenceEngine>();
+  const states = new Set<string>();
+  let count = 0;
+  return report.engines.map(value => {
+    const group = browserEvidenceRecord(value, ['engine', 'scenarios']);
+    const engine = uniqueBrowserEvidenceEngine(group.engine, engines);
+    if (!Array.isArray(group.scenarios) || (count += group.scenarios.length) > MAX_SUBMISSION_SCENARIOS) {
+      throw new TypeError('too many browser submission matrix scenarios');
+    }
+    const scenarios = readBrowserSubmissionPairs({ format: BROWSER_SUBMISSION_V4_FORMAT, scenarios: group.scenarios }, 'v4');
+    for (const { native, enhanced } of scenarios) {
+      for (const { stateId } of [native.initial, native.invalid, enhanced.initial, enhanced.invalid.dom]) {
+        uniqueBrowserEvidenceId(stateId, states, 'matrix capture state ID');
+      }
+    }
+    return { engine, scenarios };
+  });
 }
 
 export function readBrowserSubmissionPairs(value: JsonValue, profile: 'v3' | 'v4' = 'v3'): BrowserSubmissionPair[] {

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { bindContractAction, createIdempotencyKey, createSchemaFormHandler, defineContractFormView, defineFormContract, executeIdempotent, idempotencyDigest, InMemoryIdempotencyStore, readFormActionIdentity } from '../src/index.ts';
 import { CONTRACT_SUBMISSION_MEDIA_TYPE, encodeRowKey, keyedFieldName, rowOrderName, sendStructuredSubmission, STRUCTURED_SUBMISSION_MEDIA_TYPE, SubmissionHttpError, SubmissionTransportError } from '../src/browser.ts';
-import { defineContractBrowserVerification, writeBrowserSubmissionEvidence } from '../src/testing/index.ts';
+import { defineContractBrowserVerification, writeBrowserSubmissionEvidence, type BrowserEvidenceEngine } from '../src/testing/index.ts';
 import { compareFormFiles } from '../src/contract/form-diff.ts';
 import { migrateFormContract } from '../src/contract/migrate-form.ts';
 import { generateFiles } from '../src/generate.ts';
@@ -186,12 +186,18 @@ test('migrates an explicit flat action with its public output and refuses ambigu
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-async function recordCanonicalEvidence(root: string, declaration = contract) {
+async function recordCanonicalEvidence(root: string, declaration = contract, engines?: readonly BrowserEvidenceEngine[]) {
   const paired = defineContractBrowserVerification(declaration, { source: 'form.json', baseline: 'baseline.json', outDir: 'generated', scenarios: [
     { id: 'save-check', actionId: 'save', location: '/done/fixture' }, { id: 'preview-check', actionId: 'preview', location: '/done/fixture' },
   ] });
   const app = fixture(declaration);
-  const scenarios = await Promise.all(paired.scenarios.map(async ({ id, action, captureIds, location }) => {
+  const captureIdsFor = (captureIds: (typeof paired.scenarios)[number]['captureIds'], engine?: BrowserEvidenceEngine) =>
+    engine === undefined ? captureIds : {
+      nativeInitialStateId: engine + '-' + captureIds.nativeInitialStateId, nativeInvalidStateId: engine + '-' + captureIds.nativeInvalidStateId,
+      enhancedInitialStateId: engine + '-' + captureIds.enhancedInitialStateId, enhancedDomStateId: engine + '-' + captureIds.enhancedDomStateId,
+    };
+  const recordings = (engine?: BrowserEvidenceEngine) => Promise.all(paired.scenarios.map(async ({ id, action, captureIds: selection, location }) => {
+    const captureIds = captureIdsFor(selection, engine);
     const submit = action.id === 'save' ? app.save : app.preview;
     const initial = (stateId: string) => ({ stateId, request: { method: 'GET', url: origin + '/' },
       response: new Response(app.view.render(csrf), { headers: { 'content-type': 'text/html' } }),
@@ -206,11 +212,27 @@ async function recordCanonicalEvidence(root: string, declaration = contract) {
       }, hostObservations: { nativeInvalidPosts: 1, nativeSuccessPosts: 1, enhancedInvalidPosts: 1, enhancedSuccessPosts: 1, enhancedSummaryFocused: true },
     };
   }));
-  const evidence = await writeBrowserSubmissionEvidence({ format: 'typehtml-browser-submission/4', origin, scenarios, redactFields: ['name', 'items[].qty'] }, {
-    root, directory: join(root, 'captures'), inputs: paired.inputs,
-  });
+  const destination = { root, directory: join(root, 'captures'), inputs: paired.inputs };
+  const context = { origin, redactFields: ['name', 'items[].qty'] };
+  const evidence = engines === undefined ?
+    await writeBrowserSubmissionEvidence({ ...context, format: 'typehtml-browser-submission/4', scenarios: await recordings() }, destination) :
+    await writeBrowserSubmissionEvidence({ ...context, format: 'typehtml-browser-submission-matrix/1',
+      engines: await Promise.all(engines.map(async engine => ({ engine, scenarios: await recordings(engine) }))),
+    }, destination);
   const verify = join(root, 'verify.json');
-  await writeFile(verify, JSON.stringify(paired.config({ doctorConfig: evidence.configPath, browserReport: evidence.reportPath })));
+  const config = paired.config({ doctorConfig: evidence.configPath, browserReport: evidence.reportPath });
+  if (engines === undefined) await writeFile(verify, JSON.stringify(config));
+  else {
+    const required = engines.flatMap(engine => paired.scenarios.map(({ id, formId, action, location, captureIds }) => ({
+      engine, id, formId, actionId: action.id, location, ...captureIdsFor(captureIds, engine),
+    })));
+    await writeFile(verify, JSON.stringify({
+      ...config, doctor: { ...config.doctor, states: engines.flatMap(engine => config.doctor.states.map(state => engine + '-' + state)) },
+      contracts: config.contracts.map(link => ({ ...link, actions: engines.flatMap(engine =>
+        link.actions.map(action => ({ ...action, stateId: engine + '-' + action.stateId }))) })),
+      browserEvidence: { ...config.browserEvidence, requiredEngines: engines, required },
+    }));
+  }
   return { ...evidence, verify };
 }
 
@@ -243,6 +265,41 @@ test('verify/4 links generated output and actual POST identities for every actio
     expect(JSON.stringify(tampered)).toContain('browser-contract-action-mismatch');
     await writeFile(evidence.reportPath, report.replace('typehtml-browser-submission/4', 'typehtml-browser-submission/3'));
     expect((await verifyProject(verify)).exitCode).toBe(2);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('verify/4 matrix checks the same scenarios independently in each required browser engine', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'typehtml-browser-matrix-'));
+  try {
+    const contractPath = join(root, 'form.json');
+    await writeFile(contractPath, JSON.stringify(contract.definition));
+    await writeFile(join(root, 'baseline.json'), JSON.stringify(contract.definition));
+    await generateFiles({ contractPath, outDir: join(root, 'generated'), rootDir: root });
+    const { verify, reportPath, report } = await recordCanonicalEvidence(root, contract, ['chromium', 'firefox']);
+    if (report.format !== 'typehtml-browser-submission-matrix/1') throw new Error('expected matrix evidence');
+    const [chromium, firefox] = report.engines;
+    const check = async (expected: 0 | 2 | 3) => {
+      const checked = await verifyProject(verify);
+      expect(checked.exitCode).toBe(expected);
+      return checked.steps.find(step => step.kind === 'browser-evidence');
+    };
+    expect((await check(0))).toMatchObject({ result: { status: 'verified', scenarios: [
+      { id: 'save-check', engine: 'chromium' }, { id: 'preview-check', engine: 'chromium' },
+      { id: 'save-check', engine: 'firefox' }, { id: 'preview-check', engine: 'firefox' },
+    ] } });
+    await writeFile(reportPath, JSON.stringify({ ...report, engines: [chromium] }));
+    expect(await check(3)).toMatchObject({ result: { status: 'incomplete', scenarioId: 'save-check', engine: 'firefox' } });
+    await writeFile(reportPath, JSON.stringify({ ...report, engines: [{ ...chromium, engine: 'firefox' }, firefox] }));
+    expect(await check(2)).toHaveProperty('error');
+    await writeFile(reportPath, JSON.stringify({ ...report, engines: [chromium, { ...chromium, engine: 'firefox' }] }));
+    expect(await check(2)).toHaveProperty('error');
+    await writeFile(reportPath, JSON.stringify({ format: 'typehtml-browser-submission/4', scenarios: chromium!.scenarios }));
+    expect(await check(2)).toHaveProperty('error');
+
+    const config = JSON.parse(await readFile(verify, 'utf8'));
+    config.browserEvidence.required.pop();
+    await writeFile(verify, JSON.stringify(config));
+    expect(await verifyProject(verify)).toMatchObject({ exitCode: 2, error: expect.stringContaining('same scenarios') });
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
