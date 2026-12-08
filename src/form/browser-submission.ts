@@ -8,6 +8,7 @@ export interface BrowserSubmissionOptions {
 }
 
 const pendingForms = new WeakSet<HTMLFormElement>();
+const submitterSupport = new WeakMap<typeof FormData, boolean>();
 
 function attribute(element: Element, name: string): string | null {
   // Named form controls can mask properties on the form element.
@@ -37,6 +38,23 @@ function urlEncoded(data: FormData): URLSearchParams {
   return params;
 }
 
+function supportsSubmitter(FormDataConstructor: typeof FormData): boolean {
+  const cached = submitterSupport.get(FormDataConstructor);
+  if (cached !== undefined) return cached;
+  const form = document.createElement('form');
+  const button = document.createElement('button');
+  button.name = 'typehtml-submitter';
+  button.value = 'included';
+  form.append(button);
+  let supported = false;
+  try {
+    // Some constructors accept an extra argument without including the button.
+    supported = new FormDataConstructor(form, button).get(button.name) === button.value;
+  } catch { /* Leave the submission to the browser. */ }
+  submitterSupport.set(FormDataConstructor, supported);
+  return supported;
+}
+
 /** Call synchronously in a submit listener. A started POST is attempted once, with no native replay. */
 export function submitNativeForm(event: SubmitEvent, task: Pick<SubmissionTask<StructuredSubmissionResult>, 'run'>,
   options: BrowserSubmissionOptions = {},
@@ -44,13 +62,17 @@ export function submitNativeForm(event: SubmitEvent, task: Pick<SubmissionTask<S
   const form = event.target;
   if (event.defaultPrevented || !event.cancelable || !(form instanceof HTMLFormElement)) return;
   if (pendingForms.has(form)) { event.preventDefault(); return; }
-  const target = nativeTarget(form, event.submitter);
+  const submitter = event.submitter;
+  if (submitter === undefined) return;
+  const target = nativeTarget(form, submitter);
   if (target === undefined || options.allowAction?.(target.url.href) === false || typeof (options.fetch ?? globalThis.fetch) !== 'function') return;
+  const FormDataConstructor = globalThis.FormData;
+  if (typeof FormDataConstructor !== 'function' || (submitter !== null && !supportsSubmitter(FormDataConstructor))) return;
 
   pendingForms.add(form);
   let body: FormData | URLSearchParams;
   try {
-    const data = new FormData(form, event.submitter);
+    const data = submitter === null ? new FormDataConstructor(form) : new FormDataConstructor(form, submitter);
     body = target.multipart ? data : urlEncoded(data);
   } catch {
     pendingForms.delete(form);

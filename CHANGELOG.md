@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.26.0 — Submitter preflight and browser form recovery
+
+- Verify that the browser includes the selected submitter before constructing a
+  real form body for enhancement. An unsupported browser submits natively.
+- Both framework adapters export `captureFormRecovery` for applying structured
+  422 values to unchanged controls and focusing the submitted form's summary.
+  Errors for edited fields or uncertain row identities appear in the summary.
+
 ## 0.25.0 — Optional JavaScript submission for native forms
 
 - Opt in to structured 422 errors and 200 navigation results from either form

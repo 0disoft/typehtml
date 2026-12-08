@@ -1,6 +1,7 @@
 import { createSubmissionTask, initialSubmissionState, type SubmissionState, type SubmissionTask, type SubmissionTaskOptions } from '../form/submission.ts';
 
 export { focusNativeErrorSummary } from '../form/focus.ts';
+export { captureFormRecovery, type FormRecovery, type FormRecoveryOptions } from '../form/browser-recovery.ts';
 export { submitNativeForm, type BrowserSubmissionOptions } from '../form/browser-submission.ts';
 export type { StructuredSubmissionResult } from '../form/submission-response.ts';
 

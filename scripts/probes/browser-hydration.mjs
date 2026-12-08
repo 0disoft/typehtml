@@ -177,6 +177,7 @@ async function verifyNativeView(browser, origin) {
       await previewButton.click();
       const post=await observe(await submitted,invalidStateId!==undefined);
       assert.equal(post.response.status,status);
+      await page.waitForURL(status===303?`${origin}/native-view/done?action=native.preview`:origin+preview.path);
       extendedScenarios.push({id,binding:native.binding,action:preview,steps:[
         {...initial,stateId:initialStateId},invalidStateId===undefined?post:{...post,stateId:invalidStateId},
       ]});
@@ -299,8 +300,12 @@ async function verifyNativeRows(browser, origin, layout) {
 
 async function verifyStructuredSubmission(browser, origin) {
   const fields={name:{type:'string',required:true},colors:{type:'array',items:{type:'string'}},notes:{type:'string'},intent:{type:'string',required:true}};
+  const collections={items:{maxItems:2,rowKey:'rowId',fields:{rowId:{type:'string',required:true,minLength:1,maxLength:64},title:{type:'string',required:true}}}};
   const input={'~standard':{version:1,vendor:'browser-fixture',validate(value){
-    return value.name.trim().length>=2?{value}:{issues:[{path:['name'],message:'Internal validator diagnostic'}]};
+    const issues=[];
+    if(value.name.trim().length<2)issues.push({path:['name'],message:'Internal validator diagnostic'});
+    if(value.items[0].title==='X')issues.push({path:['items',0,'title'],message:'Internal row diagnostic'});
+    return issues.length===0?{value}:{issues};
   }}};
   const output={'~standard':{version:1,vendor:'browser-fixture',validate:value=>({value})}};
   const attempts=[];
@@ -308,11 +313,11 @@ async function verifyStructuredSubmission(browser, origin) {
   let gate;
   const actions=new Map(['save','preview','fallback'].map(action=>{
     const path=`/structured/${action}`;
-    const form=defineSchemaForm({id:`structured.${action}`,path,fields,input,output,
+    const form=defineSchemaForm({id:`structured.${action}`,path,fields,collections,input,output,
       ...(action==='preview'?{multipart:{},uploads:{attachment:{}}}:{})});
     const handler=createSchemaFormHandler(form,{
       allowedOrigins:[origin],authenticate:()=>({id:'fixture'}),csrfToken:()=>'structured-token',authorize:()=>true,
-      structuredSubmission:{fields:['name'],values:['name','colors','notes'],messages:{SCHEMA:'Enter two characters'}},
+      structuredSubmission:{fields:['name','items[0].title'],values:['name','colors','notes','items[0].title','items[1].title'],messages:{SCHEMA:'Enter two characters'}},
       invalid:({rawValues})=>`<!doctype html><meta charset="utf-8"><section data-typehtml-error-summary tabindex="-1" autofocus><a href="#structured-name">Enter two characters</a></section>${props.structured.replace('value="Ada"',()=>`value="${escapeHtml(rawValues.name)}"`)}`,
       async execute({input}){
         if(input.name==='Fail fixture')throw new FormHttpError(409,'FIXTURE_CONFLICT');
@@ -341,6 +346,8 @@ async function verifyStructuredSubmission(browser, origin) {
     };
     const name=page.getByRole('textbox',{name:'Display name'});
     const reply=action=>page.waitForResponse(response=>response.url()===`${origin}/structured/${action}`);
+    const summary=page.locator('[data-recovery-scope] [data-typehtml-error-summary]');
+    const save=page.getByRole('button',{name:'Save',exact:true});
     try {
       await open();
       await name.fill('A');
@@ -352,17 +359,27 @@ async function verifyStructuredSubmission(browser, origin) {
         // Dispatch both submissions while the first request is in flight.
         const invalid=reply('save');
         try {
-          await Promise.all([started,page.getByRole('button',{name:'Save',exact:true}).click()]);
-          await page.getByRole('button',{name:'Save',exact:true}).click();
+          await Promise.all([started,save.click()]);
+          await save.click();
         } finally {release();gate=undefined;}
         assert.equal((await invalid).status(),422);
       } else {
         const invalid=reply('save');
         await page.getByRole('button',{name:'Save',exact:true}).click();
         assert.equal((await invalid).status(),422);
+        await page.waitForURL(`${origin}/structured/save`);
       }
       assert.equal(await name.inputValue(),'A');
-      await page.waitForFunction(()=>document.activeElement?.hasAttribute('data-typehtml-error-summary'));
+      if(javascript){
+        await page.waitForFunction(()=>document.activeElement?.matches('[data-recovery-scope] [data-typehtml-error-summary]'));
+        assert.equal(await summary.locator('[data-error-field]').getAttribute('href'),'#structured-name');
+        assert.deepEqual(new Set((await summary.getAttribute('data-restored-fields')).split(' ')),
+          new Set(['name','colors','notes','items[0].title','items[1].title']));
+      } else {
+        const nativeSummary=page.locator('[data-typehtml-error-summary]');
+        assert.equal(await nativeSummary.getByRole('link',{name:'Enter two characters'}).getAttribute('href'),'#structured-name');
+        await page.locator('[data-typehtml-error-summary]:focus').waitFor();
+      }
       assert.equal(attempts.length,start+1);
       await name.fill('Ada');
       const accepted=reply('save');
@@ -383,26 +400,74 @@ async function verifyStructuredSubmission(browser, origin) {
 
       if(javascript){
         await open();
+        await name.fill('A');
+        const firstItem=page.getByRole('textbox',{name:'First item'});
+        const secondItem=page.getByRole('textbox',{name:'Second item'});
+        await firstItem.fill('X');
+        const invalid=reply('save');
+        const started=page.waitForRequest(request=>request.url()===`${origin}/structured/save`&&
+          request.headers().accept===STRUCTURED_SUBMISSION_MEDIA_TYPE);
+        gate=new Promise(resolve=>{release=resolve;});
+        try {
+          await Promise.all([started,save.click()]);
+          await name.fill('Newer edit');
+          // Simulate an unkeyed UI reusing the same nodes for the reordered rows.
+          // Give the row values their old text at each index to isolate the row-key check.
+          await firstItem.evaluate(input=>{
+            const form=input.form;
+            form.elements.namedItem('items[0].rowId').value='milk';
+            form.elements.namedItem('items[1].rowId').value='tea';
+          });
+        } finally {release();gate=undefined;}
+        assert.equal((await invalid).status(),422);
+        await page.waitForFunction(()=>document.activeElement?.matches('[data-recovery-scope] [data-typehtml-error-summary]'));
+        assert.equal(await name.inputValue(),'Newer edit');
+        assert.equal(await firstItem.inputValue(),'X');
+        assert.equal(await secondItem.inputValue(),'Milk');
+        assert.equal(await summary.locator('[data-error-field]').count(),0);
+        assert.equal(await summary.getByText('Enter two characters',{exact:true}).count(),2);
+        assert.deepEqual(new Set((await summary.getAttribute('data-restored-fields')).split(' ')),new Set(['colors','notes']));
+
+        await open();
         await name.fill('Fail fixture');
         const rejected=reply('save');
         await page.getByRole('button',{name:'Save',exact:true}).click();
         assert.equal((await rejected).status(),409);
         await page.waitForFunction(()=>document.getElementById('status').textContent==='error');
-        assert.equal(attempts.length,start+4);
+        assert.equal(attempts.length,start+5);
         await name.fill('Ada');
         const fallback=reply('fallback');
         await page.getByRole('button',{name:'Native fallback',exact:true}).click();
         assert.equal((await fallback).status(),303);
         await page.waitForURL(`${origin}/structured/done?action=fallback`);
+
+        await open();
+        await page.evaluate(()=>{
+          const NativeFormData=window.FormData;
+          window.FormData=class extends NativeFormData {
+            constructor(form) {
+              if(form?.isConnected)sessionStorage.setItem('constructed-real-form','yes');
+              super(form);
+            }
+          };
+        });
+        const unsupported=reply('preview');
+        await page.getByRole('button',{name:'Preview',exact:true}).click();
+        assert.equal((await unsupported).status(),303);
+        await page.waitForURL(`${origin}/structured/done?action=preview`);
+        assert.equal(await page.evaluate(()=>sessionStorage.getItem('constructed-real-form')),null);
+        assert.deepEqual(effects.at(-1),{action:'preview',intent:'preview',colors:['red','blue'],notes:'First\r\nSecond',attachment:undefined});
       }
       assert.deepEqual(attempts.slice(start).map(({pathname,structured,contentType})=>[pathname,structured,contentType.split(';')[0]]),[
         ['/structured/save',javascript,'application/x-www-form-urlencoded'],['/structured/save',javascript,'application/x-www-form-urlencoded'],
         ['/structured/preview',javascript,'multipart/form-data'],...(javascript?[
-          ['/structured/save',true,'application/x-www-form-urlencoded'],['/structured/fallback',false,'application/x-www-form-urlencoded'],
+          ['/structured/save',true,'application/x-www-form-urlencoded'],['/structured/save',true,'application/x-www-form-urlencoded'],
+          ['/structured/fallback',false,'application/x-www-form-urlencoded'],['/structured/preview',false,'multipart/form-data'],
         ]:[]),
       ]);
       checks.push({framework,structuredSubmission:true,javascript,primary:true,secondaryMultipart:true,restored422:true,summaryFocus:true,
-        ...(javascript?{duplicateBlocked:true,unexpectedStatusNotReplayed:true,nativeFallback:true}:{})});
+        ...(javascript?{duplicateBlocked:true,unexpectedStatusNotReplayed:true,nativeFallback:true,silentSubmitterFallback:true,
+          pendingEditsPreserved:true,reorderedRowErrorsUnlinked:true,scopedSummaryFocus:true}:{})});
     } finally {await page.close();}
   }
 }

@@ -175,6 +175,52 @@ after the update commits. The helper intercepts same-origin UTF-8 POSTs with
 URL encoding or multipart encoding and respects button-specific overrides.
 Use `allowAction` when only some buttons target participating handlers. An
 unsupported submission or declined action keeps the native path before any
-fetch. During a pending enhanced submit, another submit for the same form is
+fetch. With a selected button, TypeHTML checks that `FormData` includes it
+using a detached form before reading the submitted form. During a pending
+enhanced submit, another submit for the same form is
 ignored. After a fetch starts, an unexpected status, redirect, cancellation, or
 network error reaches the host through the task without replaying the POST.
+
+### Recover a structured 422 without overwriting edits
+
+Both framework adapters export `captureFormRecovery`. Capture the submitted
+form synchronously, associate the snapshot with that submission's result, and
+plan immediately before applying the invalid state. Apply only the values
+present in the plan. React can focus from an effect after rendering the
+summary, and Svelte can focus after `tick()`.
+
+```ts
+function onSubmit(event: SubmitEvent) {
+  if (!(event.target instanceof HTMLFormElement)) return;
+  const recovery = captureFormRecovery(event.target, { rowKeys: { items: 'rowId' } });
+  const sent = submitNativeForm(event, submission, {
+    allowAction: (url) => optedInActions.has(new URL(url).pathname),
+  });
+  void sent?.then(async (result) => {
+    if (result.status === 'success') {
+      window.location.assign(result.location);
+      return;
+    }
+    const state = recovery.plan(result.state);
+    await commitInvalidState(state);
+    recovery.focusSummary();
+  }).catch(reportSubmitFailure);
+}
+```
+
+`plan` returns a `FormState` for the same form and leaves the original response
+and controls untouched. It includes only returned values for still-present
+controls that match the capture. Hidden inputs, file inputs, passwords, and
+buttons are never restored. The host can use `state.fieldErrors` for remaining
+field errors and `state.formErrors` for the summary. Errors for changed,
+removed, or ineligible controls become form-level errors with the public
+message from the response.
+
+For indexed names such as `items[0].title`, supply the collection path and
+its stable row key member in `rowKeys`. The key comes from the corresponding
+text or hidden input, for example `items[0].rowId`. Values and field error
+links require the same unique key at that index. Reordered, unkeyed, or
+ambiguous rows keep their live values and any errors appear in the summary.
+Put `[data-typehtml-error-summary]` inside the form or pass a dedicated
+wrapper to `recovery.focusSummary(wrapper)` when the summary is beside it.
+The wrapper must contain only the submitted form.

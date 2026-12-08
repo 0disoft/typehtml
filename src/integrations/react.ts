@@ -2,6 +2,7 @@ import { createSubmissionTask, initialSubmissionState, type SubmissionState, typ
 import type { HtmlAttributes } from '../form/attributes.ts';
 
 export { focusNativeErrorSummary } from '../form/focus.ts';
+export { captureFormRecovery, type FormRecovery, type FormRecoveryOptions } from '../form/browser-recovery.ts';
 export { submitNativeForm, type BrowserSubmissionOptions } from '../form/browser-submission.ts';
 export type { StructuredSubmissionResult } from '../form/submission-response.ts';
 
