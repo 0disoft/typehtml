@@ -111,7 +111,12 @@ function addComparisons(before: DeclaredForm, after: DeclaredForm, version: Comp
   const shapes: DecodedShape[] = [];
   const evidence: (CountEvidence | undefined)[] = [];
   const replayTargets = new Map<number, readonly ReplayTarget[]>();
-  if (before.source.sha256 === after.source.sha256) {
+  // A canonical comparison is scoped to the selected action, including the
+  // shared transport. Keep raw file digests for provenance in the report.
+  const sameDeclaration = before.identity !== undefined && after.identity !== undefined
+    ? before.identity.contractSha256 === after.identity.contractSha256
+    : before.source.sha256 === after.source.sha256;
+  if (sameDeclaration) {
     return { status: 'compatible' as const, changes, shapes, evidence, replayTargets };
   }
   const withReplay = version === 'v4' || version === 'v5';
@@ -314,7 +319,7 @@ export async function inspectFormComparison(beforePath: string, afterPath: strin
   const { value: left } = before;
   const { value: right } = after;
   const report = reuse !== undefined && (profile === 'v2' || profile === 'v3') && left.identity !== undefined && right.identity !== undefined
-    ? reuse([profile, left.identity.contractSha256, right.identity.contractSha256, String(left.source.sha256 === right.source.sha256)],
+    ? reuse([profile, left.identity.contractSha256, right.identity.contractSha256],
       () => compareDeclared(left, right, profile))
     : await compareDeclared(left, right, profile);
   return { report,

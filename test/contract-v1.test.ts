@@ -255,6 +255,10 @@ test('incremental verification matches full gates and only reuses unchanged acti
     expect(cold).toMatchObject({ exitCode: 0, incremental: { checkpoint: 'written', fallback: 'checkpoint-missing', projects: [{ mode: 'full' }] } });
     const warm = await gate();
     expect(warm.incremental?.projects[0]?.reused).toEqual({ doctor: true, comparisons: ['action-1', 'action-2'], scenarios: ['save-check', 'preview-check'] });
+    await writeFile(baseline, JSON.stringify(contract.definition, null, 2) + '\n');
+    const reformattedBaseline = await gate();
+    expect(reformattedBaseline.exitCode).toBe(0);
+    expect(reformattedBaseline.incremental?.projects[0]?.reused.comparisons).toEqual(['action-1', 'action-2']);
 
     // Keep the accepted baseline in sync for this controlled fixture so a
     // comparison finding does not obscure verification of the proof selection.
