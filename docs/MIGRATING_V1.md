@@ -13,7 +13,7 @@ leaves opaque rules and application effects outside its proof.
 
 ```sh
 bun run pack
-node dist/cli.js init ../contract-app --profile contract --with-browser --runtime node --package-manager npm --package-source artifacts/0disoft-typehtml-1.1.0.tgz
+node dist/cli.js init ../contract-app --profile contract --with-browser --runtime node --package-manager npm --package-source artifacts/0disoft-typehtml-1.2.0.tgz
 cd ../contract-app
 npm install
 npm run generate

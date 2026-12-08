@@ -13,6 +13,7 @@ Usage:
   typehtml compare --before <manifest> --after <manifest> [--action <id>] [--format v1|v2|v3|v4|v5] [--fail-on breaking|any-risk]
   typehtml verify --config <file> [--format json|text]
   typehtml verify --workspace <file> [--format json|text]
+  typehtml verify --workspace <file> --incremental <checkpoint> --environment <key> [--format json|text]
   typehtml lsp --config <file>
   typehtml generate --form <file> --out-dir <directory> [--root <directory>] [--check]
   typehtml generate --contract <file> --out-dir <directory> [--root <directory>] [--check]
@@ -92,9 +93,21 @@ async function main(): Promise<void> {
     if (format !== undefined) args.pop();
     const file = args[2];
     const validFormat = format === undefined || format === 'json' || format === 'text';
-    const selected = validFormat && args.length === 3 && file && !file.startsWith('--') ? file : undefined;
+    const flags = new Map<string, string>();
+    let validOptions = true;
+    for (let index = 3; index < args.length; index += 2) {
+      const flag = args[index]!;
+      const value = args[index + 1];
+      if (args[1] !== '--workspace' || !['--incremental', '--environment'].includes(flag) || flags.has(flag) ||
+          value === undefined || value === '' || value.startsWith('--')) { validOptions = false; break; }
+      flags.set(flag, value);
+    }
+    const selected = validFormat && validOptions && (flags.size === 0 || flags.size === 2) && file && !file.startsWith('--') ? file : undefined;
+    const checkpoint = flags.get('--incremental');
+    const environment = flags.get('--environment');
     const report = args[1] === '--workspace' ? await import('./verify-workspace.ts').then(({ verifyWorkspace, verifyWorkspaceUsageError }) =>
-      selected === undefined ? verifyWorkspaceUsageError() : verifyWorkspace(selected))
+      selected === undefined ? verifyWorkspaceUsageError() : verifyWorkspace(selected,
+        checkpoint === undefined || environment === undefined ? undefined : { checkpoint, environment }))
       : await import('./verify.ts').then(({ verifyProject, verifyUsageError }) =>
         args[1] === '--config' && selected !== undefined ? verifyProject(selected) : verifyUsageError());
     if (format === 'text') {

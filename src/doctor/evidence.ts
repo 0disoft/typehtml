@@ -91,7 +91,7 @@ class CaptureMetadata {
       catch (error) { this.bytes += limit; throw error; }
       this.bytes += bytes.byteLength;
       const sha256 = this.redactionCache === undefined && this.onInput === undefined ? undefined : sourceSha256(bytes);
-      if (sha256 !== undefined) this.onInput?.(path, sha256);
+      if (sha256 !== undefined) this.onInput?.(path, sha256, file);
       try { return parseMetadata(decodeStrictJson(bytes, { integerOnly: true }), path, sha256); }
       catch { return { status: 'mismatch', reason: 'metadata schema or redaction policy is invalid' }; }
     } catch (error) {

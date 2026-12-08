@@ -268,7 +268,7 @@ async function readProjection(
   try {
     const bytes = await readBoundedJsonBytes(path);
     const sha256 = sourceSha256(bytes);
-    onInput?.(path, sha256);
+    onInput?.(path, sha256, lexicalPath);
     const check = cache === undefined ? projectionFromSnapshot(decodeContractSnapshot(bytes, sha256)) : cache.projection(bytes, projectionFromSnapshot, sha256);
     return { check, input: { path, sha256 } };
   } catch (error) {
@@ -295,7 +295,8 @@ async function sourceIssue(
     withinRoot(realBaseDir, realSourcePath);
     if ((await stat(realSourcePath)).size > MAX_DOCUMENT_BYTES) throw new Error('authoritative source exceeds the file size limit');
     if (cache !== undefined) return cache.source(check, await readBoundedJsonBytes(realSourcePath));
-    const snapshot = await readContractSnapshot(realSourcePath, onInput, snapshots);
+    const snapshot = await readContractSnapshot(realSourcePath, onInput === undefined ? undefined :
+      (path, sha256) => onInput(path, sha256, sourcePath), snapshots);
     verifySource(check, snapshot);
     onVerified?.(realSourcePath, snapshot.sourceSha256);
     return null;
@@ -396,7 +397,7 @@ export async function readDoctorConfig(
     if (onInput !== undefined) selected = await realpath(absoluteConfig);
     if (inputRoot !== undefined) withinRoot(inputRoot, selected, 'the workspace project root');
     const bytes = await readBoundedJsonBytes(selected);
-    onInput?.(selected, sourceSha256(bytes));
+    onInput?.(selected, sourceSha256(bytes), absoluteConfig);
     value = decodeStrictJson(bytes);
   } catch (error) {
     throw new DoctorConfigError('CONFIG_UNREADABLE', error instanceof Error ? error.message : 'cannot read Doctor config');
@@ -443,7 +444,7 @@ export async function readConfiguredDocumentSnapshot(loaded: LoadedDoctorConfig,
     try {
       const bytes = await readUpTo(handle, MAX_DOCUMENT_BYTES + 1, info.size);
       if (bytes.length > MAX_DOCUMENT_BYTES) throw new DoctorConfigError('CONFIG_DOCUMENT_TOO_LARGE', `document exceeds ${MAX_DOCUMENT_BYTES} bytes`);
-      return { path, size: bytes.length, sha256: sourceSha256(bytes),
+      return { path, requestedPath: lexicalPath, size: bytes.length, sha256: sourceSha256(bytes),
         html: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) };
     } finally { await handle.close(); }
   } catch (error) {

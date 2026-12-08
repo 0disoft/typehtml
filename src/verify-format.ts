@@ -80,10 +80,23 @@ export function formatVerifyText(report: VerifyReport | VerifyWorkspaceReport): 
   if (!('projects' in report)) return [`Verify — ${status(report.exitCode)}`, ...projectDetails(report)].join('\n') + '\n';
   const lines = [`Verify workspace — ${status(report.exitCode)}`];
   if (report.error !== undefined) lines.push(`config ${quote(report.config.path)} — ${quote(report.error)}`);
+  if (report.incremental !== undefined) {
+    const { checkpoint, fallback } = report.incremental;
+    lines.push(`checkpoint ${checkpoint}${fallback === undefined ? '' : ` (${fallback})`}`);
+  }
+  const selections = new Map(report.incremental?.projects.map(project => [project.id, project]));
   for (const project of report.projects) {
     lines.push(`project ${quote(project.id)} — ${status(project.exitCode)}`);
     if ('report' in project) lines.push(...projectDetails(project.report).map((detail) => `  ${detail}`));
     else lines.push(`  root ${quote(project.root)} — ${quote(project.error)}`);
+    const selected = selections.get(project.id);
+    if (selected !== undefined) {
+      const { mode, fallback, reused } = selected;
+      lines.push(`  ${mode} verification${fallback === undefined ? '' : ` (${fallback})`}`,
+        ...listDetails(reused.comparisons, id => `  reused comparison ${quote(id)}`),
+        ...(reused.doctor ? ['  reused Doctor analysis'] : []),
+        ...listDetails(reused.scenarios, id => `  reused browser scenario ${quote(id)}`));
+    }
   }
   return lines.join('\n') + '\n';
 }

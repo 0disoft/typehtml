@@ -13,6 +13,7 @@ import { actionKey, verifyLinks, type ComparedContract, type ContractLinkResult,
 import { projectionKey } from './form/contract-projection.ts';
 import { inspectSubmissionFixture, inspectSubmissionSuite } from './verify-submission.ts';
 import { inspectBrowserEvidence } from './verify-browser.ts';
+import { fingerprint, type ObservedVerifyInput, type VerificationCheckpoint } from './verify-checkpoint.ts';
 
 export type ExitCode = 0 | 1 | 2 | 3;
 type StepResults = {
@@ -55,7 +56,7 @@ export function verifyUsageError() {
 }
 
 /** Orchestrate the existing read-only checks and report the exact file digests each used. */
-export async function verifyProject(configPath: string, appRoot?: string) {
+export async function verifyProject(configPath: string, appRoot?: string, checkpoint?: VerificationCheckpoint): Promise<VerifyReport> {
   const config: { path: string; sha256?: string } = { path: resolve(configPath) };
   const steps: VerifyStep[] = [];
   let version: VerifyConfigVersion = 1;
@@ -95,6 +96,7 @@ export async function verifyProject(configPath: string, appRoot?: string) {
     if (version >= 2) links = [];
     const selected = parseVerifyConfig(value, config.path, version);
     if (appRoot !== undefined) await scopedPath(selected.root);
+    const incremental = checkpoint?.start(config.path, config.sha256, version) ? checkpoint : undefined;
     const snapshots = new ContractSnapshotCache();
     const generations = new Map<VerifyStepKey, GenerationEvidence>();
     const comparisons = new Map<VerifyStepKey, ComparedContract>();
@@ -107,7 +109,8 @@ export async function verifyProject(configPath: string, appRoot?: string) {
     for (const { key, before, after, failOn, profile, actionId } of selected.comparisons) {
       steps.push(await step('comparison', async (input) => {
         const paths = appRoot === undefined ? [before, after] as const : await Promise.all([scopedPath(before), scopedPath(after)] as const);
-        const { report: result, after: current } = await inspectFormComparison(...paths, input, profile, snapshots, actionId);
+        const { report: result, after: current } = await inspectFormComparison(...paths, input, profile, snapshots, actionId,
+          incremental === undefined ? undefined : (dependencies, compute) => incremental.comparison(String(key), fingerprint(dependencies), compute));
         if (selected.links !== undefined) comparisons.set(key, current);
         return { exitCode: formDiffFailsGate(result, failOn) ? 1 : 0, result };
       }, key));
@@ -116,10 +119,25 @@ export async function verifyProject(configPath: string, appRoot?: string) {
     const capturePaths = new Map<string, string>();
     steps.push(await step('doctor', async (onInput) => {
       const projections = new Map<string, VerifiedProjection>();
-      const result = await inspectDoctorEvidence(selected.doctor.config, {}, {
-        onInput, rootBase: selected.root, inputRoot: appRoot, snapshots,
-        onVerifiedProjection: selected.links === undefined ? undefined : (value) => projections.set(projectionKey(value.formId, value.actionId), value),
-      });
+      const addProjection = (value: VerifiedProjection) => projections.set(projectionKey(value.formId, value.actionId), value);
+      const saved = await incremental?.reuseDoctor();
+      let result: DoctorEvidenceReport;
+      if (saved !== undefined) {
+        for (const { path, sha256 } of saved.files) onInput(path, sha256);
+        for (const projection of saved.projections) addProjection(projection);
+        result = saved.report;
+      } else {
+        const files = new Map<string, ObservedVerifyInput>();
+        result = await inspectDoctorEvidence(selected.doctor.config, {}, {
+          onInput(path, sha256, requestedPath = path) {
+            onInput(path, sha256);
+            if (incremental !== undefined) files.set(requestedPath, { path, sha256, requestedPath });
+          },
+          rootBase: selected.root, inputRoot: appRoot, snapshots,
+          onVerifiedProjection: selected.links === undefined ? undefined : addProjection,
+        });
+        incremental?.recordDoctor(result, [...projections.values()], [...files.values()]);
+      }
       captures = new Map(result.states.map(({ stateId, capture }) => [stateId, capture]));
       if (selected.browserEvidence !== undefined) {
         const documentPaths = new Map(result.submissions.map(({ artifact, context }) => [artifact.path, new URL(context.documentUrl).pathname]));
@@ -146,7 +164,18 @@ export async function verifyProject(configPath: string, appRoot?: string) {
       }
       if (selected.browserEvidence !== undefined) {
         const evidence = selected.browserEvidence;
-        steps.push(await step('browser-evidence', (input) => inspectBrowserEvidence(selected.root, evidence, captures, capturePaths, actions, input)));
+        steps.push(await step('browser-evidence', (input) => inspectBrowserEvidence(selected.root, evidence, captures, capturePaths, actions, input, incremental)));
+      }
+    }
+    if (incremental !== undefined) {
+      let unchanged = false;
+      try {
+        unchanged = await realpath(resolve(configPath)) === config.path &&
+          sourceSha256(await readBoundedJsonBytes(config.path)) === config.sha256 && await incremental.recheck();
+      } catch { /* Re-read through the full verifier. */ }
+      if (!unchanged) {
+        incremental.invalidate('evidence-changed-during-verification');
+        return verifyProject(configPath, appRoot);
       }
     }
     if (changed.size > 0) return report(2, config, steps, `Inputs changed during verification: ${JSON.stringify([...changed].sort())}`, links, version);

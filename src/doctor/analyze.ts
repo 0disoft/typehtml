@@ -475,7 +475,7 @@ async function readStableDocument(
     return null;
   }
   const { html, size, sha256: artifactHash } = source;
-  state.onInput?.(source.path, artifactHash);
+  state.onInput?.(source.path, artifactHash, source.requestedPath);
   state.totalBytes += size;
   if (state.totalBytes > MAX_TOTAL_DOCUMENT_BYTES) {
     state.executionErrors.push(`selected documents exceed ${MAX_TOTAL_DOCUMENT_BYTES} bytes in total`);
@@ -501,7 +501,7 @@ async function readStableDocument(
     state.executionErrors.push(`${document.path}: ${error instanceof Error ? error.message : 'cannot reread selected document'}`);
     return null;
   }
-  state.onInput?.(current.path, current.sha256);
+  state.onInput?.(current.path, current.sha256, current.requestedPath);
   if (artifactHash !== current.sha256 ||
       document.captureEvidence !== undefined && current.path !== source.path) {
     cache?.remove(key);

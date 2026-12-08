@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -10,6 +10,7 @@ import { compareFormFiles } from '../src/contract/form-diff.ts';
 import { migrateFormContract } from '../src/contract/migrate-form.ts';
 import { generateFiles } from '../src/generate.ts';
 import { verifyProject } from '../src/verify.ts';
+import { verifyWorkspace } from '../src/verify-workspace.ts';
 
 const origin = 'https://typehtml-v1.invalid';
 const csrf = 'fixture-csrf-value';
@@ -23,11 +24,16 @@ const contract = defineFormContract({ format: 'typehtml-form/2', formId: 'checko
 });
 const validator = z.object({ name: z.string().trim().min(1), items: z.array(z.object({ key: z.string(), qty: z.number() })) });
 const primary = bindContractAction(contract, 'save', { input: validator });
-const preview = bindContractAction(contract, 'preview', { input: validator, output: z.object({ receipt: z.string() }) });
-const native = defineContractFormView(contract, primary, { collectionRows: ({ mode }) => mode === 'initial'
-  ? { items: [{ key: 'first', value: { qty: '1' } }, { key: '둘째', value: { qty: '2' } }] } : {} });
+function makeView(declaration: typeof contract, form: typeof primary) {
+  return defineContractFormView(declaration, form, { collectionRows: ({ mode }) => mode === 'initial'
+    ? { items: [{ key: 'first', value: { qty: '1' } }, { key: '둘째', value: { qty: '2' } }] } : {} });
+}
+const native = makeView(contract, primary);
 
-function fixture() {
+function fixture(declaration = contract) {
+  const primary = bindContractAction(declaration, 'save', { input: validator });
+  const preview = bindContractAction(declaration, 'preview', { input: validator, output: z.object({ receipt: z.string() }) });
+  const native = makeView(declaration, primary);
   const calls: { action: string; input: z.output<typeof validator> }[] = [];
   function post(form: typeof primary | typeof preview) {
     return createSchemaFormHandler(form, {
@@ -37,7 +43,7 @@ function fixture() {
       structuredSubmission: { fields: ['name', 'items[].qty'], values: ['name', 'items[].qty'] },
     });
   }
-  return { calls, save: post(primary), preview: post(preview) };
+  return { calls, view: native.view, binding: native.binding, save: post(primary), preview: post(preview) };
 }
 
 function body(action = 'save', name = 'fixture', keys = ['둘째', 'first']) {
@@ -153,6 +159,34 @@ test('migrates an explicit flat action with its public output and refuses ambigu
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+async function recordCanonicalEvidence(root: string, declaration = contract) {
+  const paired = defineContractBrowserVerification(declaration, { source: 'form.json', baseline: 'baseline.json', outDir: 'generated', scenarios: [
+    { id: 'save-check', actionId: 'save', location: '/done/fixture' }, { id: 'preview-check', actionId: 'preview', location: '/done/fixture' },
+  ] });
+  const app = fixture(declaration);
+  const scenarios = await Promise.all(paired.scenarios.map(async ({ id, action, captureIds, location }) => {
+    const submit = action.id === 'save' ? app.save : app.preview;
+    const initial = (stateId: string) => ({ stateId, request: { method: 'GET', url: origin + '/' },
+      response: new Response(app.view.render(csrf), { headers: { 'content-type': 'text/html' } }),
+    });
+    const post = async (name: string, enhanced: boolean) => ({ request: { method: 'POST', url: origin + action.path }, response: await submit(request(action.path, body(action.id, name), enhanced)) });
+    const invalid = await post(' ', false);
+    const destinationUrl = origin + location;
+    return { id, binding: app.binding, action,
+      native: { initial: initial(captureIds.nativeInitialStateId), invalid: { ...invalid, stateId: captureIds.nativeInvalidStateId }, success: { ...await post('fixture', false), destinationUrl } },
+      enhanced: { initial: initial(captureIds.enhancedInitialStateId), invalid: { ...await post(' ', true), dom: { stateId: captureIds.enhancedDomStateId, url: origin + '/', html: (await invalid.response.clone().text()) } },
+        success: { ...await post('fixture', true), destinationUrl, location },
+      }, hostObservations: { nativeInvalidPosts: 1, nativeSuccessPosts: 1, enhancedInvalidPosts: 1, enhancedSuccessPosts: 1, enhancedSummaryFocused: true },
+    };
+  }));
+  const evidence = await writeBrowserSubmissionEvidence({ format: 'typehtml-browser-submission/4', origin, scenarios, redactFields: ['name', 'items[].qty'] }, {
+    root, directory: join(root, 'captures'), inputs: paired.inputs,
+  });
+  const verify = join(root, 'verify.json');
+  await writeFile(verify, JSON.stringify(paired.config({ doctorConfig: evidence.configPath, browserReport: evidence.reportPath })));
+  return { ...evidence, verify };
+}
+
 test('verify/4 links generated output and actual POST identities for every action', async () => {
   const root = await mkdtemp(join(tmpdir(), 'typehtml-v1-verify-'));
   try {
@@ -164,30 +198,8 @@ test('verify/4 links generated output and actual POST identities for every actio
     expect((await generateFiles(generation)).status).toBe('written');
     expect((await generateFiles({ ...generation, check: true })).status).toBe('current');
     expect((await compareFormFiles(baseline, contractPath, 'v3', 'preview')).status).toBe('compatible');
-    const paired = defineContractBrowserVerification(contract, { source: 'form.json', baseline: 'baseline.json', outDir: 'generated', scenarios: [
-      { id: 'save-check', actionId: 'save', location: '/done/fixture' }, { id: 'preview-check', actionId: 'preview', location: '/done/fixture' },
-    ] });
-    const app = fixture();
-    const scenarios = await Promise.all(paired.scenarios.map(async ({ id, action, captureIds, location }) => {
-      const submit = action.id === 'save' ? app.save : app.preview;
-      const initial = (stateId: string) => ({ stateId, request: { method: 'GET', url: origin + '/' },
-        response: new Response(native.view.render(csrf), { headers: { 'content-type': 'text/html' } }),
-      });
-      const post = async (name: string, enhanced: boolean) => ({ request: { method: 'POST', url: origin + action.path }, response: await submit(request(action.path, body(action.id, name), enhanced)) });
-      const invalid = await post(' ', false);
-      const destinationUrl = origin + location;
-      return { id, binding: native.binding, action,
-        native: { initial: initial(captureIds.nativeInitialStateId), invalid: { ...invalid, stateId: captureIds.nativeInvalidStateId }, success: { ...await post('fixture', false), destinationUrl } },
-        enhanced: { initial: initial(captureIds.enhancedInitialStateId), invalid: { ...await post(' ', true), dom: { stateId: captureIds.enhancedDomStateId, url: origin + '/', html: (await invalid.response.clone().text()) } },
-          success: { ...await post('fixture', true), destinationUrl, location },
-        }, hostObservations: { nativeInvalidPosts: 1, nativeSuccessPosts: 1, enhancedInvalidPosts: 1, enhancedSuccessPosts: 1, enhancedSummaryFocused: true },
-      };
-    }));
-    const evidence = await writeBrowserSubmissionEvidence({ format: 'typehtml-browser-submission/4', origin, scenarios, redactFields: ['name', 'items[].qty'] }, {
-      root, directory: join(root, 'captures'), inputs: paired.inputs,
-    });
-    const verify = join(root, 'verify.json');
-    await writeFile(verify, JSON.stringify(paired.config({ doctorConfig: evidence.configPath, browserReport: evidence.reportPath })));
+    const evidence = await recordCanonicalEvidence(root);
+    const { verify } = evidence;
     const checked = await verifyProject(verify);
     if (checked.exitCode !== 0) throw new Error(JSON.stringify({ error: checked.error, links: checked.links?.filter(link => link.status !== 'verified').map(({ actionId, stateId, reason }) => ({ actionId, stateId, reason })),
       steps: checked.steps.map(step => ({ kind: step.kind, exit: step.exitCode,
@@ -206,3 +218,87 @@ test('verify/4 links generated output and actual POST identities for every actio
     expect((await verifyProject(verify)).exitCode).toBe(2);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test('incremental verification matches full gates and only reuses unchanged action dependencies', async () => {
+  const workspace = await mkdtemp(join(tmpdir(), 'typehtml-incremental-'));
+  try {
+    const root = join(workspace, 'app');
+    await mkdir(join(root, 'runtime'), { recursive: true });
+    const config = join(workspace, 'workspace.json');
+    const options = { checkpoint: join(workspace, 'checkpoint.json'), environment: 'fixture-environment' };
+    const common = join(workspace, 'shared-hooks.mjs');
+    const app = join(root, 'runtime', 'host.mjs');
+    await writeFile(common, '// shared hooks');
+    await writeFile(app, '// application hooks');
+    await writeFile(config, JSON.stringify({
+      format: 'typehtml-verify-workspace/2', sharedInputs: ['shared-hooks.mjs'],
+      projects: [{ id: 'app', root: 'app', config: 'verify.json', runtimeInputs: ['runtime'] }],
+    }));
+    const contractPath = join(root, 'form.json');
+    const baseline = join(root, 'baseline.json');
+    async function materialize(declaration: typeof contract) {
+      await writeFile(contractPath, JSON.stringify(declaration.definition));
+      await writeFile(baseline, JSON.stringify(declaration.definition));
+      await generateFiles({ contractPath, outDir: join(root, 'generated'), rootDir: root });
+      await rm(join(root, 'captures'), { recursive: true, force: true });
+      return recordCanonicalEvidence(root, declaration);
+    }
+    async function gate() {
+      const actual = await verifyWorkspace(config, options);
+      const { incremental, ...fullShape } = actual;
+      const full = await verifyWorkspace(config);
+      expect(JSON.parse(JSON.stringify(fullShape))).toEqual(JSON.parse(JSON.stringify(full)));
+      return actual;
+    }
+    await materialize(contract);
+    const cold = await gate();
+    expect(cold).toMatchObject({ exitCode: 0, incremental: { checkpoint: 'written', fallback: 'checkpoint-missing', projects: [{ mode: 'full' }] } });
+    const warm = await gate();
+    expect(warm.incremental?.projects[0]?.reused).toEqual({ doctor: true, comparisons: ['action-1', 'action-2'], scenarios: ['save-check', 'preview-check'] });
+
+    // Keep the accepted baseline in sync for this controlled fixture so a
+    // comparison finding does not obscure verification of the proof selection.
+    const narrowedOutput = defineFormContract({ ...contract.definition, actions: {
+      ...contract.definition.actions, save: { ...contract.definition.actions.save, output: {
+        ...output, properties: { receipt: { type: 'string', maxLength: 12 } },
+      } },
+    } });
+    expect(narrowedOutput.actions.preview.contractSha256).toBe(contract.actions.preview.contractSha256);
+    expect(narrowedOutput.actions.save.contractSha256).not.toBe(contract.actions.save.contractSha256);
+    await materialize(narrowedOutput);
+    const single = await gate();
+    expect(single.exitCode).toBe(0);
+    expect(single.incremental?.projects[0]?.reused).toEqual({ doctor: false, comparisons: ['action-1'], scenarios: ['preview-check'] });
+
+    const sharedField = defineFormContract({ ...narrowedOutput.definition, fields: {
+      name: { ...contract.definition.fields.name, maxLength: 40 },
+    } });
+    const evidence = await materialize(sharedField);
+    const allActions = await gate();
+    expect(allActions.exitCode).toBe(0);
+    expect(allActions.incremental?.projects[0]?.reused).toEqual({ doctor: false, comparisons: [], scenarios: [] });
+
+    const previousCheckpoint = await readFile(options.checkpoint);
+    const validEvidence = await readFile(evidence.reportPath, 'utf8');
+    await writeFile(evidence.reportPath, validEvidence.replace(sharedField.actions.save.contractSha256, 'b'.repeat(64)));
+    const invalid = await gate();
+    expect(invalid).toMatchObject({ exitCode: 2, incremental: { checkpoint: 'unchanged' } });
+    expect(JSON.stringify(invalid)).toContain('browser-contract-action-mismatch');
+    expect(await readFile(options.checkpoint)).toEqual(previousCheckpoint);
+    await writeFile(evidence.reportPath, validEvidence);
+
+    await writeFile(join(root, 'runtime', 'added.mjs'), '// new input under a declared directory');
+    expect((await gate()).incremental?.projects[0]).toMatchObject({ mode: 'full', fallback: 'runtime-inputs-changed' });
+    await writeFile(common, '// changed shared hooks');
+    expect((await gate()).incremental).toMatchObject({ fallback: 'shared-inputs-changed', projects: [{ mode: 'full' }] });
+    const environmentChanged = await verifyWorkspace(config, { ...options, environment: 'another-runner' });
+    expect(environmentChanged.incremental).toMatchObject({ fallback: 'environment-changed', projects: [{ mode: 'full' }] });
+    await rm(common);
+    expect((await gate()).incremental).toMatchObject({ fallback: 'shared-inputs-unavailable', checkpoint: 'unavailable', projects: [{ mode: 'full' }] });
+    await writeFile(common, '// changed shared hooks');
+
+    await writeFile(options.checkpoint, '{"unrelated":true}');
+    expect((await gate()).incremental).toMatchObject({ fallback: 'checkpoint-unavailable', checkpoint: 'unavailable', projects: [{ mode: 'full' }] });
+    expect(await readFile(options.checkpoint, 'utf8')).toBe('{"unrelated":true}');
+  } finally { await rm(workspace, { recursive: true, force: true }); }
+}, 60_000);

@@ -84,8 +84,9 @@ export function verifyConfigVersion(value: JsonValue): VerifyConfigVersion {
 }
 
 export function parseVerifyWorkspaceConfig(value: JsonValue) {
-  const config = object(value, '$', ['format', 'concurrency', 'projects']);
-  if (config.format !== 'typehtml-verify-workspace/1') throw new TypeError('unsupported verify workspace config format');
+  const incremental = value !== null && typeof value === 'object' && !Array.isArray(value) && value.format === 'typehtml-verify-workspace/2';
+  const config = object(value, '$', incremental ? ['format', 'concurrency', 'projects', 'sharedInputs'] : ['format', 'concurrency', 'projects']);
+  if (!incremental && config.format !== 'typehtml-verify-workspace/1') throw new TypeError('unsupported verify workspace config format');
   const concurrency = config.concurrency === undefined ? 2 : config.concurrency;
   if (typeof concurrency !== 'number' || !Number.isInteger(concurrency) || concurrency < 1 || concurrency > 8) {
     throw new TypeError('$.concurrency must be an integer from 1 to 8');
@@ -95,16 +96,30 @@ export function parseVerifyWorkspaceConfig(value: JsonValue) {
     if (posix.isAbsolute(path) || win32.parse(path).root !== '') throw new TypeError(`${location} must be relative`);
     return path;
   }
+  function inputs(value: JsonValue | undefined, location: string) {
+    if (value === undefined) return;
+    if (!Array.isArray(value) || value.length > 128) throw new TypeError(`${location} must contain at most 128 paths`);
+    const paths = value.map((entry, index) => {
+      const path = relativePath(entry, `${location}[${index}]`);
+      if (path.length > 512 || /[\\:\x00-\x1f\x7f]/u.test(path) || path.split('/').some(part => !part || part === '.' || part === '..')) {
+        throw new TypeError(`${location} must contain normalized relative paths with forward slashes`);
+      }
+      return path;
+    });
+    if (new Set(paths).size !== paths.length) throw new TypeError(`${location} must contain unique paths`);
+    return paths;
+  }
   const ids = new Set<string>();
   const projects = list(config.projects, '$.projects');
   if (projects.length > 32) throw new TypeError('$.projects must contain at most 32 projects');
-  return { concurrency, projects: projects.map((value, index) => {
+  return { concurrency, sharedInputs: inputs(config.sharedInputs, '$.sharedInputs'), projects: projects.map((value, index) => {
     const path = `$.projects[${index}]`;
-    const project = object(value, path, ['id', 'root', 'config']);
+    const project = object(value, path, incremental ? ['id', 'root', 'config', 'runtimeInputs'] : ['id', 'root', 'config']);
     const id = text(project.id, `${path}.id`);
     if (!CAPTURE_STATE_ID.test(id) || ids.has(id.toLowerCase())) throw new TypeError(`${path}.id must be a unique project ID`);
     ids.add(id.toLowerCase());
-    return { id, root: relativePath(project.root, `${path}.root`), config: relativePath(project.config, `${path}.config`) };
+    return { id, root: relativePath(project.root, `${path}.root`), config: relativePath(project.config, `${path}.config`),
+      runtimeInputs: inputs(project.runtimeInputs, `${path}.runtimeInputs`) };
   }) };
 }
 

@@ -829,6 +829,68 @@ projects run even when one fails. CI uses the same precedence as single-app
 verification, from highest to lowest — error (2), failed (1), incomplete (3),
 passed (0).
 
+### Incremental workspace verification
+
+Use `typehtml-verify-workspace/2` to declare the application inputs that can
+affect browser evidence outside the verify config. Existing `typehtml-verify/4`
+project configs and browser evidence keep their formats.
+
+```json
+{
+  "format": "typehtml-verify-workspace/2",
+  "sharedInputs": ["packages/form-hooks", "package-lock.json"],
+  "projects": [
+    {
+      "id": "checkout",
+      "root": "apps/checkout",
+      "config": "verify.json",
+      "runtimeInputs": ["src", "browser-probe.ts", "package.json"]
+    }
+  ]
+}
+```
+
+List shared hooks and lockfiles under `sharedInputs`. Under each project's
+`runtimeInputs`, list its validators, server and client code, templates, and
+fixture runner inputs. Paths are relative to the workspace and project roots
+respectively. A directory includes its files recursively, including additions
+and deletions. Use an empty array only when there are no additional inputs in
+that scope. Omitting a list or encountering an unreadable, redirected, or
+oversized input runs full verification at that scope. Keep the checkpoint and
+generated evidence outside the tracked runtime directories.
+
+```sh
+mkdir -p .typehtml
+typehtml verify --workspace verify.workspace.json --incremental .typehtml/verify-checkpoint.json --environment ci-image-v1 --format text
+```
+
+Keep the checkpoint in a trusted CI cache keyed to the checkout. It stores
+successful analysis and file fingerprints, including resolved paths and
+Doctor results. Use an environment key that identifies the runner image,
+browser build and runtime settings relevant to the probe. TypeHTML also
+includes its version, runtime version, OS and architecture automatically.
+Keep secrets out of the environment key.
+
+The first successful run writes a checkpoint. Later runs always read the
+current manifests and verify generation and provenance links. A comparison
+is reused only with the same action semantics on both sides. A browser
+scenario is reused only with the same observed action, capture, destination,
+and verified links. Doctor analysis is reused as a unit only when its input
+paths and bytes match. Changes to shared form HTML or projections rerun that
+Doctor analysis. A shared field change also invalidates the affected form's
+action hashes, so all of its scenarios are checked against current evidence.
+
+An environment change, incompatible checkpoint, or workspace change starts a
+full run. A change to one project's runtime inputs reruns that project. Failing
+or incomplete verification preserves the previous successful checkpoint.
+The workspace report's `incremental.projects[].reused` records comparison
+IDs, the Doctor analysis, and scenario IDs. Exit codes and individual project
+reports match full mode. Use the command without the two incremental flags
+to run both modes side by side or return to full verification. Run the
+application's browser fixture to produce evidence after changing its runtime
+or action contract. This command checks saved evidence without launching
+a browser.
+
 ### Read verification failures in CI
 
 ```sh

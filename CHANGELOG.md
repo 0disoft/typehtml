@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.2.0 — Incremental workspace verification
+
+- Opt in to a CI checkpoint for `verify/4` projects. Unchanged actions can
+  reuse comparison and browser evidence checks, and exact Doctor inputs can
+  reuse analysis. Generated artifacts and current contract links are checked
+  on every run.
+- Workspace config, toolchain or tracked host changes fall back to full
+  verification at the affected scope. Both report formats show which checks
+  were reused. [Incremental verification](docs/DEVELOPER_TOOLS.md#incremental-workspace-verification)
+- Clean up each validated action projection when publishing a new local
+  generation so repeat generation succeeds after a contract edit.
+
 ## 1.1.0 — Shared action routes and recovery after row reordering
 
 - Canonical form actions can share a POST path. The contract router reads the

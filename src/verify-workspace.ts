@@ -5,15 +5,31 @@ import { decodeStrictJson, readBoundedJsonBytes } from './contract/strict-json.t
 import { withinRoot } from './doctor/config.ts';
 import { parseVerifyWorkspaceConfig } from './verify-config.ts';
 import { aggregateVerifyExit, type ExitCode, verifyProject, verifyStatuses } from './verify.ts';
+import {
+  environmentFingerprint, fingerprintRuntimeInputs, readCheckpoint, VerificationCheckpoint, writeCheckpoint,
+  type ProjectCheckpoint,
+} from './verify-checkpoint.ts';
 
 type ProjectResult = { id: string; root: string } & (
   { exitCode: ExitCode; report: Awaited<ReturnType<typeof verifyProject>> } | { exitCode: 2; error: string }
 );
 type ConfigInput = { path: string; sha256?: string };
+interface IncrementalProject {
+  readonly id: string;
+  readonly mode: 'full' | 'partial';
+  readonly fallback?: string;
+  readonly reused: { readonly doctor: boolean; readonly comparisons: readonly string[]; readonly scenarios: readonly string[] };
+}
+interface IncrementalReport {
+  readonly checkpoint: 'written' | 'unchanged' | 'unavailable';
+  readonly fallback?: string;
+  readonly projects: readonly IncrementalProject[];
+}
+export interface VerifyWorkspaceIncrementalOptions { readonly checkpoint: string; readonly environment: string }
 
-function report(exitCode: ExitCode, config: ConfigInput, projects: ProjectResult[], error?: string) {
+function report(exitCode: ExitCode, config: ConfigInput, projects: ProjectResult[], error?: string, incremental?: IncrementalReport) {
   return { format: 'typehtml-verify-workspace-report/1' as const, status: verifyStatuses[exitCode], exitCode, config, projects,
-    ...(error === undefined ? {} : { error }) };
+    ...(error === undefined ? {} : { error }), ...(incremental === undefined ? {} : { incremental }) };
 }
 
 export type VerifyWorkspaceReport = ReturnType<typeof report>;
@@ -22,14 +38,42 @@ export function verifyWorkspaceUsageError() {
   return report(2, { path: '<cli>' }, [], 'usage: typehtml verify --workspace <file>');
 }
 
-export async function verifyWorkspace(configPath: string) {
+function selection(id: string, state?: VerificationCheckpoint, fallback?: string): IncrementalProject {
+  const reused = state?.reused ?? { doctor: false, comparisons: [], scenarios: [] };
+  const reason = fallback ?? state?.fallback;
+  return { id, mode: reused.doctor || reused.comparisons.length > 0 || reused.scenarios.length > 0 ? 'partial' : 'full',
+    ...(reason === undefined ? {} : { fallback: reason }), reused };
+}
+
+async function workspaceConfigUnchanged(path: string, expected: { path: string; sha256: string }) {
+  try {
+    return await realpath(resolve(path)) === expected.path &&
+      sourceSha256(await readBoundedJsonBytes(expected.path)) === expected.sha256;
+  } catch { return false; }
+}
+
+export async function verifyWorkspace(configPath: string, options?: VerifyWorkspaceIncrementalOptions): Promise<VerifyWorkspaceReport> {
   const config: ConfigInput = { path: resolve(configPath) };
   try {
     config.path = await realpath(config.path);
     const bytes = await readBoundedJsonBytes(config.path);
     config.sha256 = sourceSha256(bytes);
-    const { projects, concurrency } = parseVerifyWorkspaceConfig(decodeStrictJson(bytes));
+    const { projects, concurrency, sharedInputs } = parseVerifyWorkspaceConfig(decodeStrictJson(bytes));
     const workspaceRoot = dirname(config.path);
+    const environment = options === undefined ? undefined : environmentFingerprint(options.environment);
+    const saved = options === undefined ? undefined : await readCheckpoint(options.checkpoint);
+    const shared = options === undefined ? undefined : await fingerprintRuntimeInputs(workspaceRoot, sharedInputs);
+    const fallback = options === undefined ? undefined
+      : shared === undefined ? 'shared-inputs-unavailable'
+      : saved?.state === 'unavailable' ? 'checkpoint-unavailable'
+      : saved?.value === undefined ? 'checkpoint-missing'
+      : saved.value.environment !== environment ? 'environment-changed'
+      : saved.value.workspace !== config.sha256 ? 'workspace-config-changed'
+      : saved.value.shared !== shared ? 'shared-inputs-changed' : undefined;
+    const previous = fallback === undefined ? saved?.value?.projects : undefined;
+    const recording = options !== undefined && shared !== undefined && saved?.state !== 'unavailable';
+    const next: Record<string, ProjectCheckpoint> = Object.create(null);
+    const selections: IncrementalProject[] = [];
     const results: ProjectResult[] = new Array(projects.length);
     let pending = 0;
     async function worker() {
@@ -40,15 +84,40 @@ export async function verifyWorkspace(configPath: string) {
         try {
           const contained = withinRoot(workspaceRoot, root, 'the workspace root');
           root = withinRoot(workspaceRoot, await realpath(contained), 'the workspace root');
-          const result = await verifyProject(resolve(root, project.config), root);
+          const runtime = recording ? await fingerprintRuntimeInputs(root, project.runtimeInputs) : undefined;
+          const checkpoint = runtime === undefined ? undefined : new VerificationCheckpoint(root, runtime, previous?.[project.id]);
+          const projectConfig = resolve(root, project.config);
+          let result = await verifyProject(projectConfig, root, checkpoint);
+          if (checkpoint !== undefined && await fingerprintRuntimeInputs(root, project.runtimeInputs) !== runtime) {
+            checkpoint.invalidate('runtime-inputs-changed-during-verification');
+            result = await verifyProject(projectConfig, root);
+          }
+          if (options !== undefined) {
+            selections[index] = selection(project.id, checkpoint, checkpoint === undefined ? fallback ?? 'runtime-inputs-unavailable' : undefined);
+            const snapshot = checkpoint?.snapshot();
+            if (result.exitCode === 0 && snapshot !== undefined) next[project.id] = snapshot;
+          }
           results[index] = { id: project.id, root, exitCode: result.exitCode, report: result };
         } catch (error) {
           results[index] = { id: project.id, root, exitCode: 2, error: error instanceof Error ? error.message : 'project verification failed' };
+          if (options !== undefined) selections[index] = selection(project.id, undefined, 'project-unavailable');
         }
       }
     }
     await Promise.all(Array.from({ length: Math.min(concurrency, projects.length) }, worker));
-    return report(aggregateVerifyExit(results.map(({ exitCode }) => exitCode)), config, results);
+    const exitCode = aggregateVerifyExit(results.map(({ exitCode }) => exitCode));
+    if (options === undefined) return report(exitCode, config, results);
+    if (recording && (!await workspaceConfigUnchanged(configPath, { path: config.path, sha256: config.sha256 }) ||
+        await fingerprintRuntimeInputs(workspaceRoot, sharedInputs) !== shared)) {
+      const full = await verifyWorkspace(configPath);
+      return { ...full, incremental: { checkpoint: 'unchanged', fallback: 'workspace-inputs-changed-during-verification',
+        projects: full.projects.map(({ id }) => selection(id)) } };
+    }
+    let checkpoint: IncrementalReport['checkpoint'] = recording ? 'unchanged' : 'unavailable';
+    if (exitCode === 0 && recording && Object.keys(next).length > 0 && saved !== undefined && environment !== undefined && shared !== undefined) {
+      checkpoint = await writeCheckpoint(saved, { workspace: config.sha256, environment, shared, projects: next }) ? 'written' : 'unavailable';
+    }
+    return report(exitCode, config, results, undefined, { checkpoint, ...(fallback === undefined ? {} : { fallback }), projects: selections });
   } catch (error) {
     return report(2, config, [], error instanceof Error ? error.message : 'workspace verification failed');
   }

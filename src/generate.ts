@@ -86,6 +86,7 @@ export async function generateFiles(
     throw new Error('generated output resolves into an immutable design snapshot');
   }
   let exists = true;
+  let previousFiles: string[] = [];
   try {
     if (!(await lstat(outDir)).isDirectory() || (await lstat(outDir)).isSymbolicLink()) {
       throw new Error('generated output must be a dedicated real directory');
@@ -103,6 +104,7 @@ export async function generateFiles(
     if (managed.some(entry => !entry)) {
       throw new Error('generated output contains unrelated files; choose a dedicated directory');
     }
+    previousFiles = entries.map(({ name }) => name);
   } catch (error) {
     if (!isMissing(error)) throw error;
     exists = false;
@@ -116,9 +118,9 @@ export async function generateFiles(
       throw new Error('authoritative contract changed during generation; retry');
     }
     await replaceGeneratedDirectory(stage, outDir, exists ? backup : undefined);
-    if (exists) await removeGeneratedDirectory(backup);
+    if (exists) await removeGeneratedDirectory(backup, previousFiles);
   } catch (error) {
-    try { await removeGeneratedDirectory(stage); }
+    try { await removeGeneratedDirectory(stage, artifacts.files.keys()); }
     catch (cleanup) {
       throw new AggregateError([error, cleanup],
         `${errorMessage(error)}. Could not remove staging directory ${stage} (${errorMessage(cleanup)})`, { cause: error });
@@ -157,7 +159,7 @@ function isContained(relativePath: string): boolean {
   return relativePath !== '..' && !relativePath.startsWith(`..${sep}`) && !isAbsolute(relativePath);
 }
 
-async function removeGeneratedDirectory(path: string): Promise<void> {
-  for (const file of FILES) await rm(resolve(path, file), { force: true });
+async function removeGeneratedDirectory(path: string, files: Iterable<string>): Promise<void> {
+  for (const file of files) await rm(resolve(path, file), { force: true });
   try { await rmdir(path); } catch (error) { if (!isMissing(error)) throw error; }
 }

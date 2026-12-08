@@ -275,6 +275,7 @@ async function compareV5(before: DeclaredForm, after: DeclaredForm, comparison: 
 
 type DetailedComparison = FormDiffV2 | FormDiffV3 | Promise<FormDiffV4> | Promise<FormDiffV5>;
 
+function compareDeclared(before: DeclaredForm, after: DeclaredForm, version: 'v2' | 'v3'): FormDiffV2 | FormDiffV3;
 function compareDeclared(before: DeclaredForm, after: DeclaredForm, version: Exclude<ComparisonProfile, 'v1'>): DetailedComparison;
 function compareDeclared(before: DeclaredForm, after: DeclaredForm, version: ComparisonProfile): FormDiffV1 | DetailedComparison;
 function compareDeclared(before: DeclaredForm, after: DeclaredForm, version: ComparisonProfile): FormDiffV1 | DetailedComparison {
@@ -299,19 +300,29 @@ export async function compareFormFiles(beforePath: string, afterPath: string, ve
   return compareDeclared(before, after, version);
 }
 
+export type IncrementalComparison = FormDiffV2 | FormDiffV3;
+
 export async function inspectFormComparison(beforePath: string, afterPath: string, onInput: InputDigestSink, profile: Exclude<ComparisonProfile, 'v1'> = 'v2',
   snapshots?: ContractSnapshotCache, actionId?: string,
+  reuse?: (inputs: readonly string[], compute: () => IncrementalComparison) => IncrementalComparison,
 ) {
   const [before, after] = await Promise.allSettled([
     readDeclaredForm(beforePath, onInput, snapshots, actionId), readDeclaredForm(afterPath, onInput, snapshots, actionId),
   ]);
   if (before.status === 'rejected') throw before.reason;
   if (after.status === 'rejected') throw after.reason;
-  return { report: await compareDeclared(before.value, after.value, profile),
+  const { value: left } = before;
+  const { value: right } = after;
+  const report = reuse !== undefined && (profile === 'v2' || profile === 'v3') && left.identity !== undefined && right.identity !== undefined
+    ? reuse([profile, left.identity.contractSha256, right.identity.contractSha256, String(left.source.sha256 === right.source.sha256)],
+      () => compareDeclared(left, right, profile))
+    : await compareDeclared(left, right, profile);
+  return { report,
     after: { ...after.value.source, actionId: after.value.id, actionPath: after.value.path,
       ...(after.value.identity === undefined ? {} : { formId: after.value.identity.formId }),
     } };
 }
+
 
 export function formDiffFailsGate(
   report: FormDiffV1 | FormDiffV2 | FormDiffV3 | FormDiffV4 | FormDiffV5, gate?: 'breaking' | 'any-risk',

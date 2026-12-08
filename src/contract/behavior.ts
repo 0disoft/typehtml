@@ -5,7 +5,7 @@ import { canonicalJson } from './canonical-json.ts';
 export const BEHAVIOR_DIGEST_PROFILE = 'boundary-behavior/1';
 
 export type InputDigest = Readonly<{ path: string; sha256: string }>;
-export type InputDigestSink = (path: string, sha256: string) => void;
+export type InputDigestSink = (path: string, sha256: string, requestedPath?: string) => void;
 
 /** Fields included in boundary-behavior/1, in the order documented by v0.5. */
 export const BEHAVIOR_FIELDS = Object.freeze([
