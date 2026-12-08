@@ -199,7 +199,7 @@ function addComparisons(before: DeclaredForm, after: DeclaredForm, version: Comp
     if (!equal(before.output, after.output)) {
       add('/output', 'unknown', 'The declared public output changed.');
       if (canonicalOutput(before.output) && canonicalOutput(after.output)) {
-        const outputChanges = describeOutputChanges(before.output, after.output, equal, pointer);
+        const outputChanges = describeOutputChanges(before.output, after.output);
         if (outputChanges.length > 0) changes[changes.length - 1] = { ...changes[changes.length - 1]!, outputChanges };
       }
     }

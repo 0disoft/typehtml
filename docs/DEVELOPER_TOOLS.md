@@ -4,6 +4,33 @@ These additive `0.1.0-alpha.8` tools preserve the existing native form handler,
 validation order, 422 HTML errors, and 303 success redirects. They run on Node.js
 22+ and Bun 1.4+; the optional editor extension has its own installation.
 
+## Exercise an existing output consumer
+
+Run this optional fixture in the consumer's own test or CI process. Load the
+baseline and candidate with `defineFormContract`, and supply the deployed
+consumer's Standard Schema parser and handler. Use synthetic, public values.
+
+```ts
+import { runFormOutputConsumerFixture } from '@0disoft/typehtml/testing';
+
+const report = await runFormOutputConsumerFixture({
+  baseline, candidate, actionId: 'submit',
+  samples: [{ id: 'new-maximum', output: { amount: 401 } }],
+  consumer: { schema: legacyReceiptSchema, consume: renderLegacyReceipt },
+});
+console.log(JSON.stringify(report));
+if (report.evidence !== 'passed') process.exitCode = 1;
+```
+
+The fixture validates each sample with the candidate's declared output schema,
+then runs the old parser and passes its validated value to the consumer. The
+report includes both action digests, the declared differences and a status for
+each sample. It omits sample values, parser issue text and exception messages.
+An empty sample list, an invalid candidate sample or an opaque candidate leaves
+evidence unknown unless a consumer failure was observed. A passing sample list
+covers those values only. Changes and opaque outputs retain an unknown
+declaration result, and existing CLI comparison gates keep their behavior.
+
 ## Check field names in TypeScript
 
 Use `createFormHelpers` with an inline `defineForm` or `defineSchemaForm` result.

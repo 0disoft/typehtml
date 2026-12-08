@@ -15,3 +15,5 @@ export type { BrowserSubmissionReport, BrowserSubmissionScenario, BrowserSubmiss
 export type { BrowserSubmissionReportV3, BrowserSubmissionReportV4, BrowserSubmissionMatrixReport, BrowserEvidenceEngine, BrowserSubmissionPair, BrowserSubmissionHostObservations } from './browser-pair-report.ts';
 export { composeNativeFormVerification, defineNativeFormVerification, definePairedBrowserVerification,
   type NativeFormVerificationOptions, type NativeFormVerificationPlan, type NativeVerificationEvidence } from './native-verification.ts';
+export { runFormOutputConsumerFixture, type FormOutputConsumerFixture,
+  type FormOutputConsumerReport, type FormOutputConsumerSampleStatus } from './output-consumer.ts';

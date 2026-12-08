@@ -1,5 +1,6 @@
 import type { FormContractAction } from '../form/contract.ts';
 import type { FieldSchema } from './types.ts';
+import { canonicalJson } from './canonical-json.ts';
 
 type DetailValue = null | string | number | boolean | readonly string[] | readonly number[] | FieldSchema;
 export interface OutputChangeDetail {
@@ -9,9 +10,8 @@ export interface OutputChangeDetail {
   readonly constraint?: 'widened' | 'narrowed';
 }
 
-/** Describe declarations only. Host projections and downstream consumers remain outside the comparison. */
-export function describeOutputChanges(before: FormContractAction['output'], after: FormContractAction['output'],
-  equal: (before: unknown, after: unknown) => boolean, pointer: (name: string) => string): OutputChangeDetail[] {
+/** Describe declarations only. These changes make no claim about consumer behavior. */
+export function describeOutputChanges(before: FormContractAction['output'], after: FormContractAction['output']): OutputChangeDetail[] {
   if (before === 'opaque' || after === 'opaque') {
     return before === after ? [] : [{ path: '/output', before: before === 'opaque' ? 'opaque' : 'declared', after: after === 'opaque' ? 'opaque' : 'declared' }];
   }
@@ -20,7 +20,7 @@ export function describeOutputChanges(before: FormContractAction['output'], afte
   const requiredBefore = new Set(before.required);
   const requiredAfter = new Set(after.required);
   for (const name of names) {
-    const path = `/output/properties/${pointer(name)}`;
+    const path = `/output/properties/${name.replaceAll('~', '~0').replaceAll('/', '~1')}`;
     const previous = before.properties[name];
     const next = after.properties[name];
     if (previous === undefined || next === undefined) {
@@ -32,7 +32,7 @@ export function describeOutputChanges(before: FormContractAction['output'], afte
     if (wasRequired !== isRequired) changes.push({ path, before: wasRequired ? 'required' : 'optional', after: isRequired ? 'required' : 'optional' });
 
     function detail(keyword: string, left: DetailValue, right: DetailValue) {
-      if (!equal(left, right)) changes.push({ path: `${path}/${keyword}`, before: left, after: right });
+      if (left !== right && canonicalJson(left) !== canonicalJson(right)) changes.push({ path: `${path}/${keyword}`, before: left, after: right });
     }
     function bound(keyword: string, left: number | undefined, right: number | undefined, lower: boolean) {
       if (left === right) return;
