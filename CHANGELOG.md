@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.4.0 — Decoded contract types and shared form feedback
+
+- Derive `DecodedContractInput` from canonical declarations. Use the optional
+  `validateDecoded` callback to validate or transform the decoder's result.
+  Existing Standard Schema bindings and generated artifacts remain compatible.
+- Use `captureFormFeedback` from the browser, React or Svelte entry point to
+  derive a safe value patch, field errors and summary links. The DOM helper
+  applies the same plan. Edits made while a request is pending are preserved.
+- Provide public row and submitter attributes and Playwright evidence helpers.
+  Canonical action comparison caches use action hashes, and output changes
+  report exact declaration paths and values under the existing strict policy.
+
 ## 1.2.0 — Incremental workspace verification
 
 - Opt in to a CI checkpoint for `verify/4` projects. Unchanged actions can
