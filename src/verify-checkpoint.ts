@@ -4,6 +4,7 @@ import { basename, dirname, relative, resolve } from 'node:path';
 import { sourceSha256, type InputDigest } from './contract/behavior.ts';
 import { decodeStrictJson, readBoundedJsonBytes, type JsonValue } from './contract/strict-json.ts';
 import { withinRoot, type VerifiedProjection } from './doctor/config.ts';
+import { IncrementalBindings, validDoctorBindings, type SavedDoctorBinding } from './doctor/incremental.ts';
 import type { DoctorEvidenceReport } from './doctor/types.ts';
 import type { IncrementalComparison } from './contract/form-diff.ts';
 import { VERSION } from './version.ts';
@@ -61,6 +62,7 @@ export interface DoctorCheckpoint {
   readonly files: readonly ObservedVerifyInput[];
   readonly report: DoctorEvidenceReport;
   readonly projections: readonly VerifiedProjection[];
+  readonly bindings?: readonly SavedDoctorBinding[];
 }
 interface BrowserEntry { readonly id: string; readonly digest: string }
 export interface ProjectCheckpoint {
@@ -100,6 +102,7 @@ function validDoctor(value: JsonValue): boolean {
       const file = object(value);
       return typeof file?.path === 'string' && typeof file.requestedPath === 'string' && hash(file.sha256);
     })
+    && (entry?.bindings === undefined || validDoctorBindings(entry.bindings))
     && projections !== undefined && projections.every(value => {
       const projection = object(value);
       const source = object(projection?.source);
@@ -155,8 +158,17 @@ export async function writeCheckpoint(previous: CheckpointFile, checkpoint: Chec
   if (previous.state === 'unavailable') return false;
   const temporary = resolve(dirname(previous.file), `.typehtml-verify-${randomUUID()}.tmp`);
   try {
-    const payload = JSON.stringify({ format: FORMAT, checksum: fingerprint(checkpoint), checkpoint });
-    if (Buffer.byteLength(payload) > MAX_CHECKPOINT_BYTES) return false;
+    const encode = (checkpoint: Checkpoint) => JSON.stringify({ format: FORMAT, checksum: fingerprint(checkpoint), checkpoint });
+    let payload = encode(checkpoint);
+    if (Buffer.byteLength(payload) > MAX_CHECKPOINT_BYTES) {
+      const projects = Object.fromEntries(Object.entries(checkpoint.projects).map(([id, project]) => {
+        if (project.doctor?.bindings === undefined) return [id, project];
+        const { bindings, ...doctor } = project.doctor;
+        return [id, { ...project, doctor }];
+      }));
+      payload = encode({ ...checkpoint, projects });
+      if (Buffer.byteLength(payload) > MAX_CHECKPOINT_BYTES) return false;
+    }
     await writeFile(temporary, payload, { flag: 'wx', mode: 0o600 });
     const current = await readCheckpoint(previous.file);
     if (current.state !== previous.state || current.bytesHash !== previous.bytesHash) return false;
@@ -174,7 +186,8 @@ export class VerificationCheckpoint {
   private prior?: ProjectCheckpoint;
   private config?: string;
   private doctor?: DoctorCheckpoint;
-  private reusedDoctor?: DoctorCheckpoint;
+  private reusedDoctorInputs?: readonly ObservedVerifyInput[];
+  doctorBindingsReused = 0;
   private readonly comparisons: ComparisonEntry[] = [];
   private readonly browser: BrowserEntry[] = [];
   readonly reused = { doctor: false, comparisons: [] as string[], scenarios: [] as string[] };
@@ -215,23 +228,36 @@ export class VerificationCheckpoint {
 
   async reuseDoctor(): Promise<DoctorCheckpoint | undefined> {
     if (this.prior?.doctor === undefined || !await this.matches(this.prior.doctor.files)) return;
-    this.reusedDoctor = this.doctor = this.prior.doctor;
+    this.doctor = this.prior.doctor;
+    this.reusedDoctorInputs = this.doctor.files;
     this.reused.doctor = true;
     return this.doctor;
   }
 
-  recordDoctor(report: DoctorEvidenceReport, projections: readonly VerifiedProjection[], files: readonly ObservedVerifyInput[]) {
-    if (report.exitCode === 0 && !report.analysisTruncated && !report.findingsTruncated && files.length > 0 && files.length <= MAX_TRACKED_ENTRIES &&
-        report.states.every(({ capture }) => capture?.status === 'verified') &&
-        report.actionCoverage.every(({ status }) => status === 'verified')) this.doctor = { report, projections, files };
+  doctorBindings() {
+    return new IncrementalBindings(this.prior?.doctor?.bindings);
   }
 
-  async recheck() { return this.reusedDoctor === undefined || await this.matches(this.reusedDoctor.files); }
+  recordDoctor(report: DoctorEvidenceReport, projections: readonly VerifiedProjection[], files: readonly ObservedVerifyInput[],
+    trace: IncrementalBindings,
+  ) {
+    this.doctorBindingsReused = trace.reused;
+    if (trace.reused > 0) this.reusedDoctorInputs = files;
+    if (report.exitCode === 0 && !report.analysisTruncated && !report.findingsTruncated && files.length > 0 && files.length <= MAX_TRACKED_ENTRIES &&
+        report.states.every(({ capture }) => capture?.status === 'verified') &&
+        report.actionCoverage.every(({ status }) => status === 'verified')) {
+      const bindings = trace.snapshot();
+      this.doctor = { report, projections, files, ...(bindings.length === 0 ? {} : { bindings }) };
+    }
+  }
+
+  async recheck() { return this.reusedDoctorInputs === undefined || await this.matches(this.reusedDoctorInputs); }
 
   invalidate(reason: string) {
     this.fallback = reason;
     this.config = undefined;
     this.reused.doctor = false;
+    this.doctorBindingsReused = 0;
     this.reused.comparisons.length = 0;
     this.reused.scenarios.length = 0;
   }

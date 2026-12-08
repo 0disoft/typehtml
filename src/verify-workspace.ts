@@ -18,6 +18,7 @@ interface IncrementalProject {
   readonly id: string;
   readonly mode: 'full' | 'partial';
   readonly fallback?: string;
+  readonly doctorBindingsReused?: number;
   readonly reused: { readonly doctor: boolean; readonly comparisons: readonly string[]; readonly scenarios: readonly string[] };
 }
 interface IncrementalReport {
@@ -41,8 +42,10 @@ export function verifyWorkspaceUsageError() {
 function selection(id: string, state?: VerificationCheckpoint, fallback?: string): IncrementalProject {
   const reused = state?.reused ?? { doctor: false, comparisons: [], scenarios: [] };
   const reason = fallback ?? state?.fallback;
-  return { id, mode: reused.doctor || reused.comparisons.length > 0 || reused.scenarios.length > 0 ? 'partial' : 'full',
-    ...(reason === undefined ? {} : { fallback: reason }), reused };
+  const doctorBindingsReused = state?.doctorBindingsReused ?? 0;
+  return { id, mode: reused.doctor || doctorBindingsReused > 0 || reused.comparisons.length > 0 || reused.scenarios.length > 0 ? 'partial' : 'full',
+    ...(reason === undefined ? {} : { fallback: reason }),
+    ...(doctorBindingsReused === 0 ? {} : { doctorBindingsReused }), reused };
 }
 
 async function workspaceConfigUnchanged(path: string, expected: { path: string; sha256: string }) {

@@ -1,4 +1,5 @@
-import { expect, test } from 'bun:test';
+import { expect, spyOn, test } from 'bun:test';
+import { appendFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, rmdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,6 +12,7 @@ import { migrateFormContract } from '../src/contract/migrate-form.ts';
 import { generateFiles } from '../src/generate.ts';
 import { verifyProject } from '../src/verify.ts';
 import { formatVerifyText } from '../src/verify-format.ts';
+import { IncrementalBindings } from '../src/doctor/incremental.ts';
 import { verifyWorkspace } from '../src/verify-workspace.ts';
 
 const origin = 'https://typehtml-v1.invalid';
@@ -187,7 +189,9 @@ test('migrates an explicit flat action with its public output and refuses ambigu
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-async function recordCanonicalEvidence(root: string, declaration = contract, engines?: readonly BrowserEvidenceEngine[]) {
+async function recordCanonicalEvidence(root: string, declaration = contract, engines?: readonly BrowserEvidenceEngine[],
+  editedInitial?: { id: string; engine: BrowserEvidenceEngine },
+) {
   const paired = defineContractBrowserVerification(declaration, { source: 'form.json', baseline: 'baseline.json', outDir: 'generated',
     ...(engines === undefined ? {} : { requiredEngines: engines, stableIds: true }), scenarios: [
     { id: 'save-check', actionId: 'save', location: '/done/fixture' }, { id: 'preview-check', actionId: 'preview', location: '/done/fixture' },
@@ -196,14 +200,15 @@ async function recordCanonicalEvidence(root: string, declaration = contract, eng
   const recordings = (engine?: BrowserEvidenceEngine) => Promise.all(paired.runs.filter(run => run.engine === engine)
     .map(async ({ id, action, captureIds, location }) => {
       const submit = action.id === 'save' ? app.save : app.preview;
-      const initial = (stateId: string) => ({ stateId, request: { method: 'GET', url: origin + '/' },
-        response: new Response(app.view.render(csrf), { headers: { 'content-type': 'text/html' } }),
+      const initial = (stateId: string, suffix = '') => ({ stateId, request: { method: 'GET', url: origin + '/' },
+        response: new Response(app.view.render(csrf) + suffix, { headers: { 'content-type': 'text/html' } }),
       });
+      const suffix = editedInitial?.id === id && editedInitial.engine === engine ? '<!-- capture changed -->' : '';
       const post = async (name: string, enhanced: boolean) => ({ request: { method: 'POST', url: origin + action.path }, response: await submit(request(action.path, body(action.id, name), enhanced)) });
       const invalid = await post(' ', false);
       const destinationUrl = origin + location;
       return { id, binding: app.binding, action,
-        native: { initial: initial(captureIds.nativeInitialStateId), invalid: { ...invalid, stateId: captureIds.nativeInvalidStateId }, success: { ...await post('fixture', false), destinationUrl } },
+        native: { initial: initial(captureIds.nativeInitialStateId, suffix), invalid: { ...invalid, stateId: captureIds.nativeInvalidStateId }, success: { ...await post('fixture', false), destinationUrl } },
         enhanced: { initial: initial(captureIds.enhancedInitialStateId), invalid: { ...await post(' ', true), dom: { stateId: captureIds.enhancedDomStateId, url: origin + '/', html: (await invalid.response.clone().text()) } },
           success: { ...await post('fixture', true), destinationUrl, location },
         }, hostObservations: { nativeInvalidPosts: 1, nativeSuccessPosts: 1, enhancedInvalidPosts: 1, enhancedSuccessPosts: 1, enhancedSummaryFocused: true },
@@ -335,6 +340,42 @@ test('verify/4 matrix checks the same scenarios independently in each required b
     const { incremental, ...warm } = await verifyWorkspace(workspace, options);
     expect(incremental?.projects[0]?.reused.scenarios).toEqual(['chromium:save-check', 'chromium:preview-check', 'firefox:save-check', 'firefox:preview-check']);
     expect(JSON.parse(JSON.stringify(warm))).toEqual(JSON.parse(JSON.stringify(await verifyWorkspace(workspace))));
+
+    await rm(join(root, 'captures'), { recursive: true, force: true });
+    await recordCanonicalEvidence(root, contract, ['chromium', 'firefox'], { engine: 'firefox', id: 'save-check' });
+    const { incremental: changed, ...partial } = await verifyWorkspace(workspace, options);
+    expect(partial.exitCode).toBe(0);
+    expect(changed?.projects[0]).toMatchObject({ mode: 'partial', doctorBindingsReused: 15, reused: { doctor: false,
+      scenarios: ['chromium:save-check', 'chromium:preview-check', 'firefox:preview-check'],
+    } });
+    expect(JSON.parse(JSON.stringify(partial))).toEqual(JSON.parse(JSON.stringify(await verifyWorkspace(workspace))));
+    expect(formatVerifyText({ ...partial, incremental: changed })).toContain('reused Doctor bindings: 15');
+
+    const acceptedCheckpoint = await readFile(options.checkpoint);
+    await rm(join(root, 'captures'), { recursive: true, force: true });
+    await recordCanonicalEvidence(root, contract, ['chromium', 'firefox'], { engine: 'chromium', id: 'preview-check' });
+    const nativeInitial = join(root, 'captures', chromium!.scenarios[0]!.native.initial.stateId + '.html');
+    const originalHtml = await readFile(nativeInitial);
+    const lookup = IncrementalBindings.prototype.get;
+    let editedDuringReplay = false;
+    const edit = spyOn(IncrementalBindings.prototype, 'get').mockImplementation(function (this: IncrementalBindings, key) {
+      const entry = lookup.call(this, key);
+      if (entry !== undefined && !editedDuringReplay) {
+        editedDuringReplay = true;
+        appendFileSync(nativeInitial, '<!-- changed during verification -->');
+      }
+      return entry;
+    });
+    try {
+      const interrupted = await verifyWorkspace(workspace, options);
+      expect(editedDuringReplay).toBe(true);
+      expect(interrupted.exitCode).not.toBe(0);
+      expect(interrupted.incremental?.projects[0]).toMatchObject({ mode: 'full', fallback: 'evidence-changed-during-verification' });
+      expect(await readFile(options.checkpoint)).toEqual(acceptedCheckpoint);
+    } finally {
+      edit.mockRestore();
+      await writeFile(nativeInitial, originalHtml);
+    }
 
     await rm(reportPath);
     expect(await check(3)).toMatchObject({ result: { reason: 'browser-evidence-missing', scenarioDiagnostics: [

@@ -129,15 +129,16 @@ export async function verifyProject(configPath: string, appRoot?: string, checkp
         result = saved.report;
       } else {
         const files = new Map<string, ObservedVerifyInput>();
+        const bindings = incremental?.doctorBindings();
         result = await inspectDoctorEvidence(selected.doctor.config, {}, {
           onInput(path, sha256, requestedPath = path) {
             onInput(path, sha256);
             if (incremental !== undefined) files.set(requestedPath, { path, sha256, requestedPath });
           },
-          rootBase: selected.root, inputRoot: appRoot, snapshots,
+          rootBase: selected.root, inputRoot: appRoot, snapshots, bindings,
           onVerifiedProjection: selected.links === undefined ? undefined : addProjection,
         });
-        incremental?.recordDoctor(result, [...projections.values()], [...files.values()]);
+        if (bindings !== undefined) incremental?.recordDoctor(result, [...projections.values()], [...files.values()], bindings);
       }
       captures = new Map(result.states.map(({ stateId, capture }) => [stateId, capture]));
       if (selected.browserEvidence !== undefined) {

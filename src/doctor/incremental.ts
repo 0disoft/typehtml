@@ -1,5 +1,7 @@
 import { sourceSha256 } from '../contract/behavior.ts';
-import { projectionKey } from '../form/contract-projection.ts';
+import type { JsonValue } from '../contract/strict-json.ts';
+import { projectionIdentity, projectionKey } from '../form/contract-projection.ts';
+import { RICH_FORM_CHECK_FORMAT } from '../form/wire-manifest.ts';
 import type { AnalysisCost } from './budget.ts';
 import type { Collector, CollectorEvent } from './collector.ts';
 import { ActivationEvidence, type BindingEvidence } from './evidence.ts';
@@ -8,6 +10,8 @@ import type { DoctorBindingConfig, DoctorProjection, LoadedDoctorConfig, Submiss
 export const DOCTOR_RECONCILE_MS = 30_000;
 const MAX_BINDING_BYTES = 256 * 1024;
 const MAX_SESSION_BYTES = 16 * 1024 * 1024;
+const MAX_PERSISTED_BYTES = 2 * 1024 * 1024;
+const digest = (value: unknown) => sourceSha256(Buffer.from(JSON.stringify(value)));
 type Event = CollectorEvent | { kind: 'action'; actionId: string; index: number };
 type BindingWork = {
   events: Event[];
@@ -67,15 +71,78 @@ export function replayBinding(work: BindingWork, collector: Collector, submissio
   if (evidence !== undefined) evidence.finished = owned.finished;
 }
 
+type BindingEntry = { work: BindingWork; bytes: number; forms: number };
+export type SavedDoctorBinding = Readonly<{ key: string } & BindingEntry>;
+
+/** Check the trace envelope before using a checkpoint from disk. */
+export function validDoctorBindings(value: JsonValue): boolean {
+  if (!Array.isArray(value) || value.length > 1024 || Buffer.byteLength(JSON.stringify(value)) > MAX_PERSISTED_BYTES) return false;
+  const record = (value: JsonValue | undefined) =>
+    value !== null && typeof value === 'object' && !Array.isArray(value) ? value : undefined;
+  const count = (value: JsonValue | undefined) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+  const seen = new Set<string>();
+  return value.every(value => {
+    const entry = record(value);
+    const work = record(entry?.work);
+    const cost = record(work?.cost);
+    if (typeof entry?.key !== 'string' || !/^[a-f0-9]{64}$/.test(entry.key) || seen.has(entry.key) ||
+        !count(entry.forms) || !count(entry.bytes) || Number(entry.bytes) > MAX_BINDING_BYTES ||
+        !count(cost?.paths) || !count(cost?.controls) || !count(cost?.submissions) || !count(cost?.bytes) ||
+        typeof work?.finished !== 'boolean' || !Array.isArray(work.submissions) || work.submissions.length !== cost?.submissions ||
+        !Array.isArray(work.events) || work.events.length > 1024) return false;
+    seen.add(entry.key);
+    let observation: 'none' | 'open' | 'closed' = 'none';
+    return work.submissions.every(value => record(value) !== undefined) && work.events.every(value => {
+      const event = record(value);
+      switch (event?.kind) {
+        case 'observe':
+          if (observation === 'open') return false;
+          observation = 'open';
+          return true;
+        case 'unobserve':
+          if (observation !== 'open') return false;
+          observation = 'closed';
+          return true;
+        case 'scope': return typeof event.required === 'boolean' && typeof event.activation === 'string' &&
+          (event.target === undefined || typeof event.target === 'string');
+        case 'finding': return record(event.finding) !== undefined;
+        case 'coverage': return record(event.row) !== undefined;
+        case 'action':
+          if (observation !== 'closed' || typeof event.actionId !== 'string' || !count(event.index) || Number(event.index) >= Number(cost?.submissions)) return false;
+          observation = 'none';
+          return true;
+        default: return false;
+      }
+    });
+  });
+}
+
 export class IncrementalBindings {
   private config?: string;
-  private readonly bindings = new Map<string, { work: BindingWork; bytes: number }>();
-  private projectionIds = new WeakMap<DoctorProjection, number>();
-  private nextId = 0;
+  private readonly bindings = new Map<string, BindingEntry>();
+  private readonly previous: ReadonlyMap<string, SavedDoctorBinding>;
+  private readonly projectionDigests = new WeakMap<DoctorProjection, string>();
   private bytes = 0;
+  reused = 0;
+
+  constructor(entries: readonly SavedDoctorBinding[] = []) {
+    this.previous = new Map(entries.map(entry => [entry.key, entry]));
+  }
+
+  snapshot(): SavedDoctorBinding[] {
+    const selected: SavedDoctorBinding[] = [];
+    let bytes = 2;
+    for (const [key, entry] of this.bindings) {
+      const saved = { key, ...entry };
+      bytes += Buffer.byteLength(JSON.stringify(saved)) + 1;
+      if (bytes > MAX_PERSISTED_BYTES) break;
+      selected.push(saved);
+    }
+    return selected;
+  }
 
   configure(loaded: LoadedDoctorConfig): void {
-    const config = JSON.stringify([loaded.baseDir, loaded.config]);
+    const config = digest([loaded.baseDir, loaded.config]);
     if (this.config !== config) this.clear();
     this.config = config;
   }
@@ -83,8 +150,7 @@ export class IncrementalBindings {
   clear(): void {
     this.config = undefined;
     this.bindings.clear();
-    this.projectionIds = new WeakMap();
-    this.nextId = 0;
+    this.reused = 0;
     this.bytes = 0;
   }
 
@@ -94,28 +160,27 @@ export class IncrementalBindings {
       const key = loaded.formChecks.has(canonicalKey) ? canonicalKey : id;
       const projection = loaded.formChecks.get(key);
       if (projection === undefined) return null;
-      let identity = this.projectionIds.get(projection);
+      let identity = this.projectionDigests.get(projection);
       if (identity === undefined) {
-        identity = ++this.nextId;
-        this.projectionIds.set(projection, identity);
+        // Include the source digest and canonical identity because replay also returns provenance.
+        identity = digest([projection, projection.format === RICH_FORM_CHECK_FORMAT ? projectionIdentity(projection) : undefined]);
+        this.projectionDigests.set(projection, identity);
       }
-      // The projection object represents the exact reread projection digest.
-      // Its authoritative source is reread and verified before this lookup.
       const issue = loaded.sourceIssues.get(key);
       return [identity, issue === undefined || issue.length <= 128 ? issue ?? null : { sha256: sourceSha256(Buffer.from(issue)) }];
     });
-    return JSON.stringify([document, binding, hash, dependencies]);
+    return digest([this.config, document, binding, hash, dependencies]);
   }
 
-  get(key: string): BindingWork | undefined {
+  get(key: string): BindingEntry | undefined {
     const entry = this.bindings.get(key);
-    if (entry === undefined) return;
+    if (entry === undefined) return this.previous.get(key);
     this.bindings.delete(key);
     this.bindings.set(key, entry);
-    return entry.work;
+    return entry;
   }
 
-  remember(key: string, entry: NonNullable<ReturnType<BindingTrace['result']>>): void {
+  remember(key: string, entry: BindingEntry): void {
     if (this.bindings.has(key)) return;
     while (this.bindings.size >= 1_024 || this.bytes + entry.bytes > MAX_SESSION_BYTES) {
       const oldest = this.bindings.keys().next().value!;

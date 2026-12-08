@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { collectSelectedHtml, runDoctor, runDoctorEvidence, watchDoctorEvidence, writeRenderedCollection } from '../../src/doctor/index.ts';
 import { generateFiles } from '../../src/generate.ts';
 import { defineWireForm } from '../../src/form/wire-manifest.ts';
-import { createDoctorAnalysis } from '../../src/doctor/analyze.ts';
+import { createDoctorAnalysis, inspectDoctorEvidence } from '../../src/doctor/analyze.ts';
+import { IncrementalBindings } from '../../src/doctor/incremental.ts';
 import type { DoctorBindingConfig, DoctorCaptureEvidenceConfig, DoctorEvidenceReport } from '../../src/doctor/index.ts';
 
 const dirs: string[] = [];
@@ -198,6 +199,29 @@ test('replays state evidence and finding indices with every budget and invalidat
   expect((await compare()).actionRequirements[0]?.status).toBe('capture-unverified');
   analyze.reset();
   await compare();
+});
+
+test('persistent binding replay drops to full analysis for budget exhaustion and changed metadata', async () => {
+  const { configPath, metadataPath } = await fixture({ previewOnError: true });
+  const cold = new IncrementalBindings();
+  const original = await inspectDoctorEvidence(configPath, {}, { bindings: cold });
+  expect(original.exitCode).toBe(0);
+  // Simulate the JSON round trip between CLI processes.
+  const saved = JSON.parse(JSON.stringify(cold.snapshot()));
+  const warm = new IncrementalBindings(saved);
+  expect(await inspectDoctorEvidence(configPath, {}, { bindings: warm })).toEqual(original);
+  expect(warm.reused).toBe(2);
+
+  const tight = new IncrementalBindings(saved);
+  const limited = await inspectDoctorEvidence(configPath, { maxPaths: 3 }, { bindings: tight });
+  expect(limited).toEqual(await runDoctorEvidence(configPath, { maxPaths: 3 }));
+  expect(limited.analysisTruncated).toBe(true);
+  expect(tight.reused).toBe(0);
+
+  await rm(metadataPath);
+  const stale = new IncrementalBindings(saved);
+  expect(await inspectDoctorEvidence(configPath, {}, { bindings: stale })).toEqual(await runDoctorEvidence(configPath));
+  expect(stale.reused).toBe(0);
 });
 
 test('warm redaction validation follows metadata-only edits and rehashed unmasked bytes', async () => {

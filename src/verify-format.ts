@@ -103,6 +103,7 @@ export function formatVerifyText(report: VerifyReport | VerifyWorkspaceReport): 
       lines.push(`  ${mode} verification${fallback === undefined ? '' : ` (${fallback})`}`,
         ...listDetails(reused.comparisons, id => `  reused comparison ${quote(id)}`),
         ...(reused.doctor ? ['  reused Doctor analysis'] : []),
+        ...(selected.doctorBindingsReused === undefined ? [] : ['  reused Doctor bindings: ' + selected.doctorBindingsReused]),
         ...listDetails(reused.scenarios, id => `  reused browser scenario ${quote(id)}`));
     }
   }

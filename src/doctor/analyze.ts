@@ -313,6 +313,7 @@ interface AnalysisState {
   readonly submissions: SubmissionFact[];
   readonly executionErrors: string[];
   readonly cache?: DocumentParseCache;
+  readonly bindingCache?: IncrementalBindings;
   readonly evidence?: DoctorEvidence;
   readonly onInput?: InputDigestSink;
   totalBytes: number;
@@ -403,12 +404,13 @@ class DocumentParseCache {
 
 async function analyzeLoaded(
   loaded: LoadedDoctorConfig, limits: Partial<AnalysisLimits>, cache: DocumentParseCache | undefined, extended: boolean, onInput?: InputDigestSink,
+  bindings = cache?.bindings,
 ) {
-  cache?.bindings.configure(loaded);
+  bindings?.configure(loaded);
   const documents = loaded.config.documents;
   const needsEvidence = extended || documents.some((document) => document.captureEvidence !== undefined) || !!loaded.config.requiredActionEvidence?.length;
   const state: AnalysisState = {
-    collector: makeCollector(loaded), budget: new AnalysisBudget(limits), submissions: [], executionErrors: [], cache, onInput,
+    collector: makeCollector(loaded), budget: new AnalysisBudget(limits), submissions: [], executionErrors: [], cache, bindingCache: bindings, onInput,
     evidence: needsEvidence ? new DoctorEvidence(loaded, extended, onInput, cache?.verifiedRedactions) : undefined,
     totalBytes: 0, documents: 0, forms: 0, bindings: 0, paths: 0,
   };
@@ -421,7 +423,7 @@ async function analyzeLoaded(
       if (state.budget.exhausted) break;
       const snapshot = await readStableDocument(loaded, document, sources[index]!, state, start + index, cache);
       if (snapshot === 'budget-exceeded') return completeReport(loaded, state);
-      if (snapshot === null) continue;
+      if (snapshot === null || snapshot === 'replayed') continue;
       state.documents += 1;
       state.forms += snapshot.parsed.forms.length;
       for (const [bindingIndex, binding] of document.bindings.entries()) {
@@ -440,13 +442,12 @@ function analyzeSelectedBinding(
   documentIndex: number, bindingIndex: number,
 ): void {
   const evidence = state.evidence?.binding(documentIndex, bindingIndex);
-  const cache = state.cache?.bindings;
+  const cache = state.bindingCache;
   if (cache === undefined) return analyzeBinding(loaded, snapshot, binding, state, evidence);
   const key = cache.key(loaded, documentIndex, bindingIndex, snapshot.artifactHash, binding);
-  const work = cache.get(key);
-  if (work !== undefined && state.budget.replay(work.cost)) {
-    state.paths += work.cost.paths;
-    replayBinding(work, state.collector, state.submissions, evidence);
+  const entry = cache.get(key);
+  if (entry !== undefined && state.budget.replay(entry.work.cost)) {
+    applyBindingReplay(state, cache, key, entry, evidence);
     return;
   }
   const checkpoint = state.budget.checkpoint();
@@ -456,7 +457,47 @@ function analyzeSelectedBinding(
   finally { state.collector.record(); }
   if (state.budget.exhausted) return;
   const result = trace.result(state.submissions.slice(checkpoint.submissions), evidence?.finished ?? false, state.budget.since(checkpoint));
-  if (result !== undefined) cache.remember(key, result);
+  if (result !== undefined) cache.remember(key, { ...result, forms: snapshot.parsed.forms.length });
+}
+
+function applyBindingReplay(state: AnalysisState, cache: IncrementalBindings, key: string,
+  entry: NonNullable<ReturnType<IncrementalBindings['get']>>, evidence?: BindingEvidence,
+) {
+  state.paths += entry.work.cost.paths;
+  cache.reused++;
+  replayBinding(entry.work, state.collector, state.submissions, evidence);
+  cache.remember(key, entry);
+}
+
+async function replayDocument(loaded: LoadedDoctorConfig, document: DoctorDocumentConfig, documentIndex: number,
+  source: Awaited<ReturnType<typeof readConfiguredDocumentSnapshot>>, state: AnalysisState,
+): Promise<boolean> {
+  const cache = state.bindingCache;
+  if (cache === undefined || document.bindings.length === 0) return false;
+  const selected = [];
+  let forms: number | undefined;
+  const cost = { paths: 0, controls: 0, submissions: 0, bytes: 0 };
+  for (const [index, binding] of document.bindings.entries()) {
+    const key = cache.key(loaded, documentIndex, index, source.sha256, binding);
+    const entry = cache.get(key);
+    if (entry === undefined || forms !== undefined && forms !== entry.forms) return false;
+    forms = entry.forms;
+    cost.paths += entry.work.cost.paths;
+    cost.controls += entry.work.cost.controls;
+    cost.submissions += entry.work.cost.submissions;
+    cost.bytes += entry.work.cost.bytes;
+    selected.push({ key, entry, binding, index });
+  }
+  if (forms === undefined || !state.budget.replay(cost)) return false;
+  if (document.captureEvidence !== undefined) await state.evidence!.verify(documentIndex, document, source);
+  state.documents++;
+  state.forms += forms;
+  for (const { key, entry, binding, index } of selected) {
+    state.collector.scope(binding.required, 'binding', targetPath(document.path, binding));
+    state.bindings++;
+    applyBindingReplay(state, cache, key, entry, state.evidence?.binding(documentIndex, index));
+  }
+  return true;
 }
 
 async function readSelectedHtml(loaded: LoadedDoctorConfig, document: DoctorDocumentConfig) {
@@ -467,7 +508,7 @@ async function readSelectedHtml(loaded: LoadedDoctorConfig, document: DoctorDocu
 async function readStableDocument(
   loaded: LoadedDoctorConfig, document: DoctorDocumentConfig, source: Awaited<ReturnType<typeof readSelectedHtml>>,
   state: AnalysisState, documentIndex: number, cache?: DocumentParseCache,
-): Promise<DocumentSnapshot | 'budget-exceeded' | null> {
+): Promise<DocumentSnapshot | 'budget-exceeded' | 'replayed' | null> {
   const key = JSON.stringify([loaded.baseDir, document.path, document.documentUrl]);
   if ('error' in source) {
     cache?.remove(key);
@@ -481,6 +522,7 @@ async function readStableDocument(
     state.executionErrors.push(`selected documents exceed ${MAX_TOTAL_DOCUMENT_BYTES} bytes in total`);
     return 'budget-exceeded';
   }
+  if (cache === undefined && await replayDocument(loaded, document, documentIndex, source, state)) return 'replayed';
   // A cache hit is the exact byte sequence already parsed and reread in an earlier run.
   // A second read is needed only when a new parse creates a window for the source to change.
   const cached = cache?.get(key, artifactHash);
@@ -892,12 +934,20 @@ type DoctorInputContext = {
   inputRoot?: string;
   onVerifiedProjection?: (value: VerifiedProjection) => void;
   snapshots?: import('../contract/json-snapshot.ts').ContractSnapshotCache;
+  bindings?: IncrementalBindings;
 };
 
 export async function inspectDoctorEvidence(
   configPath: string, limits: Partial<AnalysisLimits>, input?: DoctorInputContext,
 ): Promise<DoctorEvidenceReport> {
-  const { report, evidenceReport } = await inspectDoctor(configPath, limits, undefined, true, input);
+  let { report, evidenceReport } = await inspectDoctor(configPath, limits, undefined, true, input);
+  if (input?.bindings !== undefined && input.bindings.reused > 0 &&
+      (report.exitCode !== 0 || report.analysisTruncated || report.findingsTruncated ||
+       evidenceReport?.states.some(({ capture }) => capture !== null && capture.status !== 'verified'))) {
+    const { bindings, ...full } = input;
+    bindings.clear();
+    ({ report, evidenceReport } = await inspectDoctor(configPath, limits, undefined, true, full));
+  }
   return evidenceReport ?? evidenceProfile(report);
 }
 
@@ -918,7 +968,7 @@ async function inspectDoctor(configPath: string, limits: Partial<AnalysisLimits>
     const selectedLimits: Partial<AnalysisLimits> = Object.fromEntries(Object.entries(limits));
     const loaded = await readDoctorConfig(configPath, cache?.projections, input?.onInput, input?.rootBase,
       input?.onVerifiedProjection, input?.snapshots, input?.inputRoot);
-    return { ...await analyzeLoaded(loaded, selectedLimits, cache, extended, input?.onInput), loaded };
+    return { ...await analyzeLoaded(loaded, selectedLimits, cache, extended, input?.onInput, input?.bindings ?? cache?.bindings), loaded };
   } catch (error) {
     return { report: configErrorReport(configPath, error instanceof Error ? error.message : 'unexpected Doctor failure') };
   }
