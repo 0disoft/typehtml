@@ -9,18 +9,20 @@ import type { FormField } from '../form/fields.ts';
 import type { InputDigest, InputDigestSink } from './behavior.ts';
 import { compareMultipartFileLimit, compareRichDeclarations, type AddFormChange, type CountEvidence } from './form-diff-rich.ts';
 import { createTransportReplay, limitReplayTargets, type ReplayForm, type ReplayTarget, type ReplayUnknownReason, type TransportWitness } from './form-diff-replay.ts';
-import { FORM_CONTRACT_FORMAT, contractAction } from '../form/contract.ts';
+import { FORM_CONTRACT_FORMAT, contractAction, type FormContractAction } from '../form/contract.ts';
 import { contractFromSnapshot } from '../form/contract-projection.ts';
+import { describeOutputChanges, type OutputChangeDetail } from './form-diff-output.ts';
+import type { OutputContract } from './types.ts';
 
 type ComparisonProfile = 'v1' | 'v2' | 'v3' | 'v4' | 'v5';
 type Effect = 'breaking' | 'compatible' | 'unknown';
-type Change = Readonly<{ path: string; effect: Effect; message: string }>;
+type Change = Readonly<{ path: string; effect: Effect; message: string; outputChanges?: readonly OutputChangeDetail[] }>;
 type DecodedShape = 'changed' | 'unchanged' | 'unknown';
 type Field = Readonly<{ required: boolean; rule: FormField }>;
 type FormDeclaration = Readonly<{
   format: string; id: string; path: string; fields: ReadonlyMap<string, Field>; limits: Required<FormReadLimits>;
   requestKey: boolean; multipart?: WireFormDefinition['multipart']; collections?: WireFormDefinition['collections'];
-  uploads?: WireFormDefinition['uploads']; output?: unknown; rich?: DefinedWireForm; form: ReplayForm;
+  uploads?: WireFormDefinition['uploads']; output?: FormContractAction['output'] | OutputContract; rich?: DefinedWireForm; form: ReplayForm;
   identity?: Readonly<{ formId: string; primaryActionId: string; contractSha256: string; formNoValidate: boolean }>;
 }>;
 type DeclaredForm = FormDeclaration & Readonly<{ source: InputDigest & { behaviorSha256: string } }>;
@@ -76,6 +78,10 @@ function equal(before: unknown, after: unknown): boolean {
 
 function pointer(name: string): string {
   return name.replaceAll('~', '~0').replaceAll('/', '~1');
+}
+
+function canonicalOutput(output: FormDeclaration['output']): output is FormContractAction['output'] {
+  return output === 'opaque' || output !== undefined && 'type' in output;
 }
 
 function missingValue(field: Field): DecodedShape {
@@ -190,7 +196,13 @@ function addComparisons(before: DeclaredForm, after: DeclaredForm, version: Comp
       if (!equal(before.collections, after.collections)) add('/collections', 'unknown', 'Collection declarations changed.', 'unknown');
       if (!equal(before.uploads, after.uploads)) add('/uploads', 'unknown', 'File field declarations changed.', 'unknown');
     }
-    if (!equal(before.output, after.output)) add('/output', 'unknown', 'The declared public output changed.');
+    if (!equal(before.output, after.output)) {
+      add('/output', 'unknown', 'The declared public output changed.');
+      if (canonicalOutput(before.output) && canonicalOutput(after.output)) {
+        const outputChanges = describeOutputChanges(before.output, after.output, equal, pointer);
+        if (outputChanges.length > 0) changes[changes.length - 1] = { ...changes[changes.length - 1]!, outputChanges };
+      }
+    }
   }
   return { status: changeStatus(changes), changes, shapes, evidence, replayTargets };
 }
@@ -319,7 +331,7 @@ export async function inspectFormComparison(beforePath: string, afterPath: strin
   const { value: left } = before;
   const { value: right } = after;
   const report = reuse !== undefined && (profile === 'v2' || profile === 'v3') && left.identity !== undefined && right.identity !== undefined
-    ? reuse([profile, left.identity.contractSha256, right.identity.contractSha256],
+    ? reuse([profile, left.identity.contractSha256, right.identity.contractSha256, 'output-diagnostics/1'],
       () => compareDeclared(left, right, profile))
     : await compareDeclared(left, right, profile);
   return { report,

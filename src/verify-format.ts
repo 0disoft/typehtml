@@ -21,10 +21,13 @@ function stepDetails(step: VerifyStep): string[] {
       const { status, decodedShape, changes } = step.result;
       const risks: readonly (typeof changes[number] & { replay?: { reason: ReplayUnknownReason } })[] =
         changes.filter((change) => change.wireEffect !== 'compatible' || change.decodedShape !== 'unchanged');
-      return [`wire ${status}, decoded shape ${decodedShape}`, ...listDetails(risks, (change) => {
+      const details = risks.flatMap(change => {
         const replay = change.replay === undefined ? '' : `, replay ${change.replay.reason}`;
-        return `${quote(change.path)} — wire ${change.wireEffect}, decoded shape ${change.decodedShape}${replay}`;
-      })];
+        return [`${quote(change.path)} — wire ${change.wireEffect}, decoded shape ${change.decodedShape}${replay}`,
+          ...(change.outputChanges ?? []).map(({ path, before, after, constraint }) =>
+            `  ${quote(path)} — ${JSON.stringify(before)} → ${JSON.stringify(after)}${constraint === undefined ? '' : ` (${constraint})`}`)];
+      });
+      return [`wire ${status}, decoded shape ${decodedShape}`, ...listDetails(details, line => line)];
     }
     case 'doctor': {
       const { report, selectedStates } = step.result;

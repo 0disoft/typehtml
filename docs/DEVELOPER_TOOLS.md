@@ -360,6 +360,12 @@ Schema validators and application behavior remain outside this comparison.
 
 With `--format v3`, the `typehtml-form-diff/3` report also compares normalized collection row counts, upload field counts and the total multipart file count. Count changes include `counts.before` and `counts.after` with their `min` and `max`. A stricter interval is `breaking` when a bounded example passes the old declared transport checks. Its count appears as `counts.witnessCount`. Unproven tightening, changed row identities, and structural changes that need review are `unknown`. A single-file to array change can keep the wire compatible while changing decoded input. File picker hints affect the browser UI. Actual file content and validator behavior remain outside the comparison.
 
+For canonical actions, an `/output` finding can include `outputChanges` with
+the property or constraint path, previous and current values, and whether a
+bound was widened or narrowed. This detail describes declared constraints.
+The finding stays `unknown` for strict gating because application projections
+and downstream readers are outside the comparison.
+
 With `--format v4`, the `typehtml-form-diff/4` report replays identical
 URL-encoded or multipart bytes through both declared transports. It checks
 stricter row and upload counts and body, entry, key, value and multipart limits.

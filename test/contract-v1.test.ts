@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, rmdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -29,6 +29,33 @@ function makeView(declaration: typeof contract, form: typeof primary) {
     ? { items: [{ key: 'first', value: { qty: '1' } }, { key: '둘째', value: { qty: '2' } }] } : {} });
 }
 const native = makeView(contract, primary);
+
+test('canonical output diagnostics report the exact bounds and keep the conservative gate', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'typehtml-output-diff-'));
+  const before = join(root, 'before.json');
+  const after = join(root, 'after.json');
+  const source = (minimum: number, maximum: number) => ({
+    ...contract.definition,
+    actions: { ...contract.definition.actions, save: { ...contract.definition.actions.save,
+      output: { ...output, properties: { receipt: { type: 'integer', minimum, maximum } } } } },
+  });
+  try {
+    await writeFile(before, JSON.stringify(source(1, 400)));
+    await writeFile(after, JSON.stringify(source(2, 401)));
+    const result = await compareFormFiles(before, after, 'v3', 'save');
+    expect(result).toMatchObject({ status: 'unknown', decodedShape: 'unchanged', changes: [{
+      path: '/output', wireEffect: 'unknown', outputChanges: [
+        { path: '/output/properties/receipt/minimum', before: 1, after: 2, constraint: 'narrowed' },
+        { path: '/output/properties/receipt/maximum', before: 400, after: 401, constraint: 'widened' },
+      ],
+    }] });
+    expect((await compareFormFiles(before, after, 'v3', 'preview')).status).toBe('compatible');
+  } finally {
+    await rm(before, { force: true });
+    await rm(after, { force: true });
+    await rmdir(root);
+  }
+});
 
 function fixture(declaration = contract) {
   const primary = bindContractAction(declaration, 'save', { input: validator });
