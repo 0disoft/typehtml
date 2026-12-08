@@ -6,6 +6,7 @@ import { decodeUploadFields } from './uploads.ts';
 import { cloneUploadInput, type TemporaryUploadStore, type UploadedFile } from './upload-storage.ts';
 import { fieldPath, groupFormEntries, rawFormValues, type GroupedFormEntries } from './fields.ts';
 import { validateStandard, standardIssuesToInputIssues, type InferStandardOutput } from './standard-schema.ts';
+import { decodedActionValidator } from './contract-runtime.ts';
 import type { BoundaryValidation, RawFormValues } from './boundary.ts';
 import type { InputIssue } from '../runtime/input.ts';
 import { boundAction } from './contract-runtime.ts';
@@ -54,7 +55,7 @@ async function validateGroupedSchema<Form extends DefinedSchemaForm>(form: Form,
   const value = hasUploads ? cloneUploadInput(decoded.value) as Record<string, unknown> : decoded.value;
   for (const [name, file] of Object.entries(uploads.value)) assignUpload(value as Record<string, unknown>, name, file);
   if (sparse(value)) return { ok: false, issues: [{ field: null, code: 'SPARSE_ARRAY', message: 'Indexed form values must be contiguous from zero' }], unknownKeys: [] };
-  const result = await validateStandard(form.input, value, { signal: request.signal, timeoutMs: form.validationTimeoutMs,
+  const result = await validateStandard(decodedActionValidator(form) ?? form.input, value, { signal: request.signal, timeoutMs: form.validationTimeoutMs,
     ...(hasUploads ? { cloneInput: cloneUploadInput } : {}),
   });
   if (result.issues === undefined) return { ok: true, value: result.value as InferStandardOutput<Form['input']> };

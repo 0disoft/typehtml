@@ -1,5 +1,6 @@
 import { validateOutputObject } from '../runtime/output.ts';
 import { contractAction, type DefinedFormContract, type FormContractDefinition } from './contract.ts';
+import type { DecodedContractInput } from './contract-input.ts';
 import { boundAction, registerBoundAction } from './contract-runtime.ts';
 import type { InferSchema } from './definition.ts';
 import { defineNativeFormView, type NativeFormViewOptions } from './native-view.ts';
@@ -12,14 +13,26 @@ type DeclaredOutput<A> = A extends ObjectSchema ? InferSchema<A> : never;
 type OutputValidator<Mode, O extends AnyStandardSchema> = Mode extends 'opaque' ? O : StandardSchemaV1<unknown, DeclaredOutput<Mode>>;
 type OutputOption<Mode, O extends AnyStandardSchema> = Mode extends 'opaque' ? Readonly<{ output: O }> : Readonly<{ output?: never }>;
 type Validators<D extends FormContractDefinition, K extends ActionKey<D>, I extends AnyStandardSchema, O extends AnyStandardSchema> =
-  Readonly<{ input: I; validationTimeoutMs?: number }> & OutputOption<D['actions'][K]['output'], O>;
+  Readonly<{ input: I; validateDecoded?: never; validationTimeoutMs?: number }> & OutputOption<D['actions'][K]['output'], O>;
+type DecodedValidator<Input, Output> =
+  (input: Input, options?: StandardSchemaV1.Options) => StandardSchemaV1.Result<Output> | Promise<StandardSchemaV1.Result<Output>>;
+type DecodedResult = ReturnType<DecodedValidator<unknown, unknown>>;
+type DecodedOutput<R extends DecodedResult> = Extract<Awaited<R>, StandardSchemaV1.SuccessResult<unknown>>['value'];
 
 /** Bind real validators to an action; the canonical media type and row protocol follow the bound action. */
 export function bindContractAction<const D extends FormContractDefinition, K extends ActionKey<D>, I extends AnyStandardSchema, O extends AnyStandardSchema>(
   contract: DefinedFormContract<D>, actionId: K, validators: Validators<D, K, I, O>,
 ): DefinedSchemaForm<D['fields'], I, OutputValidator<D['actions'][K]['output'], O>, NonNullable<D['collections']>, NonNullable<D['uploads']>>;
-export function bindContractAction(contract: DefinedFormContract, actionId: string,
-  { input, output, validationTimeoutMs }: { input: AnyStandardSchema; output?: AnyStandardSchema; validationTimeoutMs?: number },
+/** Validate and transform input after the canonical decoder, with the decoded shape inferred from the declaration. */
+export function bindContractAction<const D extends FormContractDefinition, K extends ActionKey<D>, Result extends DecodedResult, O extends AnyStandardSchema>(
+  contract: DefinedFormContract<D>, actionId: K,
+  validators: Readonly<{ input?: never; validateDecoded: (input: DecodedContractInput<DefinedFormContract<NoInfer<D>>>, options?: StandardSchemaV1.Options) => Result;
+    validationTimeoutMs?: number }> & OutputOption<D['actions'][K]['output'], O>,
+): DefinedSchemaForm<D['fields'], StandardSchemaV1<unknown, DecodedOutput<Result>>, OutputValidator<D['actions'][K]['output'], O>, NonNullable<D['collections']>, NonNullable<D['uploads']>>;
+export function bindContractAction<const D extends FormContractDefinition>(contract: DefinedFormContract<D>, actionId: ActionKey<D>,
+  { input, validateDecoded, output, validationTimeoutMs }: { input?: AnyStandardSchema;
+    validateDecoded?: DecodedValidator<DecodedContractInput<DefinedFormContract<D>>, unknown>;
+    output?: AnyStandardSchema; validationTimeoutMs?: number },
 ): DefinedSchemaForm {
   const { formId, contractSha256, wire, declaration } = contractAction(contract, actionId);
   const declared = declaration.output;
@@ -28,11 +41,23 @@ export function bindContractAction(contract: DefinedFormContract, actionId: stri
     '~standard': { version: 1, vendor: 'typehtml', validate: (value) => ({ value: validateOutputObject(declared, value) }) },
   };
   if (schema === undefined) throw new TypeError('missing output validator');
-  const form = bindTypedSchemaForm(wire, { input, output: schema, validationTimeoutMs });
+  if ((input === undefined) === (validateDecoded === undefined) || validateDecoded !== undefined && typeof validateDecoded !== 'function') {
+    throw new TypeError('bind an input schema or a decoded validator');
+  }
+  const vendor = 'typehtml-decoded';
+  // A direct Standard Schema call has no proof that it went through this form's decoder.
+  const unavailable: AnyStandardSchema = { '~standard': { version: 1, vendor, validate: () => ({
+    issues: [{ message: 'Validate decoded input through the bound form.' }],
+  }) } };
+  const decoded: AnyStandardSchema | undefined = validateDecoded === undefined ? undefined
+    : { '~standard': { version: 1, vendor, validate: (value, options) =>
+      validateDecoded(value as DecodedContractInput<DefinedFormContract<D>>, options),
+    } };
+  const form = bindTypedSchemaForm(wire, { input: input ?? unavailable, output: schema, validationTimeoutMs });
   registerBoundAction(form, { formId, actionId, contractSha256, primary: actionId === contract.definition.primaryActionId,
     multiple: Object.keys(contract.actions).length > 1, formNoValidate: declaration.formNoValidate === true,
     allowsAction: ({ id, path }) => Object.hasOwn(contract.actions, id) && contract.actions[id]!.wire.path === path,
-  });
+  }, decoded);
   return form;
 }
 

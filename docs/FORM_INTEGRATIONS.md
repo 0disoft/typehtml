@@ -69,6 +69,42 @@ literal collection, row-member, and upload names for `createFormHelpers`.
 reuse transport prepared by this package and validate external declarations
 through the standard form definition path.
 
+## Use the decoded type of a canonical contract
+
+Use `DecodedContractInput<typeof formContract>` for the value produced by the
+canonical `typehtml-form/2` decoder. This also works with the `formContract`
+export from a generated `form-definition.ts`.
+
+```ts
+import { bindContractAction, type DecodedContractInput } from '@0disoft/typehtml';
+import { formContract } from './generated/form-definition.ts';
+
+type Decoded = DecodedContractInput<typeof formContract>;
+
+// This example assumes a declared output and a required string field named title.
+const save = bindContractAction(formContract, 'save', {
+  validateDecoded(input: Decoded) {
+    const title = input.title.trim();
+    return title === ''
+      ? { issues: [{ path: ['title'], message: 'Enter a title.' }] }
+      : { value: { title } };
+  },
+});
+```
+
+The decoded type covers string and integer fields, booleans, repeated fields,
+dotted object paths and keyed collections. Absent optional scalars may be
+omitted. Booleans, repeated fields and collections follow their decoder
+defaults. Widened declarations, uploads and explicitly indexed paths yield
+`unknown`; narrow those inputs with an application validator. Literal values
+are inferred without claiming that numeric bounds or regexes are TypeScript types.
+
+Choose either the existing `input` Standard Schema validator or
+`validateDecoded`. The callback runs only after successful decoding through
+the bound handler or `validateSchemaFormInput`, under the same validation
+timeout and cancellation rules. Use `SchemaFormInput<typeof save>` for the
+result after the callback's transformation, which the action receives.
+
 ## Define a Standard Schema form
 
 `fields` is the explicit URL-encoded transport allowlist and codec profile. `input` validates the decoded object and may transform it; business hooks receive the validator's output type. `output` validates the explicitly projected public result. Unknown request keys are rejected before a validator can silently strip them.

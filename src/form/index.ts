@@ -1,5 +1,6 @@
 export * from './definition.ts';
 export * from './contract.ts';
+export type { DecodedContractInput } from './contract-input.ts';
 export * from './bind-contract.ts';
 export { createContractFormRouter, type ContractFormRouterOptions, type ContractRouteActionOptions } from './contract-router.ts';
 export { keyedFieldName, encodeRowKey, getKeyedRowProps, rowOrderName } from './row-address.ts';
