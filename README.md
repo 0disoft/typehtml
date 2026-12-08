@@ -4,7 +4,7 @@ Typed contracts for native HTML forms and server boundaries.
 
 `@0disoft/typehtml` connects typed input schemas, native forms, and server handlers. Use a flat JSON contract or a Standard Schema validator with explicit transport fields. It provides bounded URL-encoded and opt-in multipart parsing, typed decoded input, public output validation, and a Doctor CLI that finds form/contract mismatches. It uses ordinary HTML and standard `Request`/`Response` routes.
 
-This checkout contains **`1.5.0`**. The npm **`alpha`** channel uses the scoped name `@0disoft/typehtml`.
+This checkout contains **`1.6.0`**. The npm **`alpha`** channel uses the scoped name `@0disoft/typehtml`.
 
 For a v1 project, select `--profile contract`. The same declaration drives the
 runtime, the native form, generated browser action identities, and Doctor. Add
@@ -98,7 +98,8 @@ Canonical projects can require independent evidence from Chromium, Firefox, and
 WebKit, and include per-action diagnostics in the verify report.
 [Browser engine verification](docs/DEVELOPER_TOOLS.md#browser-engine-verification)
 
-For a canonical `verify/4` project, workspace incremental verification reuses
+For a canonical `verify/4` project, workspace incremental verification can replay
+unchanged Doctor bindings when the project needs fresh analysis. It also reuses
 checks whose action semantics and evidence are still current. Untracked or
 changed runtime inputs trigger a full run. [Incremental workspace verification](docs/DEVELOPER_TOOLS.md#incremental-workspace-verification)
 

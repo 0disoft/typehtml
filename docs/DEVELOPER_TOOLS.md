@@ -923,21 +923,43 @@ The first successful run writes a checkpoint. Later runs always read the
 current manifests and verify generation and provenance links. A comparison
 is reused only with the same action semantics on both sides. A browser
 scenario is reused only with the same observed action, capture, destination,
-and verified links. Doctor analysis is reused as a unit only when its input
-paths and bytes match. Changes to shared form HTML or projections rerun that
-Doctor analysis. A shared field change also invalidates the affected form's
-action hashes, so all of its scenarios are checked against current evidence.
+and verified links. Doctor first attempts to reuse the full analysis. When
+only part of the evidence has changed, it can replay bindings whose exact
+HTML bytes, configuration, and verified projection declarations still match.
+The current run still validates capture metadata and redaction, applies the
+analysis limits, and rereads the inputs that support reused evidence before
+accepting it. A field shared by multiple actions invalidates the affected
+form's bindings and action hashes.
 
 An environment change, incompatible checkpoint, or workspace change starts a
 full run. A change to one project's runtime inputs reruns that project. Failing
 or incomplete verification preserves the previous successful checkpoint.
 The workspace report's `incremental.projects[].reused` records comparison
-IDs, the Doctor analysis, and scenario IDs. Exit codes and individual project
-reports match full mode. Use the command without the two incremental flags
+IDs, the Doctor analysis, and scenario IDs. Partial Doctor reuse is also
+reported as `incremental.projects[].doctorBindingsReused`. An identical
+checkpoint is left in place. Exit codes and individual project reports match
+full mode. Use the command without the two incremental flags
 to run both modes side by side or return to full verification. Run the
 application's browser fixture to produce evidence after changing its runtime
 or action contract. This command checks saved evidence without launching
 a browser.
+
+#### Measure canonical verification
+
+Run the workspace benchmark with a previously built distribution and the
+candidate distribution:
+
+```sh
+bun scripts/verify-workspace-benchmark.ts --canonical <baseline-dist> <candidate-dist> 7
+```
+
+It checks full and incremental reports for equality across two projects
+with two forms and two engine groups each. It measures full verification,
+warm checkpoint runs, and an edit to one independent form action. The
+candidate reports p50/p95 durations, file content reads, bytes, and JSON/HTML
+parses by phase. Durations within a phase are summed across projects, so they
+can exceed elapsed wall time. The benchmark builds synthetic, portable
+browser evidence and measures verification of the saved artifacts.
 
 ### Read verification failures in CI
 

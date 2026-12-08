@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.6.0 — Incremental Doctor binding verification
+
+- Reuse Doctor bindings backed by unchanged HTML bytes and verified projection
+  declarations. Verify capture metadata and fall back to full analysis when
+  cached work cannot support the current run.
+- Share observed file hashes during the first checkpoint check, keep the final
+  recheck, and avoid rewriting an identical checkpoint.
+- Measure full verification, warm checkpoints, and one-action changes with the
+  canonical workspace benchmark, including file reads and parses by phase.
+
 ## 1.5.0 — Browser engine evidence and action diagnostics
 
 - Require independent native and enhanced submission evidence for each configured
