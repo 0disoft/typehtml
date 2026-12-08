@@ -10,6 +10,7 @@ import { compareFormFiles } from '../src/contract/form-diff.ts';
 import { migrateFormContract } from '../src/contract/migrate-form.ts';
 import { generateFiles } from '../src/generate.ts';
 import { verifyProject } from '../src/verify.ts';
+import { formatVerifyText } from '../src/verify-format.ts';
 import { verifyWorkspace } from '../src/verify-workspace.ts';
 
 const origin = 'https://typehtml-v1.invalid';
@@ -187,31 +188,27 @@ test('migrates an explicit flat action with its public output and refuses ambigu
 });
 
 async function recordCanonicalEvidence(root: string, declaration = contract, engines?: readonly BrowserEvidenceEngine[]) {
-  const paired = defineContractBrowserVerification(declaration, { source: 'form.json', baseline: 'baseline.json', outDir: 'generated', scenarios: [
+  const paired = defineContractBrowserVerification(declaration, { source: 'form.json', baseline: 'baseline.json', outDir: 'generated',
+    ...(engines === undefined ? {} : { requiredEngines: engines, stableIds: true }), scenarios: [
     { id: 'save-check', actionId: 'save', location: '/done/fixture' }, { id: 'preview-check', actionId: 'preview', location: '/done/fixture' },
   ] });
   const app = fixture(declaration);
-  const captureIdsFor = (captureIds: (typeof paired.scenarios)[number]['captureIds'], engine?: BrowserEvidenceEngine) =>
-    engine === undefined ? captureIds : {
-      nativeInitialStateId: engine + '-' + captureIds.nativeInitialStateId, nativeInvalidStateId: engine + '-' + captureIds.nativeInvalidStateId,
-      enhancedInitialStateId: engine + '-' + captureIds.enhancedInitialStateId, enhancedDomStateId: engine + '-' + captureIds.enhancedDomStateId,
-    };
-  const recordings = (engine?: BrowserEvidenceEngine) => Promise.all(paired.scenarios.map(async ({ id, action, captureIds: selection, location }) => {
-    const captureIds = captureIdsFor(selection, engine);
-    const submit = action.id === 'save' ? app.save : app.preview;
-    const initial = (stateId: string) => ({ stateId, request: { method: 'GET', url: origin + '/' },
-      response: new Response(app.view.render(csrf), { headers: { 'content-type': 'text/html' } }),
-    });
-    const post = async (name: string, enhanced: boolean) => ({ request: { method: 'POST', url: origin + action.path }, response: await submit(request(action.path, body(action.id, name), enhanced)) });
-    const invalid = await post(' ', false);
-    const destinationUrl = origin + location;
-    return { id, binding: app.binding, action,
-      native: { initial: initial(captureIds.nativeInitialStateId), invalid: { ...invalid, stateId: captureIds.nativeInvalidStateId }, success: { ...await post('fixture', false), destinationUrl } },
-      enhanced: { initial: initial(captureIds.enhancedInitialStateId), invalid: { ...await post(' ', true), dom: { stateId: captureIds.enhancedDomStateId, url: origin + '/', html: (await invalid.response.clone().text()) } },
-        success: { ...await post('fixture', true), destinationUrl, location },
-      }, hostObservations: { nativeInvalidPosts: 1, nativeSuccessPosts: 1, enhancedInvalidPosts: 1, enhancedSuccessPosts: 1, enhancedSummaryFocused: true },
-    };
-  }));
+  const recordings = (engine?: BrowserEvidenceEngine) => Promise.all(paired.runs.filter(run => run.engine === engine)
+    .map(async ({ id, action, captureIds, location }) => {
+      const submit = action.id === 'save' ? app.save : app.preview;
+      const initial = (stateId: string) => ({ stateId, request: { method: 'GET', url: origin + '/' },
+        response: new Response(app.view.render(csrf), { headers: { 'content-type': 'text/html' } }),
+      });
+      const post = async (name: string, enhanced: boolean) => ({ request: { method: 'POST', url: origin + action.path }, response: await submit(request(action.path, body(action.id, name), enhanced)) });
+      const invalid = await post(' ', false);
+      const destinationUrl = origin + location;
+      return { id, binding: app.binding, action,
+        native: { initial: initial(captureIds.nativeInitialStateId), invalid: { ...invalid, stateId: captureIds.nativeInvalidStateId }, success: { ...await post('fixture', false), destinationUrl } },
+        enhanced: { initial: initial(captureIds.enhancedInitialStateId), invalid: { ...await post(' ', true), dom: { stateId: captureIds.enhancedDomStateId, url: origin + '/', html: (await invalid.response.clone().text()) } },
+          success: { ...await post('fixture', true), destinationUrl, location },
+        }, hostObservations: { nativeInvalidPosts: 1, nativeSuccessPosts: 1, enhancedInvalidPosts: 1, enhancedSuccessPosts: 1, enhancedSummaryFocused: true },
+      };
+    }));
   const destination = { root, directory: join(root, 'captures'), inputs: paired.inputs };
   const context = { origin, redactFields: ['name', 'items[].qty'] };
   const evidence = engines === undefined ?
@@ -220,19 +217,7 @@ async function recordCanonicalEvidence(root: string, declaration = contract, eng
       engines: await Promise.all(engines.map(async engine => ({ engine, scenarios: await recordings(engine) }))),
     }, destination);
   const verify = join(root, 'verify.json');
-  const config = paired.config({ doctorConfig: evidence.configPath, browserReport: evidence.reportPath });
-  if (engines === undefined) await writeFile(verify, JSON.stringify(config));
-  else {
-    const required = engines.flatMap(engine => paired.scenarios.map(({ id, formId, action, location, captureIds }) => ({
-      engine, id, formId, actionId: action.id, location, ...captureIdsFor(captureIds, engine),
-    })));
-    await writeFile(verify, JSON.stringify({
-      ...config, doctor: { ...config.doctor, states: engines.flatMap(engine => config.doctor.states.map(state => engine + '-' + state)) },
-      contracts: config.contracts.map(link => ({ ...link, actions: engines.flatMap(engine =>
-        link.actions.map(action => ({ ...action, stateId: engine + '-' + action.stateId }))) })),
-      browserEvidence: { ...config.browserEvidence, requiredEngines: engines, required },
-    }));
-  }
+  await writeFile(verify, JSON.stringify(paired.config({ doctorConfig: evidence.configPath, browserReport: evidence.reportPath })));
   return { ...evidence, verify };
 }
 
@@ -255,6 +240,9 @@ test('verify/4 links generated output and actual POST identities for every actio
         detail: 'error' in step ? step.error : step.exitCode === 0 ? undefined : step.kind === 'doctor' ? step.result.report : step.result,
       })),
     }));
+    const browserStep = checked.steps.find(step => step.kind === 'browser-evidence');
+    expect(browserStep).toBeDefined();
+    if (browserStep && 'result' in browserStep) expect(browserStep.result).not.toHaveProperty('scenarioDiagnostics');
     expect(checked.links?.every(link => link.status === 'verified')).toBe(true);
     expect(checked.links).toHaveLength(16);
     const report = await readFile(evidence.reportPath, 'utf8');
@@ -266,6 +254,30 @@ test('verify/4 links generated output and actual POST identities for every actio
     await writeFile(evidence.reportPath, report.replace('typehtml-browser-submission/4', 'typehtml-browser-submission/3'));
     expect((await verifyProject(verify)).exitCode).toBe(2);
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('contract verification can preserve capture and comparison IDs across declaration reordering', () => {
+  const scenarios = [
+    { id: 'save-check', actionId: 'save', location: '/done/fixture' }, { id: 'preview-check', actionId: 'preview', location: '/done/fixture' },
+  ];
+  const paths = { source: 'form.json', baseline: 'baseline.json', outDir: 'generated' };
+  const configPaths = { doctorConfig: 'doctor.json', browserReport: 'browser.json' };
+  const legacy = defineContractBrowserVerification(contract, { ...paths, scenarios });
+  expect(legacy.scenarios[0]!.captureIds.nativeInitialStateId).toBe('pair-1-native');
+  expect(legacy.config(configPaths).comparisons.map(({ id }) => id)).toEqual(['action-1', 'action-2']);
+  expect(legacy.config(configPaths).browserEvidence).not.toHaveProperty('details');
+
+  const first = defineContractBrowserVerification(contract,
+    { ...paths, scenarios, stableIds: true, requiredEngines: ['chromium', 'firefox'] });
+  const reordered = defineFormContract({ ...contract.definition, actions: { preview: contract.definition.actions.preview!, save: contract.definition.actions.save! } });
+  const second = defineContractBrowserVerification(reordered,
+    { ...paths, scenarios: [...scenarios].reverse(), stableIds: true, requiredEngines: ['firefox', 'chromium'] });
+  const captureIds = (plan: typeof first) => Object.fromEntries(plan.runs.map(({ id, engine, captureIds }) => [engine + ':' + id, captureIds]));
+  const comparisonIds = (plan: typeof first) => Object.fromEntries(plan.config(configPaths).comparisons.map(({ id, actionId }) => [actionId, id]));
+  expect(captureIds(first)).toEqual(captureIds(second));
+  expect(comparisonIds(first)).toEqual(comparisonIds(second));
+  expect(new Set(first.config(configPaths).doctor.states).size).toBe(16);
+  expect(() => defineContractBrowserVerification(contract, { ...paths, scenarios, requiredEngines: ['firefox', 'firefox'] })).toThrow('unique browser evidence engine');
 });
 
 test('verify/4 matrix checks the same scenarios independently in each required browser engine', async () => {
@@ -295,6 +307,42 @@ test('verify/4 matrix checks the same scenarios independently in each required b
     expect(await check(2)).toHaveProperty('error');
     await writeFile(reportPath, JSON.stringify({ format: 'typehtml-browser-submission/4', scenarios: chromium!.scenarios }));
     expect(await check(2)).toHaveProperty('error');
+
+    await writeFile(reportPath, JSON.stringify({ ...report, engines: [
+      { ...chromium, scenarios: [chromium!.scenarios[0]!] },
+      { ...firefox, scenarios: firefox!.scenarios.map(scenario => scenario.id === 'save-check' ?
+        { ...scenario, native: { ...scenario.native, invalid: { ...scenario.native.invalid, sha256: 'a'.repeat(64) } } } : scenario) },
+    ] }));
+    const checked = await verifyProject(verify);
+    expect(checked.exitCode).toBe(2);
+    expect(checked.steps.find(step => step.kind === 'browser-evidence')).toMatchObject({ result: {
+      status: 'conflict', scenarioId: 'save-check', engine: 'firefox', scenarioDiagnostics: [
+        { id: 'save-check', actionId: 'save', engine: 'chromium', status: 'verified' },
+        { id: 'preview-check', actionId: 'preview', engine: 'chromium', status: 'incomplete', reason: 'scenario-missing', path: reportPath },
+        { id: 'save-check', actionId: 'save', engine: 'firefox', status: 'conflict', reason: 'capture-digest-or-status-mismatch',
+          path: expect.stringContaining(firefox!.scenarios[0]!.native.invalid.stateId + '.html') },
+        { id: 'preview-check', actionId: 'preview', engine: 'firefox', status: 'verified' },
+      ],
+    } });
+    expect(formatVerifyText(checked)).toContain('chromium scenario "preview-check", action "preview" — scenario-missing');
+
+    await writeFile(reportPath, JSON.stringify(report));
+    const workspace = join(root, 'workspace.json');
+    await writeFile(workspace, JSON.stringify({ format: 'typehtml-verify-workspace/2', sharedInputs: [],
+      projects: [{ id: 'fixture', root: '.', config: 'verify.json', runtimeInputs: ['form.json'] }] }));
+    const options = { checkpoint: join(root, 'checkpoint.json'), environment: 'fixture' };
+    expect((await verifyWorkspace(workspace, options)).exitCode).toBe(0);
+    const { incremental, ...warm } = await verifyWorkspace(workspace, options);
+    expect(incremental?.projects[0]?.reused.scenarios).toEqual(['chromium:save-check', 'chromium:preview-check', 'firefox:save-check', 'firefox:preview-check']);
+    expect(JSON.parse(JSON.stringify(warm))).toEqual(JSON.parse(JSON.stringify(await verifyWorkspace(workspace))));
+
+    await rm(reportPath);
+    expect(await check(3)).toMatchObject({ result: { reason: 'browser-evidence-missing', scenarioDiagnostics: [
+      { id: 'save-check', engine: 'chromium', status: 'incomplete', path: reportPath },
+      { id: 'preview-check', engine: 'chromium', status: 'incomplete' },
+      { id: 'save-check', engine: 'firefox', status: 'incomplete' },
+      { id: 'preview-check', engine: 'firefox', status: 'incomplete' },
+    ] } });
 
     const config = JSON.parse(await readFile(verify, 'utf8'));
     config.browserEvidence.required.pop();

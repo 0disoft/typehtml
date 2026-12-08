@@ -2,6 +2,7 @@ import { writeFile } from 'node:fs/promises';
 import { dirname, relative, resolve } from 'node:path';
 import type { DoctorBindingConfig } from '../doctor/types.ts';
 import { writeBrowserSubmissionEvidence, type BrowserSubmissionEvidenceOptionsV4 } from './browser-submission.ts';
+import { BROWSER_SUBMISSION_MATRIX_FORMAT, BROWSER_SUBMISSION_V4_FORMAT, browserScenarioKey, type BrowserEvidenceEngine } from './browser-pair-report.ts';
 import type { defineContractBrowserVerification } from './contract-verification.ts';
 
 interface PlaywrightRequest {
@@ -65,6 +66,7 @@ type BrowserFlow = Readonly<{
 }>;
 export interface ContractPlaywrightRecording {
   readonly id: string;
+  readonly engine?: BrowserEvidenceEngine;
   readonly binding: DoctorBindingConfig;
   readonly native: BrowserFlow;
   readonly enhanced: BrowserFlow & Readonly<{ dom: Awaited<ReturnType<typeof observePlaywrightInvalidDom>> }>;
@@ -77,14 +79,18 @@ export async function writeContractPlaywrightEvidence(
   destination: Readonly<{ root: string; directory: string; configPath: string }>,
 ) {
   const { recordings, ...context } = options;
-  const indexed = new Map(recordings.map(recording => [recording.id, recording]));
-  if (indexed.size !== recordings.length || indexed.size !== plan.scenarios.length) throw new TypeError('expected one Playwright recording per scenario');
-  const scenarios = plan.scenarios.map(({ id, action, location, captureIds }) => {
-    const recording = indexed.get(id);
-    if (recording === undefined) throw new TypeError(`missing Playwright recording: ${id}`);
+  const indexed = new Map(recordings.map(recording => [browserScenarioKey(recording.id, recording.engine), recording]));
+  if (indexed.size !== recordings.length || indexed.size !== plan.runs.length) {
+    throw new TypeError(plan.requiredEngines.length === 0 ? 'expected one Playwright recording per scenario' :
+      'expected one Playwright recording per scenario and engine');
+  }
+  const scenarios = plan.runs.map(({ id, engine, action, location, captureIds }) => {
+    const key = browserScenarioKey(id, engine);
+    const recording = indexed.get(key);
+    if (recording?.id !== id || recording.engine !== engine) throw new TypeError('missing Playwright recording: ' + key);
     const { binding, native, enhanced } = recording;
     const { summaryFocused, ...dom } = enhanced.dom;
-    return { id, action, binding,
+    return { id, engine, action, binding,
       native: { initial: { ...native.initial, stateId: captureIds.nativeInitialStateId },
         invalid: { ...native.invalid, stateId: captureIds.nativeInvalidStateId }, success: native.success },
       enhanced: { initial: { ...enhanced.initial, stateId: captureIds.enhancedInitialStateId },
@@ -96,8 +102,12 @@ export async function writeContractPlaywrightEvidence(
   });
   const configPath = resolve(destination.configPath);
   const root = relative(dirname(configPath), resolve(destination.root)).replaceAll('\\', '/') || '.';
-  const saved = await writeBrowserSubmissionEvidence({ ...context, format: 'typehtml-browser-submission/4', scenarios },
-    { root: destination.root, directory: destination.directory, inputs: plan.inputs });
+  const capture = { root: destination.root, directory: destination.directory, inputs: plan.inputs };
+  const saved = plan.requiredEngines.length === 0
+    ? await writeBrowserSubmissionEvidence({ ...context, format: BROWSER_SUBMISSION_V4_FORMAT, scenarios }, capture)
+    : await writeBrowserSubmissionEvidence({ ...context, format: BROWSER_SUBMISSION_MATRIX_FORMAT, engines: plan.requiredEngines.map(engine => ({
+      engine, scenarios: scenarios.filter(scenario => scenario.engine === engine),
+    })) }, capture);
   const config = plan.config({ root, doctorConfig: saved.configPath, browserReport: saved.reportPath });
   await writeFile(configPath, JSON.stringify(config, null, 2) + '\n');
   return { config, configPath };

@@ -20,17 +20,35 @@ export interface RequiredBrowserEvidence {
   readonly profile: 'v1' | 'v2' | 'v3' | 'v4';
   readonly required: readonly RequiredBrowserScenario[];
   readonly matrix: boolean;
+  readonly details: boolean;
 }
 
-export async function inspectBrowserEvidence(root: string, { path, profile, required, matrix }: RequiredBrowserEvidence,
+type ScenarioProblem = Readonly<{ exitCode: 2 | 3; result: {
+  status: 'conflict' | 'incomplete'; reason: string; scenarioId: string; engine?: BrowserEvidenceEngine; stateId?: string;
+} }>;
+
+export async function inspectBrowserEvidence(root: string, { path, profile, required, matrix, details }: RequiredBrowserEvidence,
   states: ReadonlyMap<string | null, DoctorStateEvidence['capture']>, paths: ReadonlyMap<string, string>,
   links: ReadonlyMap<string, ContractLinkResult>, onInput: InputDigestSink, checkpoint?: VerificationCheckpoint,
+  artifactPaths?: ReadonlyMap<string, string>,
 ) {
+  const diagnostics = (checks?: readonly (ScenarioProblem | undefined)[]) => details ? {
+    scenarioDiagnostics: required.map(({ id, engine, formId, actionId }, index) => {
+      const problem = checks?.[index]?.result;
+      const reason = checks === undefined ? 'browser-evidence-missing' : problem?.reason;
+      const stateId = problem?.stateId;
+      return { id, formId, actionId, ...(engine === undefined ? {} : { engine }),
+        status: checks === undefined ? 'incomplete' as const : problem?.status ?? 'verified' as const,
+        ...(reason === undefined ? {} : { reason }), path: stateId === undefined ? path : artifactPaths?.get(stateId) ?? path,
+        ...(stateId === undefined ? {} : { stateId }),
+      };
+    }),
+  } : {};
   let value;
   try { value = await readSubmissionEvidence(root, path, onInput); }
   catch (error) {
     if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
-      return { exitCode: 3, result: { status: 'incomplete', reason: 'browser-evidence-missing' } } as const;
+      return { exitCode: 3, result: { status: 'incomplete', reason: 'browser-evidence-missing', ...diagnostics() } } as const;
     }
     throw error;
   }
@@ -43,7 +61,7 @@ export async function inspectBrowserEvidence(root: string, { path, profile, requ
     const scenarios = profile === 'v3' || profile === 'v4' ? readBrowserSubmissionPairs(value, profile) : readBrowserSubmissionReport(value, profile);
     for (const scenario of scenarios) byId.set(scenario.id, scenario);
   }
-  const checks = required.map((rule) => {
+  const checks = required.map((rule): ScenarioProblem | undefined => {
     const { id, engine, formId, actionId, captureStateIds } = rule;
     const key = browserScenarioKey(id, engine);
     const scope = engine === undefined ? {} : { engine };
@@ -101,8 +119,10 @@ export async function inspectBrowserEvidence(root: string, { path, profile, requ
     if (problem === undefined && digest !== undefined) checkpoint?.recordScenario(key, digest);
     return problem;
   });
-  return checks.find((check) => check?.exitCode === 2) ?? checks.find((check) => check !== undefined) ??
-    { exitCode: 0, result: { status: 'verified', scenarios: required.map(({ id, engine }) => {
+  const problem = checks.find((check) => check?.exitCode === 2) ?? checks.find((check) => check !== undefined);
+  const summary = diagnostics(checks);
+  if (problem !== undefined) return { ...problem, result: { ...problem.result, ...summary } };
+  return { exitCode: 0, result: { status: 'verified', ...summary, scenarios: required.map(({ id, engine }) => {
       const scenario = byId.get(browserScenarioKey(id, engine))!;
       return engine === undefined ? scenario : { ...scenario, engine };
     }) } } as const;

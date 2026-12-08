@@ -56,7 +56,12 @@ function stepDetails(step: VerifyStep): string[] {
       if (!('reason' in result)) return [result.status];
       const scenario = 'scenarioId' in result && result.scenarioId !== undefined ? `scenario ${quote(result.scenarioId)} — ` : '';
       const state = 'stateId' in result && result.stateId !== undefined ? ` (state ${quote(result.stateId)})` : '';
-      return [`${scenario}${result.reason}${state}`];
+      const engine = 'engine' in result && result.engine !== undefined ? `${result.engine} ` : '';
+      const diagnostics = 'scenarioDiagnostics' in result ? result.scenarioDiagnostics ?? [] : [];
+      return [`${engine}${scenario}${result.reason}${state}`,
+        ...listDetails(diagnostics.filter(({ status }) => status !== 'verified'), ({ id, engine, actionId, reason, status, path, stateId }) =>
+          `${engine === undefined ? '' : engine + ' '}scenario ${quote(id)}, action ${quote(actionId)} — ${reason ?? status} in ${quote(path)}${stateId === undefined ? '' : ' (state ' + quote(stateId) + ')'}`),
+      ];
     }
   }
 }

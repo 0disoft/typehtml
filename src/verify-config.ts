@@ -207,7 +207,7 @@ export function parseVerifyConfig(value: JsonValue, configPath: string, version:
   }
   let browserEvidence: RequiredBrowserEvidence | undefined;
   if (config.browserEvidence !== undefined) {
-    const evidence = object(config.browserEvidence, '$.browserEvidence', ['path', 'required', 'profile', ...(canonical ? ['requiredEngines'] : [])]);
+    const evidence = object(config.browserEvidence, '$.browserEvidence', ['path', 'required', 'profile', ...(canonical ? ['requiredEngines', 'details'] : [])]);
     const profile = evidence.profile === undefined ? 'v1' : evidence.profile;
     if (canonical ? profile !== 'v4' : profile !== 'v1' && profile !== 'v2' && profile !== 'v3') throw new TypeError(canonical ? 'verify/4 requires browser evidence profile v4' : '$.browserEvidence.profile must be v1, v2, or v3');
     if (profile !== 'v1' && profile !== 'v2' && profile !== 'v3' && profile !== 'v4') throw new TypeError('invalid browser evidence profile');
@@ -216,6 +216,7 @@ export function parseVerifyConfig(value: JsonValue, configPath: string, version:
     if (fixtures.includes(path) || suites.some((suite) => suite.path === path)) throw new TypeError('submission evidence paths must be unique');
     const specs = list(evidence.required, '$.browserEvidence.required');
     if (specs.length > MAX_SUBMISSION_SCENARIOS) throw new TypeError('too many required browser scenarios');
+    if (evidence.details !== undefined && typeof evidence.details !== 'boolean') throw new TypeError('$.browserEvidence.details must be a boolean');
     const engines = new Set<BrowserEvidenceEngine>();
     if (evidence.requiredEngines !== undefined) {
       for (const engine of list(evidence.requiredEngines, '$.browserEvidence.requiredEngines')) uniqueBrowserEvidenceEngine(engine, engines);
@@ -267,7 +268,7 @@ export function parseVerifyConfig(value: JsonValue, configPath: string, version:
       const observed = new Set(required.map(({ formId, actionId }) => JSON.stringify([formId, actionId])));
       if (links?.some(({ formId, actionId }) => !observed.has(JSON.stringify([formId, actionId])))) throw new TypeError('verify/4 requires observed browser POSTs for every linked action');
     }
-    browserEvidence = { path, profile, required, matrix: engines.size > 0 };
+    browserEvidence = { path, profile, required, matrix: engines.size > 0, details: evidence.details === true };
   }
   if (canonical && browserEvidence === undefined) throw new TypeError('verify/4 requires browser evidence profile v4');
   return { root, generation, comparisons, doctor: { config: toPath(doctor.config, '$.doctor.config'), states }, links, fixtures, suites, browserEvidence };

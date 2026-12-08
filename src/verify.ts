@@ -117,6 +117,7 @@ export async function verifyProject(configPath: string, appRoot?: string, checkp
     }
     let captures = new Map<string | null, DoctorStateEvidence['capture']>();
     const capturePaths = new Map<string, string>();
+    const artifactPaths = new Map<string, string>();
     steps.push(await step('doctor', async (onInput) => {
       const projections = new Map<string, VerifiedProjection>();
       const addProjection = (value: VerifiedProjection) => projections.set(projectionKey(value.formId, value.actionId), value);
@@ -143,7 +144,9 @@ export async function verifyProject(configPath: string, appRoot?: string, checkp
         const documentPaths = new Map(result.submissions.map(({ artifact, context }) => [artifact.path, new URL(context.documentUrl).pathname]));
         for (const { stateId, path } of result.states) {
           const pathname = documentPaths.get(path);
-          if (stateId !== null && pathname !== undefined) capturePaths.set(stateId, pathname);
+          if (stateId === null) continue;
+          if (pathname !== undefined) capturePaths.set(stateId, pathname);
+          if (selected.browserEvidence.details) artifactPaths.set(stateId, path);
         }
       }
       const selectedStates: StepResults['doctor']['selectedStates'] = selected.doctor.states.map((stateId) => {
@@ -164,7 +167,7 @@ export async function verifyProject(configPath: string, appRoot?: string, checkp
       }
       if (selected.browserEvidence !== undefined) {
         const evidence = selected.browserEvidence;
-        steps.push(await step('browser-evidence', (input) => inspectBrowserEvidence(selected.root, evidence, captures, capturePaths, actions, input, incremental)));
+        steps.push(await step('browser-evidence', (input) => inspectBrowserEvidence(selected.root, evidence, captures, capturePaths, actions, input, incremental, artifactPaths)));
       }
     }
     if (incremental !== undefined) {
