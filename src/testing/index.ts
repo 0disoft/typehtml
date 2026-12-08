@@ -1,5 +1,7 @@
 export * from './request.ts';
 export { defineContractBrowserVerification } from './contract-verification.ts';
+export { observePlaywrightResponse, observePlaywrightInvalidDom, trackPlaywrightPosts, writeContractPlaywrightEvidence,
+  type ContractPlaywrightRecording } from './playwright-evidence.ts';
 export { runFormSubmissionFixture, writeFormSubmissionFixture, trackFixtureUploads,
   type FormSubmissionFixture, type FormSubmissionFixtureOptions, type FixtureUploadTracker } from './submission-fixture.ts';
 export { runFormSubmissionSuite, writeFormSubmissionSuite,

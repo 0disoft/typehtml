@@ -4,13 +4,39 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { bindSchemaForm, defineNativeFormActions, defineNativeFormView, defineWireForm, STRUCTURED_SUBMISSION_MEDIA_TYPE } from '../src/index.ts';
 import { generateFiles } from '../src/generate.ts';
-import { composeNativeFormVerification, defineNativeFormVerification, writeBrowserSubmissionEvidence,
+import { composeNativeFormVerification, defineNativeFormVerification, observePlaywrightInvalidDom, observePlaywrightResponse,
+  trackPlaywrightPosts, writeBrowserSubmissionEvidence,
   type BrowserSubmissionEvidenceOptionsV2, type BrowserSubmissionEvidenceOptionsV3 } from '../src/testing/index.ts';
 import { verifyProject } from '../src/verify.ts';
 import { formatVerifyText } from '../src/verify-format.ts';
 import { verifyWorkspace } from '../src/verify-workspace.ts';
 
 const origin = 'https://browser-fixture.test';
+
+test('Playwright observations keep redirect headers without reading the redirect body or recording cookies', async () => {
+  const observation = await observePlaywrightResponse({
+    request: () => ({ method: () => 'POST' }), url: () => origin + '/save', status: () => 303,
+    headerValue: async name => name === 'location' ? '/done' : name === 'set-cookie' ? 'never-capture=this' : null,
+    text: async () => { throw new Error('Playwright cannot read the body of a redirect'); },
+  });
+  expect(observation.request).toEqual({ method: 'POST', url: origin + '/save' });
+  expect(observation.response.status).toBe(303);
+  expect(observation.response.headers.get('location')).toBe('/done');
+  expect(observation.response.headers.has('set-cookie')).toBe(false);
+  expect(observation.response.body).toBeNull();
+  let listener: ((request: { method(): string }) => void) | undefined;
+  const tracker = trackPlaywrightPosts({ on: (_event, subscribed) => { listener = subscribed; },
+    off: (_event, subscribed) => { if (listener === subscribed) listener = undefined; } });
+  listener?.({ method: () => 'GET' });
+  listener?.({ method: () => 'POST' });
+  listener?.({ method: () => 'POST' });
+  expect(tracker.count()).toBe(2);
+  tracker.dispose();
+  expect(listener).toBeUndefined();
+  let url = origin + '/edit';
+  await expect(observePlaywrightInvalidDom({ url: () => url, content: async () => '<html></html>',
+    locator: () => ({ count: async () => { url = origin + '/done'; return 1; } }) })).rejects.toThrow('page navigated');
+});
 const fields = { name: { type: 'string', required: true } } as const;
 const save = defineWireForm({ id: 'profile.save', path: '/save', fields });
 const preview = defineWireForm({ id: 'profile.preview', path: '/preview', fields });
