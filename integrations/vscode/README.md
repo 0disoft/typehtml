@@ -9,7 +9,7 @@ application correctness.
 
 ## Install locally
 
-1. Install `@0disoft/typehtml@alpha` in your application using npm or Bun.
+1. Install `@0disoft/typehtml` in your application using npm or Bun.
    Local `.tgz` installations remain supported.
 2. In VS Code, choose **Extensions: Install from VSIX...** and select
    `typehtml-vscode-0.1.4.vsix` from this repository's `artifacts/` directory.

@@ -277,7 +277,7 @@ callbacks. User callbacks and per-code overrides continue to work.
 ## Connect saved HTML snapshots to VS Code
 
 The optional `typehtml-vscode-0.1.4.vsix` is separate from the npm archive. Install
-`@0disoft/typehtml@alpha` (or a local tarball) in the application, build the VSIX from the public repository as described below, use VS Code's **Extensions: Install from
+`@0disoft/typehtml` (or a local tarball) in the application, build the VSIX from the public repository as described below, use VS Code's **Extensions: Install from
 VSIX...**, then configure a trusted local workspace:
 
 ```json

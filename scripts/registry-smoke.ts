@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const manifest = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
 const registry = 'https://registry.npmjs.org/';
+const expectedTag = process.env.TYPEHTML_REGISTRY_TAG ?? manifest.publishConfig?.tag ?? 'latest';
 const node = Bun.which('node');
 const npmPath = Bun.which(process.platform === 'win32' ? 'npm.cmd' : 'npm');
 if (node === null || npmPath === null) throw new Error('Node/npm required for registry verification');
@@ -46,7 +47,8 @@ try {
     'dist-tags': Record<string, string>;
     versions: Record<string, { version: string; dist: { tarball: string; integrity: string } }>;
   };
-  expect(packument['dist-tags'].alpha === manifest.version, 'alpha dist-tag does not match the intended release');
+  expect(Object.hasOwn(packument['dist-tags'], expectedTag) && packument['dist-tags'][expectedTag] === manifest.version,
+    `${expectedTag} dist-tag does not match the intended release`);
   const published = packument.versions[manifest.version];
   expect(published !== undefined && published.version === manifest.version, 'exact registry release is missing');
   const tarballUrl = new URL(published.dist.tarball);
@@ -68,8 +70,8 @@ try {
     const runtime = manager === 'npm' ? 'node' : 'bun';
     const app = join(fixture, `${runtime} registry app`);
     const initializer = manager === 'npm'
-      ? [...npm, 'exec', '--yes', `--package=${manifest.name}@alpha`, '--', 'typehtml']
-      : [process.execPath, 'x', '--package', `${manifest.name}@alpha`, 'typehtml'];
+      ? [...npm, 'exec', '--yes', `--package=${manifest.name}@${expectedTag}`, '--', 'typehtml']
+      : [process.execPath, 'x', '--package', `${manifest.name}@${expectedTag}`, 'typehtml'];
     await run([...initializer, 'init', app, '--runtime', runtime, '--package-manager', manager], launcher);
     const created = JSON.parse(await readFile(join(app, 'package.json'), 'utf8'));
     expect(created.dependencies[manifest.name] === `^${manifest.version}`, 'starter did not use the intended registry version range');
@@ -80,7 +82,7 @@ try {
     await run([...runner, 'run', 'generate'], app);
     await run([...runner, 'run', 'check'], app);
     if (runtime === 'node') await run([...runner, 'run', 'build'], app);
-    checks.push(`${manager === 'npm' ? 'npx' : 'bunx'} @alpha init, registry dependency install, generate/check${runtime === 'node' ? '/ESM build' : ''}`);
+    checks.push(`${manager === 'npm' ? 'npx' : 'bunx'} @${expectedTag} init, registry dependency install, generate/check${runtime === 'node' ? '/ESM build' : ''}`);
   }
   console.log(JSON.stringify({ status: 'passed', package: `${manifest.name}@${manifest.version}`,
     distTags: packument['dist-tags'], tarball: tarballUrl.href, integrity,

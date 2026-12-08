@@ -18,15 +18,15 @@ The package is `@0disoft/typehtml`, with prereleases on the `alpha` channel. Do 
 
 ```sh
 # Existing project:
-npm install @0disoft/typehtml@alpha
+npm install @0disoft/typehtml
 # Or:
-bun add @0disoft/typehtml@alpha
+bun add @0disoft/typehtml
 ```
 
 To create a Node/npm project without cloning this repository:
 
 ```sh
-npx --yes --package=@0disoft/typehtml@alpha typehtml init ./my-app --runtime node --package-manager npm
+npx --yes --package=@0disoft/typehtml typehtml init ./my-app --runtime node --package-manager npm
 cd my-app
 npm install
 npm run generate
@@ -37,7 +37,7 @@ npm run dev
 For a Bun project:
 
 ```sh
-bunx --package @0disoft/typehtml@alpha typehtml init ./my-bun-app --runtime bun --package-manager bun
+bunx --package @0disoft/typehtml typehtml init ./my-bun-app --runtime bun --package-manager bun
 cd my-bun-app
 bun install
 bun run generate
@@ -102,7 +102,7 @@ using **Preview greeting** to see a native HTML 422 with both buttons and the
 original input. Follow the error link, correct the name, and submit again.
 The default profile is `plain`.
 
-Local archives remain supported alongside the npm alpha channel. Archives under `artifacts/` are generated files, not tracked Git files. The optional VSIX is built separately from source; it is not in the core npm package and has no Marketplace listing. See [developer tools](DEVELOPER_TOOLS.md) for its build/install path.
+Local archives remain supported alongside the public npm package. Archives under `artifacts/` are generated files, not tracked Git files. The optional VSIX is built separately from source; it is not in the core npm package and has no Marketplace listing. See [developer tools](DEVELOPER_TOOLS.md) for its build/install path.
 
 ## Verify a rich starter in CI
 
@@ -173,7 +173,7 @@ Edit `form.json`, regenerate, and keep the HTML field names and constraints alig
 
 ## Existing projects
 
-Install `@0disoft/typehtml@alpha` (or a local tarball), import `defineForm` and `createFormHandler` from `@0disoft/typehtml`, and connect the returned handler to a matching POST route. Keep your current renderer, router, authentication system, and package manager.
+Install `@0disoft/typehtml` (or a local tarball), import `defineForm` and `createFormHandler` from `@0disoft/typehtml`, and connect the returned handler to a matching POST route. Keep your current renderer, router, authentication system, and package manager.
 
 The [API guide](API.md) covers the handler hooks. Hooks must call your real policies and persistence code. A project that has no authenticated accounts must explicitly choose how it represents a public requester; TypeHTML does not infer access policy from field names.
 

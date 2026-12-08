@@ -9,9 +9,9 @@ The core, adapters, and Doctor run on Node.js 22+ and Bun 1.4+. The optional SQL
 Install the npm alpha in a consumer project:
 
 ```sh
-npm install @0disoft/typehtml@alpha "zod@^4"
+npm install @0disoft/typehtml "zod@^4"
 # Or:
-bun add @0disoft/typehtml@alpha "zod@^4"
+bun add @0disoft/typehtml "zod@^4"
 ```
 
 Use `@0disoft/typehtml@0.1.0-alpha.8` for this exact release, or a local `.tgz` path for an archive build. Zod is the example's application dependency. Valibot 1 and ArkType 2 Standard Schema implementations are also tested; install the validator you use rather than all three. TypeHTML does not load your validator library automatically.

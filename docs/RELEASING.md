@@ -1,8 +1,8 @@
 # Releasing TypeHTML
 
-The public package is `@0disoft/typehtml`. Prereleases use the `alpha` dist-tag and public access. Do not promote an alpha to `latest` as part of a routine alpha release. npm core publication, Git push/tags, GitHub release assets and Marketplace publication are separate actions. This guide does not configure automatic publishing or CI jobs.
+The public package is `@0disoft/typehtml`. Stable releases use the `latest` dist-tag and prereleases use `alpha`. npm core publication, Git push/tags, GitHub release assets and Marketplace publication are separate actions. This guide does not configure automatic publishing or CI jobs.
 
-For the initial registry entry, npm may initialize `latest` to the same prerelease as `alpha`. Record the actual tags; `latest` does not turn that version into a stable API. Consumer instructions use `@alpha` or an exact version explicitly.
+For the initial registry entry, npm may initialize `latest` to the same prerelease as `alpha`. Record the actual tags; `latest` does not turn that version into a stable API. Use an exact version in examples tied to one release.
 
 ## Prepare the source
 
@@ -34,22 +34,22 @@ For browser-facing changes, run `bun scripts/browser-hydration-smoke.ts`. To inc
 Review a publish dry run using the **archive**, not a source-directory publish that could rebuild different bytes:
 
 ```sh
-npm publish ./artifacts/0disoft-typehtml-<version>.tgz --dry-run --ignore-scripts --access public --tag alpha --registry=https://registry.npmjs.org/
+npm publish ./artifacts/0disoft-typehtml-<version>.tgz --dry-run --ignore-scripts --access public --tag latest --registry=https://registry.npmjs.org/
 ```
 
 The allowlist is compiled `dist/`, README, license, changelog and the selected user guides declared in `package.json`. Inspect the reported files; credentials, local configuration, tests, caches, `node_modules`, editor bundles and source-only research records do not belong in the core archive. Record its SHA-256/SHA-512 and file count. Do not edit the archive or rebuild it between verification and publication.
 
 ## Publish and verify
 
-Only after publication is explicitly authorized:
+Publish the authorized release. For a prerelease, use `--tag alpha` in both publish commands.
 
 ```sh
-npm publish ./artifacts/0disoft-typehtml-<version>.tgz --ignore-scripts --access public --tag alpha --registry=https://registry.npmjs.org/
+npm publish ./artifacts/0disoft-typehtml-<version>.tgz --ignore-scripts --access public --tag latest --registry=https://registry.npmjs.org/
 npm view @0disoft/typehtml@<version> version dist.integrity dist.tarball --json --registry=https://registry.npmjs.org/
 npm dist-tag ls @0disoft/typehtml --registry=https://registry.npmjs.org/
 ```
 
-Complete npm's own authentication/2FA challenge when requested. If a request fails or times out ambiguously, query the exact registry version before retrying; do not assume the upload failed or change versions blindly. Download the registry tarball and compare its SHA-512 integrity and bytes with the verified local archive. Use a fresh consumer/cache to install the exact published version and execute the documented registry `npx`/`bunx` starter flow. Verify `alpha` points to the intended version.
+Complete npm's own authentication/2FA challenge when requested. If a request fails or times out ambiguously, query the exact registry version before retrying; do not assume the upload failed or change versions blindly. Download the registry tarball and compare its SHA-512 integrity and bytes with the verified local archive. Use a fresh consumer/cache to install the exact published version and execute the documented registry `npx`/`bunx` starter flow. Verify the selected tag points to the intended version.
 
 `bun scripts/registry-smoke.ts` performs those public registry/download checks and fresh npm/Node and Bun starter generation/checks for the current version. It uses dedicated temporary caches and empty npm configuration files, then removes its consumer. It does not publish, start a server or require registry authentication.
 
