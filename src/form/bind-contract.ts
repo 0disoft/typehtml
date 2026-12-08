@@ -18,6 +18,11 @@ type DecodedValidator<Input, Output> =
   (input: Input, options?: StandardSchemaV1.Options) => StandardSchemaV1.Result<Output> | Promise<StandardSchemaV1.Result<Output>>;
 type DecodedResult = ReturnType<DecodedValidator<unknown, unknown>>;
 type DecodedOutput<R extends DecodedResult> = Extract<Awaited<R>, StandardSchemaV1.SuccessResult<unknown>>['value'];
+const decodedVendor = 'typehtml-decoded';
+// A direct Standard Schema call has no proof that it went through this form's decoder.
+const unavailableDecodedInput: AnyStandardSchema = { '~standard': {
+  version: 1, vendor: decodedVendor, validate: () => ({ issues: [{ message: 'Validate decoded input through the bound form.' }] }),
+} };
 
 /** Bind real validators to an action; the canonical media type and row protocol follow the bound action. */
 export function bindContractAction<const D extends FormContractDefinition, K extends ActionKey<D>, I extends AnyStandardSchema, O extends AnyStandardSchema>(
@@ -44,16 +49,11 @@ export function bindContractAction<const D extends FormContractDefinition>(contr
   if ((input === undefined) === (validateDecoded === undefined) || validateDecoded !== undefined && typeof validateDecoded !== 'function') {
     throw new TypeError('bind an input schema or a decoded validator');
   }
-  const vendor = 'typehtml-decoded';
-  // A direct Standard Schema call has no proof that it went through this form's decoder.
-  const unavailable: AnyStandardSchema = { '~standard': { version: 1, vendor, validate: () => ({
-    issues: [{ message: 'Validate decoded input through the bound form.' }],
-  }) } };
   const decoded: AnyStandardSchema | undefined = validateDecoded === undefined ? undefined
-    : { '~standard': { version: 1, vendor, validate: (value, options) =>
+    : { '~standard': { version: 1, vendor: decodedVendor, validate: (value, options) =>
       validateDecoded(value as DecodedContractInput<DefinedFormContract<D>>, options),
     } };
-  const form = bindTypedSchemaForm(wire, { input: input ?? unavailable, output: schema, validationTimeoutMs });
+  const form = bindTypedSchemaForm(wire, { input: input === undefined ? unavailableDecodedInput : input, output: schema, validationTimeoutMs });
   registerBoundAction(form, { formId, actionId, contractSha256, primary: actionId === contract.definition.primaryActionId,
     multiple: Object.keys(contract.actions).length > 1, formNoValidate: declaration.formNoValidate === true,
     allowsAction: ({ id, path }) => Object.hasOwn(contract.actions, id) && contract.actions[id]!.wire.path === path,

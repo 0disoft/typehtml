@@ -40,6 +40,13 @@ test('canonical input types describe decoder defaults, nested paths, literals an
   expectTypeOf<DecodedContractInput<typeof upload>>().toBeUnknown();
 });
 
+test('canonical binding rejects malformed JavaScript validators at registration', () => {
+  const bind = (options: object) => Reflect.apply(bindContractAction, undefined, [contract, 'save', options]);
+  expect(() => bind({ input: null })).toThrow('expected a Standard Schema v1 validator');
+  expect(() => bind({ validateDecoded: null })).toThrow('bind an input schema or a decoded validator');
+  expect(() => bind({ input: null, validateDecoded: () => ({ value: {} }) })).toThrow('bind an input schema or a decoded validator');
+});
+
 test('a decoded validator receives typed input after decoding and preserves output inference', async () => {
   let calls = 0;
   const saved = bindContractAction(contract, 'save', { validateDecoded: async input => {
