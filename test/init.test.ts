@@ -94,6 +94,36 @@ describe('standalone starter creation', () => {
     }
   });
 
+  it('scaffolds browser wiring only for opted-in rich starters on both runtimes', async () => {
+    const parent = await mkdtemp(join(tmpdir(), 'typehtml-init-browser-'));
+    try {
+      for (const runtime of ['node', 'bun'] as const) {
+        const packageManager = runtime === 'node' ? 'npm' : 'bun';
+        const directory = join(parent, runtime);
+        const result = await initProject({ directory, runtime, packageManager, profile: 'rich', withBrowser: true });
+        expect(result.files).toContain('client.ts');
+        expect(result.files).toContain('verify-browser.ts');
+        expect(result.nextCommands).toContainEqual([packageManager, 'run', 'verify:browser']);
+        const manifest = JSON.parse(await readFile(join(directory, 'package.json'), 'utf8'));
+        expect(manifest.scripts.verify).toBeDefined();
+        expect(manifest.scripts['build:client']).toContain('esbuild');
+        expect(manifest.scripts['install:browser']).toContain('playwright install chromium');
+        expect(manifest.devDependencies.playwright).toBeDefined();
+        const app = await readFile(join(directory, 'app.ts'), 'utf8');
+        expect(app).toContain('"/client.js"');
+        expect(app).toContain("script-src 'self'");
+        expect(await readdir(directory)).not.toContain('node_modules');
+      }
+      const legacy = await initProject({ directory: join(parent, 'legacy'), profile: 'rich', withScenarios: true });
+      expect(legacy.files).not.toContain('client.ts');
+      expect(legacy.files).not.toContain('verify-browser.ts');
+      await expect(initProject({ directory: join(parent, 'plain'), withBrowser: true })).rejects.toThrow('rich');
+      expect(await readdir(parent)).not.toContain('plain');
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   it('vendors a local archive without installation and keeps its dependency portable after moving the app', async () => {
     const parent = await mkdtemp(join(tmpdir(), 'typehtml-init-package-'));
     try {

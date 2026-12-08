@@ -1,6 +1,6 @@
 {
   "name": "@0disoft/typehtml",
-  "version": "0.27.0",
+  "version": "0.28.0",
   "type": "module",
   "description": "Typed native HTML forms, server validation, and form contract diagnostics",
   "license": "MIT",
@@ -43,6 +43,10 @@
     "./testing": {
       "types": "./dist/testing/index.d.ts",
       "import": "./dist/testing/index.js"
+    },
+    "./browser": {
+      "types": "./dist/browser.d.ts",
+      "import": "./dist/browser.js"
     },
     "./catalog": {
       "types": "./dist/catalog/index.d.ts",

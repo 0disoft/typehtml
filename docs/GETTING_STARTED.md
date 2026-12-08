@@ -68,7 +68,7 @@ Maintainers can also build an installable npm tarball from the public source rep
 # Run from the TypeHTML repository.
 bun install
 bun run pack
-node dist/cli.js init ../my-typehtml-app --package-manager bun --package-source artifacts/0disoft-typehtml-0.27.0.tgz
+node dist/cli.js init ../my-typehtml-app --package-manager bun --package-source artifacts/0disoft-typehtml-0.28.0.tgz
 ```
 
 The package artifact is copied into the generated project automatically:
@@ -85,7 +85,7 @@ For npm installation:
 
 ```sh
 # Run the initializer from the built TypeHTML checkout.
-node dist/cli.js init ../my-typehtml-app --runtime node --package-manager npm --package-source artifacts/0disoft-typehtml-0.27.0.tgz
+node dist/cli.js init ../my-typehtml-app --runtime node --package-manager npm --package-source artifacts/0disoft-typehtml-0.28.0.tgz
 cd ../my-typehtml-app
 npm install
 npm run generate
@@ -111,7 +111,7 @@ To check both final submission and preview in CI, pass
 from its local archive, run `bun run pack` and then:
 
 ```sh
-node dist/cli.js init ../verified-app --profile rich --with-scenarios --runtime node --package-manager npm --package-source artifacts/0disoft-typehtml-0.27.0.tgz
+node dist/cli.js init ../verified-app --profile rich --with-scenarios --runtime node --package-manager npm --package-source artifacts/0disoft-typehtml-0.28.0.tgz
 cd ../verified-app
 npm install
 npm run generate
@@ -134,6 +134,28 @@ Commit the accepted contracts in `baselines/`. Review and update those files
 deliberately when accepting wire changes. The verify command never rewrites the
 baselines or regenerates stale output. Commit updated generated artifacts before
 running the verification gate on a clean CI checkout.
+
+### Enable optional browser submission
+
+Add `--with-browser` to a rich starter to enable JavaScript submission for
+both the primary and preview buttons. The generated form also submits with
+JavaScript disabled. Try the local package with:
+
+```sh
+node dist/cli.js init ../browser-app --profile rich --with-browser --runtime node --package-manager npm --package-source artifacts/0disoft-typehtml-0.28.0.tgz
+cd ../browser-app
+npm install
+npm run install:browser
+npm run verify:browser
+```
+
+For Bun, use `--runtime bun --package-manager bun` and run the same scripts
+with `bun run`. `verify:browser` starts its own loopback server, runs each
+action in Chromium with JavaScript on and off, and checks 422 input recovery,
+error focus, the final redirect, and the number of POSTs. It reports the
+directory of the redacted browser evidence. The generated `verify` script
+also remains available for HTTP checks without a browser. `npm run dev` or
+`bun run dev` builds the client bundle before starting the app.
 
 ## Starter files
 

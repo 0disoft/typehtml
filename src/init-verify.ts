@@ -88,7 +88,7 @@ process.exitCode = await verify();
 `;
 }
 
-const NAMED_ACTIONS = `const plan = defineNativeFormVerification(wireForm, nativeActions, {
+export const NAMED_ACTIONS = `const plan = defineNativeFormVerification(wireForm, nativeActions, {
   contracts: {
     [wireForm.id]: { stepId: 'generated', source: 'form.json', baseline: 'baselines/form.json', outDir: 'generated', profile: 'v4' },
     [preview.id]: { stepId: 'generated-preview', source: 'preview.form.json', baseline: 'baselines/preview.form.json', outDir: 'generated-preview', profile: 'v4' },

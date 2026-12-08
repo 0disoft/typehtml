@@ -7,12 +7,14 @@ import { defineNativeFormView } from './form/native-view.ts';
 import { createFormState } from './form/state.ts';
 import { defineWireForm, WIRE_FORM_FORMAT } from './form/wire-manifest.ts';
 import { starterVerifyScript } from './init-verify.ts';
+import { starterBrowserFiles, starterBrowserReadme } from './init-browser.ts';
 
 export type PackageManager = 'bun' | 'npm';
 export type StarterRuntime = 'bun' | 'node';
 export type InitOptions = Readonly<{
   directory: string; packageManager?: PackageManager; packageSource?: string; runtime?: StarterRuntime; profile?: 'plain' | 'rich'; withVerify?: boolean;
   withScenarios?: boolean;
+  withBrowser?: boolean;
 }>;
 export type InitResult = Readonly<{
   format: 'typehtml-init/1';
@@ -38,8 +40,11 @@ export async function initProject(options: InitOptions): Promise<InitResult> {
   if (runtime !== 'bun' && runtime !== 'node') throw new Error('runtime must be bun or node');
   if (options.profile !== undefined && options.profile !== 'plain' && options.profile !== 'rich') throw new Error('profile must be plain or rich');
   if (options.withVerify !== undefined && typeof options.withVerify !== 'boolean') throw new TypeError('withVerify must be a boolean');
-  const withScenarios = options.withScenarios === undefined ? false : options.withScenarios;
-  if (typeof withScenarios !== 'boolean') throw new TypeError('withScenarios must be a boolean');
+  if (options.withScenarios !== undefined && typeof options.withScenarios !== 'boolean') throw new TypeError('withScenarios must be a boolean');
+  if (options.withBrowser !== undefined && typeof options.withBrowser !== 'boolean') throw new TypeError('withBrowser must be a boolean');
+  const withBrowser = options.withBrowser === true;
+  if (withBrowser && options.profile !== 'rich') throw new TypeError('--with-browser requires --profile rich');
+  const withScenarios = withBrowser || options.withScenarios === true;
   const withVerify = withScenarios || options.withVerify === true;
   if (withVerify && options.profile !== 'rich') throw new TypeError(withScenarios ? '--with-scenarios requires --profile rich' : '--with-verify requires --profile rich');
   let existed = false;
@@ -53,7 +58,7 @@ export async function initProject(options: InitOptions): Promise<InitResult> {
   }
   const archive = options.packageSource === undefined ? undefined : await readPackageSource(options.packageSource);
   const files: Readonly<Record<string, string | Uint8Array>> = {
-    ...starterFiles(directory, packageManager, runtime, archive !== undefined, options.profile === 'rich', withVerify, withScenarios),
+    ...starterFiles(directory, packageManager, runtime, archive !== undefined, options.profile === 'rich', withVerify, withScenarios, withBrowser),
     ...(archive === undefined ? {} : { [VENDORED_PACKAGE]: archive }),
   };
   await mkdir(parent, { recursive: true });
@@ -85,7 +90,8 @@ export async function initProject(options: InitOptions): Promise<InitResult> {
     format: 'typehtml-init/1', status: 'created', directory, files: Object.keys(files),
     runtime: runtime === 'bun' ? 'Bun >=1.4.0' : 'Node.js >=22.0.0', packageManager,
     nextCommands: [[packageManager, 'install'], [packageManager, 'run', 'generate'], [packageManager, 'run', 'check'],
-      ...(withVerify ? [[packageManager, 'run', 'verify']] : []), [packageManager, 'run', 'dev']],
+      ...(withVerify ? [[packageManager, 'run', 'verify']] : []),
+      ...(withBrowser ? [[packageManager, 'run', 'install:browser'], [packageManager, 'run', 'verify:browser']] : []), [packageManager, 'run', 'dev']],
   };
 }
 
@@ -120,36 +126,46 @@ async function readPackageSource(source: string): Promise<Uint8Array> {
 }
 
 function starterFiles(directory: string, packageManager: PackageManager, runtime: StarterRuntime, vendored: boolean, rich: boolean,
-  withVerify: boolean, withScenarios: boolean,
+  withVerify: boolean, withScenarios: boolean, withBrowser: boolean,
 ): Readonly<Record<string, string>> {
   const name = basename(directory).toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^[-_]+|[-_]+$/g, '') || 'typehtml-app';
   const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
   const generate = 'typehtml generate --form form.json --out-dir generated --root .';
   const generatePreview = 'typehtml generate --form preview.form.json --out-dir generated-preview --root .';
   const run = `${packageManager} run`;
+  const buildClient = withBrowser ? `${run} build:client && ` : '';
   const scripts = {
-    dev: runtime === 'bun' ? 'bun run generate && bun server.ts' : `${run} build && node build/server.js`,
-    start: runtime === 'bun' ? 'bun run generate && bun server.ts' : `${run} build && node build/server.js`,
-    ...(runtime === 'node' ? { build: `${run} generate && tsc` } : {}),
+    dev: runtime === 'bun' ? `bun run generate && ${buildClient}bun server.ts` : `${run} build && node build/server.js`,
+    start: runtime === 'bun' ? `bun run generate && ${buildClient}bun server.ts` : `${run} build && node build/server.js`,
+    ...(runtime === 'node' ? { build: `${run} generate && ${buildClient}tsc` } : {}),
     generate: rich ? `${generate} && ${generatePreview}` : generate,
     'generate:check': rich ? `${generate} --check && ${generatePreview} --check` : `${generate} --check`,
     typecheck: 'tsc --noEmit',
     doctor: 'typehtml doctor --config doctor.config.json',
     check: `${run} generate:check && ${run} typecheck && ${run} doctor`,
     ...(withVerify ? { verify: runtime === 'bun' ? 'bun verify.ts' : 'tsc && node build/verify.js' } : {}),
+    ...(withBrowser ? {
+      'build:client': 'esbuild client.ts --bundle --platform=browser --format=esm --outfile=public/client.js',
+      'install:browser': 'playwright install chromium',
+      'verify:browser': `${run} generate && ${buildClient}${runtime === 'bun' ? 'bun verify-browser.ts' : 'tsc && node build/verify-browser.js'}`,
+    } : {}),
   };
-  return {
+  const server = runtime === 'bun' ? BUN_SERVER_TS : NODE_SERVER_TS;
+  const clientPath = runtime === 'bun' ? './public/client.js' : '../public/client.js';
+  const files = {
     'package.json': json({ name, version: '0.0.0', private: true, type: 'module',
       engines: runtime === 'bun' ? { bun: '>=1.4.0' } : { node: '>=22.0.0' }, scripts,
       dependencies: { '@0disoft/typehtml': vendored ? `file:./${VENDORED_PACKAGE}` : `^${VERSION}` },
-      devDependencies: { typescript: '^7', ...(runtime === 'bun' ? { '@types/bun': '^1' } : { '@types/node': '^22' }) },
+      devDependencies: { typescript: '^7', ...(runtime === 'bun' ? { '@types/bun': '^1' } : { '@types/node': '^22' }),
+        ...(withBrowser ? { esbuild: '0.28.2', playwright: '1.65.2' } : {}) },
     }),
     'tsconfig.json': json({ compilerOptions: {
       target: 'ES2022', module: runtime === 'bun' ? 'ESNext' : 'NodeNext',
       moduleResolution: runtime === 'bun' ? 'bundler' : 'NodeNext',
       lib: ['ES2022', 'DOM', 'DOM.Iterable'], types: [runtime === 'bun' ? 'bun' : 'node'], strict: true, skipLibCheck: true,
       ...(runtime === 'bun' ? { noEmit: true, allowImportingTsExtensions: true } : { outDir: 'build', rootDir: '.', rewriteRelativeImportExtensions: true }),
-    }, include: ['server.ts', 'app.ts', 'generated/**/*.ts', ...(rich ? ['generated-preview/**/*.ts'] : []), ...(withVerify ? ['verify.ts'] : [])] }),
+    }, include: ['server.ts', 'app.ts', 'generated/**/*.ts', ...(rich ? ['generated-preview/**/*.ts'] : []), ...(withVerify ? ['verify.ts'] : []),
+      ...(withBrowser ? ['client.ts', 'verify-browser.ts'] : [])] }),
     'form.json': json(rich ? RICH_MANIFEST : { format: 'typehtml-form/1', id: 'greeting.create', path: '/greet', input: {
       type: 'object', additionalProperties: false, required: ['name', 'quantity'], properties: {
         name: { type: 'string', minLength: 1, maxLength: 80 }, quantity: { type: 'integer', minimum: 1, maximum: 20 },
@@ -174,11 +190,16 @@ function starterFiles(directory: string, packageManager: PackageManager, runtime
       }],
     }] }),
     'index.html': rich ? richSnapshot(withScenarios) : INDEX_HTML,
-    'app.ts': starterApp(rich, withScenarios),
-    'server.ts': runtime === 'bun' ? BUN_SERVER_TS : NODE_SERVER_TS,
-    '.gitignore': 'node_modules/\nbuild/\n.env\n.env.*\n.DS_Store\n' + (withVerify ? '.typehtml-verify-*/\n' : ''),
+    'app.ts': starterApp(rich, withScenarios, withBrowser),
+    'server.ts': withBrowser ? server.replace('const server = ',
+      `const client = await readFile(new URL('${clientPath}', import.meta.url), 'utf8');\nconst server = `)
+      .replace('createApp(template)', 'createApp(template, client)') : server,
+    ...(withBrowser ? starterBrowserFiles(runtime) : {}),
+    '.gitignore': 'node_modules/\nbuild/\n.env\n.env.*\n.DS_Store\n' + (withVerify ? '.typehtml-verify-*/\n' : '') +
+      (withBrowser ? '.typehtml-browser-*/\npublic/client.js\n' : ''),
     'README.md': `# ${name}\n\nA native HTML form using TypeHTML. ${runtime === 'bun' ? 'Bun 1.4+' : 'Node.js 22+'} runs the server; ${packageManager} installs dependencies and runs the scripts.\n\n\`\`\`sh\n${packageManager} install\n${packageManager} run generate\n${packageManager} run check\n${packageManager} run dev\n\`\`\`\n\nOpen http://127.0.0.1:3000/. Set PORT and ALLOWED_ORIGIN together when changing the local address.\n\n${rich ? 'Edit form.json and preview.form.json together for shared wire fields. Edit app.ts for Standard Schema validation. Run generate after wire changes and keep the index.html snapshot up to date for Doctor. Click Preview greeting with a whitespace-only name to see the same page with an HTML 422 error and both submit buttons. Follow the error link, correct the name, and submit again. Doctor checks the declared wire format and snapshot structure.' : 'Edit form.json as the single source of input/output constraints. Run generate after schema changes. The check command verifies generated artifacts, TypeScript, and the HTML contract. Doctor compares index.html with the generated form projection; it does not test authentication or database behavior.'}\n\n${runtime === 'node' ? 'The build command compiles TypeScript to ESM JavaScript in build/. The Node server runs this JavaScript and does not require native TypeScript stripping.\n\n' : ''}The local example uses anonymous in-memory sessions and synchronizer CSRF tokens. It has no user accounts, persistent storage, transaction coordinator, or idempotency protection. Connect real application ports before handling durable writes. The server binds to 127.0.0.1.\n` + (withVerify ? `\n## Verify ${withScenarios ? 'both form actions' : 'the preview form'}\n\nRun \`${run} verify\` after generation to exercise ${withScenarios ? 'final submission and preview' : 'the preview form'} in-process and run TypeHTML's verification gate. Commit the accepted wire contracts in \`baselines/\`. Update them deliberately after reviewing a change. Verification checks the generated files and baselines and cleans up its temporary redacted evidence.\n` : ''),
   };
+  return withBrowser ? { ...files, 'README.md': files['README.md'] + starterBrowserReadme(run) } : files;
 }
 
 const INDEX_HTML = `<!doctype html>
@@ -248,12 +269,13 @@ const form = bindTypedSchemaForm(wireForm, { input, output });
 const preview = bindTypedSchemaForm(wirePreview, { input, output });
 `;
 
-const richRender = (withScenarios: boolean) => `const view = defineNativeFormView(form, {
+const richRender = (withScenarios: boolean, withBrowser: boolean) => `const view = defineNativeFormView(form, {
   fields: ${JSON.stringify(RICH_LABELS)},
   submitLabel: 'Send greeting',
   ${withScenarios ? '...nativeActions.viewOptions,' : "additionalActions: [{ form: preview, label: 'Preview greeting' }],"}
   summaryAutofocus: true,
-  document: (markup) => template.replace(/<!-- typehtml:form -->[\\s\\S]*?<!-- \\/typehtml:form -->/, () => markup),
+  document: (markup) => template.replace(/<!-- typehtml:form -->[\\s\\S]*?<!-- \\/typehtml:form -->/, () => ${withBrowser
+    ? "'<div data-submission-scope>' + markup + '</div><script type=\"module\" src=\"/client.js\"></script>'" : 'markup'}),
 });
 function render(csrfToken: string): string {
   return view.render(csrfToken, { state: createFormState({ quantity: '2' }, []) });
@@ -275,7 +297,7 @@ const PLAIN_SETUP = `import { createFormHandler } from '@0disoft/typehtml';
 import { form } from './generated/form-definition.ts';
 `;
 
-function starterApp(rich: boolean, withScenarios: boolean): string {
+function starterApp(rich: boolean, withScenarios: boolean, withBrowser: boolean): string {
   const name = rich ? 'input.contact.name' : 'input.name';
   const invalid = rich ? '  errors: { view },' : '  invalid: ({ rawValues, issues, csrfToken }) => render(csrfToken, rawValues, issues),';
   const handler = rich
@@ -291,7 +313,7 @@ export const port = Number(process.env.PORT ?? 3000);
 if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw new Error('Invalid PORT');
 export const origin = process.env.ALLOWED_ORIGIN ?? 'http://127.0.0.1:' + port;
 
-export function createApp(template: string): (request: Request) => Promise<Response> {
+export function createApp(template: string${withBrowser ? ', clientSource?: string, appOrigin = origin' : ''}): (request: Request) => Promise<Response> {
 type Session = { id: string; csrfToken: string; expiresAt: number };
 const sessions = new Map<string, Session>();
 
@@ -309,24 +331,29 @@ function html(body: string, status = 200): Response {
   return new Response(body, { status, headers: {
     'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'private, no-store',
     'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin',
-    'Content-Security-Policy': "default-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+    'Content-Security-Policy': "default-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'${withBrowser ? "; script-src 'self'; connect-src 'self'" : ''}",
   } });
 }
-${rich ? richRender(withScenarios) : PLAIN_RENDER}
+${rich ? richRender(withScenarios, withBrowser) : PLAIN_RENDER}
 
 ${handler}
-  allowedOrigins: [origin],
+  allowedOrigins: [${withBrowser ? 'appOrigin' : 'origin'}],
   authenticate: (request) => sessionFor(request),
   csrfToken: ({ principal }) => principal.csrfToken,
   authorize: () => true, // This local example is an anonymous public form, not user authentication.
   execute: ({ input }) => ({ message: 'Hello ' + ${name} + '! Quantity: ' + input.quantity, internal: 'not public' }),
   project: (result) => ({ message: result.message }),
   success: (output) => ({ location: '/thanks?message=' + encodeURIComponent(output.message)${rich ? " + (isPreview ? '&preview=1' : '')" : ''} }),
-${invalid}
+${invalid}${withBrowser ? "\n  structuredSubmission: { fields: ['contact.name', 'quantity'], values: ['contact.name', 'quantity'] }," : ''}
 });${rich ? '\nconst submit = forAction(form, false);\nconst submitPreview = forAction(preview, true);' : ''}
 
 return async (request: Request): Promise<Response> => {
-  const url = new URL(request.url);
+  const url = new URL(request.url);${withBrowser ? `
+  if (request.method === 'GET' && url.pathname === '/client.js' && clientSource !== undefined) {
+    return new Response(clientSource, { headers: {
+      'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+    } });
+  }` : ''}
   if (request.method === 'GET' && url.pathname === '/') {
     let session = sessionFor(request);
     if (session === null) {
@@ -336,7 +363,7 @@ return async (request: Request): Promise<Response> => {
       sessions.set(session.id, session);
     }
     const response = html(render(session.csrfToken));
-    response.headers.set('Set-Cookie', 'typehtml_session=' + session.id + '; Path=/; HttpOnly; SameSite=Strict' + (new URL(origin).protocol === 'https:' ? '; Secure' : ''));
+    response.headers.set('Set-Cookie', 'typehtml_session=' + session.id + '; Path=/; HttpOnly; SameSite=Strict' + (new URL(${withBrowser ? 'appOrigin' : 'origin'}).protocol === 'https:' ? '; Secure' : ''));
     return response;
   }
   if (url.pathname === form.path) return submit(request);${rich ? '\n  if (url.pathname === preview.path) return submitPreview(request);' : ''}

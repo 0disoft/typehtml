@@ -723,6 +723,13 @@ disabled and enabled, starting both at the same document URL.
 Use this selection in a `typehtml-verify/3` config and include the four state
 IDs in `doctor.states` and the matching form/action contract links.
 
+If you already have a native verification plan, pass it to
+`definePairedBrowserVerification` from `@0disoft/typehtml/testing` to derive
+the v3 configuration and the four `stateIds` for each scenario. Feed those IDs
+to your browser recorder. The helper includes the contract links for every
+reachable action on that form, including additional submitters. The browser
+still supplies the actual HTTP and DOM observations.
+
 ```json
 {
   "browserEvidence": {

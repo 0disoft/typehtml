@@ -1,6 +1,7 @@
 import type { InputIssue } from '../runtime/input.ts';
 import { successLocation } from './location.ts';
 import { createFormState, type FormRawValue, type FormState } from './state.ts';
+import { SubmissionHttpError, SubmissionTransportError } from './submission-failure.ts';
 
 export const STRUCTURED_SUBMISSION_MEDIA_TYPE = 'application/vnd.typehtml.submission+json';
 const FORMAT = 'typehtml-submission-result/1';
@@ -58,13 +59,26 @@ function validIssue(issue: unknown): issue is InputIssue {
   return record(issue) && (issue.field === null || publicField(issue.field)) && typeof issue.code === 'string' && typeof issue.message === 'string';
 }
 
-export async function readStructuredSubmission(response: Response, origin: string): Promise<StructuredSubmissionResult> {
+export async function readStructuredSubmission(response: Response, origin: string,
+  options: Readonly<{ failureDetails?: boolean; signal?: AbortSignal }> = {},
+): Promise<StructuredSubmissionResult> {
   const contentType = response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase();
-  if ((response.status !== 200 && response.status !== 422) || contentType !== STRUCTURED_SUBMISSION_MEDIA_TYPE) {
+  const expectedStatus = response.status === 200 || response.status === 422;
+  if (!expectedStatus || contentType !== STRUCTURED_SUBMISSION_MEDIA_TYPE) {
     void response.body?.cancel().catch(() => undefined);
+    if (!expectedStatus && options.failureDetails === true) throw new SubmissionHttpError(response.status, response.headers.get('Retry-After'));
     throw new TypeError(`unexpected structured submission response (HTTP ${response.status})`);
   }
-  const data: unknown = await response.json();
+  let data: unknown;
+  if (options.failureDetails === true) {
+    let body: string;
+    try { body = await response.text(); }
+    catch (cause) {
+      options.signal?.throwIfAborted();
+      throw new SubmissionTransportError(cause);
+    }
+    data = JSON.parse(body);
+  } else data = await response.json();
   if (record(data) && data.format === FORMAT) {
     if (response.status === 200 && data.status === 'success' && typeof data.location === 'string') {
       return { status: 'success', location: successLocation({ location: data.location }, origin) };

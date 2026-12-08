@@ -6,7 +6,7 @@ import { formatDoctorReport, type DoctorOutputFormat } from './doctor/format.ts'
 const HELP = `TypeHTML ${VERSION}
 
 Usage:
-  typehtml init <directory> [--profile plain|rich] [--with-verify|--with-scenarios] [--runtime bun|node] [--package-manager bun|npm] [--package-source <local.tgz>]
+  typehtml init <directory> [--profile plain|rich] [--with-verify|--with-scenarios|--with-browser] [--runtime bun|node] [--package-manager bun|npm] [--package-source <local.tgz>]
   typehtml doctor --config <file> [--format json|text|sarif|json-v2] [--watch]
   typehtml capture --config <file> --out-dir <new-directory>
   typehtml catalog --config <file> --out-dir <new-directory>
@@ -23,6 +23,7 @@ The CLI runs on Node.js 22+ or Bun 1.4+. Select the starter server with --runtim
 init writes files only; it does not install dependencies or start a server.
 --with-verify adds an in-process verification example to the rich starter.
 --with-scenarios adds named primary and secondary submission scenarios to the rich starter.
+--with-browser adds optional JavaScript submission and paired browser verification to the rich starter.
 `;
 
 function usage(): never {
@@ -164,6 +165,7 @@ async function main(): Promise<void> {
     let selectedRuntime = false;
     let withVerify = false;
     let withScenarios = false;
+    let withBrowser = false;
     for (let index = 1; index < args.length; index++) {
       const argument = args[index]!;
       if (argument === '--runtime') {
@@ -189,6 +191,9 @@ async function main(): Promise<void> {
       } else if (argument === '--with-scenarios') {
         if (withScenarios) usage();
         withScenarios = true;
+      } else if (argument === '--with-browser') {
+        if (withBrowser) usage();
+        withBrowser = true;
       } else if (argument === '--package-source') {
         if (packageSource !== undefined) usage();
         const value = args[++index];
@@ -203,7 +208,7 @@ async function main(): Promise<void> {
     if (directory === undefined || directory === '') usage();
     try {
       const { initProject } = await import('./init.ts');
-      process.stdout.write(`${JSON.stringify(await initProject({ directory, packageManager, packageSource, runtime, profile, withVerify, withScenarios }), null, 2)}\n`);
+      process.stdout.write(`${JSON.stringify(await initProject({ directory, packageManager, packageSource, runtime, profile, withVerify, withScenarios, withBrowser }), null, 2)}\n`);
     } catch (error) {
       process.stdout.write(`${JSON.stringify({ format: 'typehtml-init/1', status: 'error', message: error instanceof Error ? error.message : 'starter creation failed' })}\n`);
       process.exitCode = 2;

@@ -1,10 +1,30 @@
 import type { SubmissionTask } from './submission.ts';
 import { readStructuredSubmission, STRUCTURED_SUBMISSION_MEDIA_TYPE, type StructuredSubmissionResult } from './submission-response.ts';
+import { SubmissionTransportError } from './submission-failure.ts';
 
 export interface BrowserSubmissionOptions {
   /** Called before interception so the host can restrict enhancement to opted-in routes. */
   readonly allowAction?: (url: string) => boolean;
   readonly fetch?: typeof fetch;
+  /** Expose typed HTTP and uncertain transport failures. Each call still sends at most once. */
+  readonly failureDetails?: boolean;
+}
+
+export interface StructuredSubmissionSendOptions {
+  readonly fetch?: (request: Request) => Promise<Response>;
+  readonly failureDetails?: boolean;
+}
+
+/** Send one host-prepared request and decode its structured result. The host owns the destination and request body. */
+export async function sendStructuredSubmission(request: Request, options: StructuredSubmissionSendOptions = {}): Promise<StructuredSubmissionResult> {
+  let response: Response;
+  try { response = options.fetch === undefined ? await globalThis.fetch(request) : await options.fetch(request); }
+  catch (cause) {
+    if (options.failureDetails !== true) throw cause;
+    request.signal.throwIfAborted();
+    throw new SubmissionTransportError(cause);
+  }
+  return readStructuredSubmission(response, new URL(request.url).origin, { failureDetails: options.failureDetails, signal: request.signal });
 }
 
 const pendingForms = new WeakSet<HTMLFormElement>();
@@ -84,8 +104,7 @@ export function submitNativeForm(event: SubmitEvent, task: Pick<SubmissionTask<S
       return await task.run(async ({ signal }) => {
         const request = new Request(target.url, { method: 'POST', body, signal, credentials: 'same-origin', mode: 'same-origin',
           redirect: 'error', headers: { Accept: STRUCTURED_SUBMISSION_MEDIA_TYPE } });
-        const response = options.fetch === undefined ? await globalThis.fetch(request) : await options.fetch(request);
-        return readStructuredSubmission(response, target.url.origin);
+        return sendStructuredSubmission(request, options);
       });
     } finally { pendingForms.delete(form); }
   })();

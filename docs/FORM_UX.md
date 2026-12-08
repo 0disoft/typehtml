@@ -224,3 +224,33 @@ ambiguous rows keep their live values and any errors appear in the summary.
 Put `[data-typehtml-error-summary]` inside the form or pass a dedicated
 wrapper to `recovery.focusSummary(wrapper)` when the summary is beside it.
 The wrapper must contain only the submitted form.
+
+### Inspect failures and recover a keyed result
+
+Set `failureDetails: true` on `submitNativeForm` or on
+`sendStructuredSubmission(request, options)` from `@0disoft/typehtml/browser`
+or either framework adapter. A `SubmissionHttpError` exposes the numeric
+HTTP status and a parsed `retryAfter` when present. The parsed value is either
+`{ kind: 'delay', seconds }` or `{ kind: 'date', timeMs }`. A
+`SubmissionTransportError` means the send or response read failed before
+the client could consume a result. The server may already have completed the
+write. Cancellation keeps its original reason. Successful 200 and invalid 422
+responses retain the same format.
+
+For a file-free form with `protocol: { requestKey: 'required' }`, keep the
+original encoded fields and `_bc_request` together in memory. Present an
+explicit recovery action after an uncertain result. If the user selects it,
+send the same input and request key to the same action, using valid CSRF and
+session credentials. Treat a 409 as a conflict to investigate. The status
+alone does not distinguish a changed input from an in-flight or uncertain
+claim. A retry hint supplies timing information and leaves the next action to
+the host.
+
+On the server, scope `executeIdempotent` to the authenticated principal and
+action, hash the decoded input with `idempotencyDigest`, and recheck
+authorization on each request. Store the committed result for replay. Use a
+durable application store and a transaction that coordinates the result with
+the business write where available. The repository example runs with
+`bun examples/keyed-submission.ts`. It simulates losing the 200 after the
+result was saved, then recovers the same receipt with one business write and
+gets 409 when it changes the input under the same key.

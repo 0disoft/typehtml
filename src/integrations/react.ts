@@ -3,7 +3,8 @@ import type { HtmlAttributes } from '../form/attributes.ts';
 
 export { focusNativeErrorSummary } from '../form/focus.ts';
 export { captureFormRecovery, type FormRecovery, type FormRecoveryOptions } from '../form/browser-recovery.ts';
-export { submitNativeForm, type BrowserSubmissionOptions } from '../form/browser-submission.ts';
+export { submitNativeForm, sendStructuredSubmission, type BrowserSubmissionOptions, type StructuredSubmissionSendOptions } from '../form/browser-submission.ts';
+export { SubmissionHttpError, SubmissionTransportError, type SubmissionRetryAfter } from '../form/submission-failure.ts';
 export type { StructuredSubmissionResult } from '../form/submission-response.ts';
 
 /** Pass the application's existing React hooks; React is never imported or bundled by TypeHTML. */

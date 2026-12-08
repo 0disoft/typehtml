@@ -2,6 +2,7 @@ import { win32 } from 'node:path';
 import { validateNativeFormActions, type NativeFormActions, type NativeFormActionTarget } from '../form/native-actions.ts';
 import { validateFormAddress } from '../form/form-options.ts';
 import { uniqueBrowserEvidenceId } from './browser-report.ts';
+import { browserEvidenceLocation } from './browser-pair-report.ts';
 import { MAX_SUBMISSION_SCENARIOS } from './submission-report.ts';
 import { fullSubmissionSteps } from './submission-steps.ts';
 import type { FormSubmissionFixtureOptions, FormSubmissionScenario } from './submission-fixture.ts';
@@ -80,6 +81,39 @@ function verificationPlan(contracts: readonly VerificationContract[], scenarios:
 }
 
 export type NativeFormVerificationPlan = ReturnType<typeof verificationPlan>;
+
+/** Derive /3 capture selections and contract links from an existing native verification plan. */
+export function definePairedBrowserVerification(plan: NativeFormVerificationPlan) {
+  const contracts = planContracts.get(plan);
+  if (contracts === undefined) throw new TypeError('expected a native form verification plan');
+  const statesByForm = new Map<string, string[]>();
+  const states: string[] = [];
+  const scenarios = plan.scenarios.map((scenario, index) => {
+    const prefix = `pair-${index + 1}`;
+    const captureIds = {
+      nativeInitialStateId: prefix + '-native-initial', nativeInvalidStateId: prefix + '-native-invalid',
+      enhancedInitialStateId: prefix + '-enhanced-initial', enhancedDomStateId: prefix + '-enhanced-dom',
+    };
+    const ids = Object.values(captureIds);
+    states.push(...ids);
+    const formStates = statesByForm.get(scenario.formId) ?? [];
+    formStates.push(...ids);
+    statesByForm.set(scenario.formId, formStates);
+    return { ...scenario, location: browserEvidenceLocation(scenario.corrected.location), captureIds };
+  });
+  const config = ({ doctorConfig, root, browserReport }: Required<Pick<NativeVerificationEvidence, 'doctorConfig' | 'browserReport'>> &
+    Pick<NativeVerificationEvidence, 'root'>,
+  ) => {
+    const base = plan.config({ doctorConfig, root });
+    return { ...base, doctor: { ...base.doctor, states: [...states] }, contracts: contracts.map(({ actionId, formId, generation, comparison }) => ({
+      generation: generation.id, comparison: comparison.id,
+      actions: (statesByForm.get(formId) ?? []).map((stateId) => ({ stateId, formId, actionId })),
+    })), browserEvidence: { path: nonemptyPath(browserReport, 'browser report'), profile: 'v3' as const,
+      required: scenarios.map(({ id, formId, action, location, captureIds }) => ({ id, formId, actionId: action.id, location, ...captureIds })),
+    } };
+  };
+  return { scenarios, inputs: plan.inputs, config };
+}
 
 /** Derive fixture selections and named CI links from the actions the application already renders. */
 export function defineNativeFormVerification(primary: NativeFormActionTarget, native: NativeFormActions, options: NativeFormVerificationOptions): NativeFormVerificationPlan {

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.28.0 — Enhanced rich starter and explicit submission recovery
+
+- Add `init --profile rich --with-browser` for Node.js and Bun. It generates
+  an optional browser module and a paired verification command that derives
+  both buttons' evidence links from the native verification plan.
+- Offer opt-in HTTP status, `Retry-After`, and uncertain transport errors
+  through the browser entry point and the React and Svelte adapters. A
+  keyed example recovers a completed result after a lost response.
+
 ## 0.27.0 — Verify native and enhanced submissions together
 
 - Add browser evidence `/3` and the opt-in `verify` profile `v3`. Each

@@ -2,7 +2,8 @@ import { createSubmissionTask, initialSubmissionState, type SubmissionState, typ
 
 export { focusNativeErrorSummary } from '../form/focus.ts';
 export { captureFormRecovery, type FormRecovery, type FormRecoveryOptions } from '../form/browser-recovery.ts';
-export { submitNativeForm, type BrowserSubmissionOptions } from '../form/browser-submission.ts';
+export { submitNativeForm, sendStructuredSubmission, type BrowserSubmissionOptions, type StructuredSubmissionSendOptions } from '../form/browser-submission.ts';
+export { SubmissionHttpError, SubmissionTransportError, type SubmissionRetryAfter } from '../form/submission-failure.ts';
 export type { StructuredSubmissionResult } from '../form/submission-response.ts';
 
 export interface HostWritable<T> {
