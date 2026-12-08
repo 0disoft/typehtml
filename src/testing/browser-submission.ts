@@ -1,15 +1,16 @@
 import { dirname, join } from 'node:path';
-import { collectSelectedHtml, writeCaptureBundle, type CaptureWriteOptions, type CollectSelectedHtmlOptions } from '../doctor/capture.ts';
+import { boundedResponseText, collectSelectedHtml, writeCaptureBundle, type CaptureWriteOptions, type CollectSelectedHtmlOptions } from '../doctor/capture.ts';
 import type { DoctorBindingConfig } from '../doctor/types.ts';
 import { validateFormAddress } from '../form/form-options.ts';
 import { successLocation } from '../form/location.ts';
-import { STRUCTURED_SUBMISSION_MEDIA_TYPE } from '../form/submission-response.ts';
+import { CONTRACT_SUBMISSION_MEDIA_TYPE, readStructuredSubmission, STRUCTURED_SUBMISSION_MEDIA_TYPE } from '../form/submission-response.ts';
+import { readFormActionIdentity, sameAction } from '../form/action-identity.ts';
 import {
   BROWSER_SUBMISSION_FILE, BROWSER_SUBMISSION_FORMAT, BROWSER_SUBMISSION_V2_FORMAT, uniqueBrowserEvidenceId,
   type BrowserSubmissionReport, type BrowserSubmissionReportV2, type BrowserSubmissionScenario, type BrowserSubmissionStep,
 } from './browser-report.ts';
-import { BROWSER_SUBMISSION_V3_FORMAT, browserEvidenceLocation, readBrowserHostObservations,
-  type BrowserSubmissionHostObservations, type BrowserSubmissionReportV3 } from './browser-pair-report.ts';
+import { BROWSER_SUBMISSION_V3_FORMAT, BROWSER_SUBMISSION_V4_FORMAT, browserEvidenceLocation, readBrowserHostObservations,
+  type BrowserSubmissionHostObservations, type BrowserSubmissionReportV3, type BrowserSubmissionReportV4 } from './browser-pair-report.ts';
 import { MAX_SUBMISSION_SCENARIOS } from './submission-report.ts';
 import { fullSubmissionSteps, submissionSteps } from './submission-steps.ts';
 
@@ -67,6 +68,10 @@ export interface BrowserSubmissionEvidenceOptionsV3 extends BrowserSubmissionCon
   }>)[];
 }
 
+export interface BrowserSubmissionEvidenceOptionsV4 extends Omit<BrowserSubmissionEvidenceOptionsV3, 'format'> {
+  readonly format: typeof BROWSER_SUBMISSION_V4_FORMAT;
+}
+
 function observedPath(observation: BrowserResponseObservation, origin: string, method: string, status: number): string {
   const url = new URL(observation.request.url);
   const response = observation.response;
@@ -100,7 +105,7 @@ async function saveBrowserBundle<Report>(collection: Awaited<ReturnType<typeof c
   return { ...saved, reportPath: join(dirname(saved.configPath), BROWSER_SUBMISSION_FILE), report };
 }
 
-async function writePairedBrowserEvidence(options: BrowserSubmissionEvidenceOptionsV3, destination: BrowserEvidenceDestination) {
+async function writePairedBrowserEvidence(options: BrowserSubmissionEvidenceOptionsV3 | BrowserSubmissionEvidenceOptionsV4, destination: BrowserEvidenceDestination) {
   const { origin, redactFields, signal, timeoutMs, maxBytes, maxTotalBytes } = options;
   const base = new URL(origin);
   if (base.origin !== origin || !['http:', 'https:'].includes(base.protocol) || !Array.isArray(options.scenarios) ||
@@ -109,7 +114,8 @@ async function writePairedBrowserEvidence(options: BrowserSubmissionEvidenceOpti
   const states = new Set<string>();
   const responses = new Map<string, Response | string>();
   const selections: CollectSelectedHtmlOptions['selections'][number][] = [];
-  const observed = options.scenarios.map((scenario: BrowserSubmissionEvidenceOptionsV3['scenarios'][number]) => {
+  const v4 = options.format === BROWSER_SUBMISSION_V4_FORMAT;
+  const observe = async (scenario: BrowserSubmissionEvidenceOptionsV3['scenarios'][number]) => {
     const { id, binding, action, native, enhanced } = scenario;
     uniqueBrowserEvidenceId(id, ids, 'browser scenario ID');
     assertBrowserAction(scenario);
@@ -143,29 +149,56 @@ async function writePairedBrowserEvidence(options: BrowserSubmissionEvidenceOpti
     const nativeInvalid = post(native.invalid, 422);
     const enhancedInvalid = post(enhanced.invalid, 422);
     for (const observation of [enhanced.invalid, enhanced.success]) {
-      if (observation.response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() !== STRUCTURED_SUBMISSION_MEDIA_TYPE) {
+      if (observation.response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() !== (v4 ? CONTRACT_SUBMISSION_MEDIA_TYPE : STRUCTURED_SUBMISSION_MEDIA_TYPE)) {
         throw new TypeError('enhanced browser observation must use the structured submission media type');
       }
     }
     const nativeSuccess = success(native.success, 303, native.success.response.headers.get('location') ?? '');
     const enhancedSuccess = success(enhanced.success, 200, enhanced.success.location);
     if (nativeSuccess.location !== enhancedSuccess.location) throw new TypeError('paired browser success destinations must match');
+    const observedActions = v4 ? {
+      nativeInvalid: readFormActionIdentity(native.invalid.response.headers), nativeSuccess: readFormActionIdentity(native.success.response.headers),
+      enhancedInvalid: readFormActionIdentity(enhanced.invalid.response.headers), enhancedSuccess: readFormActionIdentity(enhanced.success.response.headers),
+    } : undefined;
+    if (observedActions !== undefined) {
+      const expected = observedActions.nativeInvalid;
+      if (expected.formId !== binding.formId || expected.actionId !== action.id || Object.values(observedActions).some(identity => !sameAction(expected, identity))) throw new TypeError('browser POSTs identify different contract actions');
+      const timeout = AbortSignal.timeout(timeoutMs ?? 30_000);
+      const deadline = signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
+      const read = async (response: Response) => {
+        const text = await boundedResponseText(response, maxBytes ?? 2 * 1024 * 1024, deadline, () => deadline.throwIfAborted());
+        return readStructuredSubmission(new Response(text, { status: response.status, headers: response.headers }), origin, { action: expected });
+      };
+      const invalid = await read(enhanced.invalid.response);
+      const valid = await read(enhanced.success.response);
+      if (invalid.status !== 'invalid' || valid.status !== 'success' || valid.location !== enhancedSuccess.location) throw new TypeError('observed structured result differs from browser navigation');
+    }
     return { id, formId: binding.formId, action: { id: action.id, path: action.path }, native: {
       initial: nativeInitial, invalid: { ...nativeInvalid, ...addCapture(native.invalid.stateId, native.invalid.request.url, nativeInvalid.path, native.invalid.response, 422) },
       success: nativeSuccess,
     }, enhanced: {
       initial: enhancedInitial, invalid: { ...enhancedInvalid, dom: addCapture(enhanced.invalid.dom.stateId, documentUrl,
         enhancedInitial.path, enhanced.invalid.dom.html, 200) }, success: enhancedSuccess,
-    }, hostObservations: readBrowserHostObservations({ ...scenario.hostObservations }) };
-  });
+    }, hostObservations: readBrowserHostObservations({ ...scenario.hostObservations }), observedActions };
+  };
+  const observed: Awaited<ReturnType<typeof observe>>[] = [];
+  for (const item of options.scenarios) observed.push(await observe(item));
   const collection = await collectSelectedHtml({ selections, allowedOrigins: [origin], redactFields, signal, timeoutMs, maxBytes, maxTotalBytes,
     maxSnapshots: MAX_SUBMISSION_SCENARIOS * 4, render: ({ id }) => responses.get(id)! });
   const digests = new Map(collection.snapshots.map(({ id, sha256 }) => [id, sha256]));
   const withDigest = <Capture extends { stateId: string }>(capture: Capture) => ({ ...capture, sha256: digests.get(capture.stateId)! });
-  const report: BrowserSubmissionReportV3 = { format: BROWSER_SUBMISSION_V3_FORMAT, scenarios: observed.map(({ native, enhanced, ...scenario }) => ({
-    ...scenario, native: { initial: withDigest(native.initial), invalid: withDigest(native.invalid), success: native.success },
+  const scenarios = observed.map(({ native, enhanced, observedActions, ...scenario }) => ({
+    ...scenario, ...(observedActions === undefined ? {} : { observedActions }), native: { initial: withDigest(native.initial), invalid: withDigest(native.invalid), success: native.success },
     enhanced: { initial: withDigest(enhanced.initial), invalid: { ...enhanced.invalid, dom: withDigest(enhanced.invalid.dom) }, success: enhanced.success },
-  })) };
+  }));
+  if (v4) {
+    const report: BrowserSubmissionReportV4 = { format: BROWSER_SUBMISSION_V4_FORMAT, scenarios: scenarios.map((scenario) => {
+      if (scenario.observedActions === undefined) throw new TypeError('missing observed browser actions');
+      return { ...scenario, observedActions: scenario.observedActions };
+    }) };
+    return saveBrowserBundle(collection, destination, report);
+  }
+  const report: BrowserSubmissionReportV3 = { format: BROWSER_SUBMISSION_V3_FORMAT, scenarios };
   return saveBrowserBundle(collection, destination, report);
 }
 
@@ -188,16 +221,18 @@ function legacyScenario(scenario: { id: string; formId: string; action: BrowserS
 }
 
 /** Persist host-observed responses using the same redaction and portable Doctor bundle as HTTP captures. */
+export function writeBrowserSubmissionEvidence(options: BrowserSubmissionEvidenceOptionsV4,
+  destination: BrowserEvidenceDestination): Promise<SavedBrowserEvidence<BrowserSubmissionReportV4>>;
 export function writeBrowserSubmissionEvidence(options: BrowserSubmissionEvidenceOptionsV3,
   destination: BrowserEvidenceDestination): Promise<SavedBrowserEvidence<BrowserSubmissionReportV3>>;
 export function writeBrowserSubmissionEvidence(options: BrowserSubmissionEvidenceOptionsV2,
   destination: BrowserEvidenceDestination): Promise<SavedBrowserEvidence<BrowserSubmissionReportV2>>;
 export function writeBrowserSubmissionEvidence(options: BrowserSubmissionEvidenceOptions,
   destination: BrowserEvidenceDestination): Promise<SavedBrowserEvidence<BrowserSubmissionReport>>;
-export async function writeBrowserSubmissionEvidence(options: BrowserSubmissionEvidenceOptions | BrowserSubmissionEvidenceOptionsV2 | BrowserSubmissionEvidenceOptionsV3,
+export async function writeBrowserSubmissionEvidence(options: BrowserSubmissionEvidenceOptions | BrowserSubmissionEvidenceOptionsV2 | BrowserSubmissionEvidenceOptionsV3 | BrowserSubmissionEvidenceOptionsV4,
   destination: BrowserEvidenceDestination,
 ) {
-  if ('format' in options && options.format === BROWSER_SUBMISSION_V3_FORMAT) return writePairedBrowserEvidence(options, destination);
+  if ('format' in options && (options.format === BROWSER_SUBMISSION_V3_FORMAT || options.format === BROWSER_SUBMISSION_V4_FORMAT)) return writePairedBrowserEvidence(options, destination);
   const { origin, redactFields, signal, timeoutMs, maxBytes, maxTotalBytes } = options;
   const parsedOrigin = new URL(origin);
   if (options.javaScriptEnabled !== false || parsedOrigin.origin !== origin || !['http:', 'https:'].includes(parsedOrigin.protocol) ||

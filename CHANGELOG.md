@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.0.0 — Canonical forms and observed action evidence
+
+- Add `typehtml-form/2` with shared transport declarations, separate form and
+  action IDs, action output contracts, and generated browser and Doctor inputs.
+- A bound v1 action uses stable row addresses with explicit native order
+  fields, plus `typehtml-submission-result/2` for enhanced submission.
+- `typehtml verify` accepts `typehtml-verify/4`, which requires browser
+  evidence identifying the action and contract observed on each POST.
+- `init --profile contract --with-browser` demonstrates both submission
+  paths, and `migrate --config` converts explicit groups of legacy manifests.
+  [Migration guide](docs/MIGRATING_V1.md)
+
 ## 0.28.0 — Enhanced rich starter and explicit submission recovery
 
 - Add `init --profile rich --with-browser` for Node.js and Bun. It generates

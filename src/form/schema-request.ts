@@ -7,6 +7,10 @@ import { cloneUploadInput, type TemporaryUploadStore, type UploadedFile } from '
 import { fieldPath, groupFormEntries, rawFormValues, type GroupedFormEntries } from './fields.ts';
 import { validateStandard, standardIssuesToInputIssues, type InferStandardOutput } from './standard-schema.ts';
 import type { BoundaryValidation, RawFormValues } from './boundary.ts';
+import type { InputIssue } from '../runtime/input.ts';
+import { ACTION_FIELD, boundAction } from './contract-runtime.ts';
+import { contractEntryPolicy, decodeKeyedEntries, stableInvalidState } from './keyed-transport.ts';
+import { rowOrderCollection } from './row-address.ts';
 
 const noFiles: ReadonlyMap<string, readonly UploadedFile[]> = new Map();
 
@@ -77,29 +81,37 @@ export async function readSchemaRequest<Form extends DefinedSchemaForm>(form: Fo
 ): Promise<Readonly<{
   csrf: string; raw: RawFormValues; requestKey?: string; dispose?: () => Promise<void>;
   validate: () => Promise<BoundaryValidation<InferStandardOutput<Form['input']>>>;
+  publicInvalid?: (raw: RawFormValues, issues: readonly InputIssue[]) => { raw: RawFormValues; issues: readonly InputIssue[] };
 }>> {
   const transport = getPreparedFormTransport(form.fields, form.collections);
+  const identity = boundAction(form);
+  const policy = identity === undefined ? transport : contractEntryPolicy(transport);
   const multipart = form.multipart === undefined ? undefined : await readMultipartForm(request, form.multipart, form.limits,
-    { names: [...transport.names, ...Object.keys(form.uploads)], repeatable: transport.repeatable }, form.uploads, store, onLateCleanupError);
+    policy, form.uploads, store, onLateCleanupError);
   try {
-    const entries = multipart?.entries ?? await readUrlEncodedEntries(request, form.limits, {}, transport);
+    const entries = multipart?.entries ?? await readUrlEncodedEntries(request, form.limits, {}, policy);
     let csrf: string | undefined;
     let requestKey: string | undefined;
+    let action: string | undefined;
     const business: FormEntry[] = [];
     for (const entry of entries) {
       if (entry.key === '_bc_csrf') { csrf = entry.value; continue; }
       if (entry.key === '_bc_request' && acceptRequestKey) { requestKey = entry.value; continue; }
-      if (entry.key.startsWith('_')) throw new WireError(400, entry.key === '_bc_request' ? 'UNEXPECTED_REQUEST_KEY' : entry.key.startsWith('_th_') ? 'LEGACY_PROTOCOL_KEY' : 'UNKNOWN_RESERVED_KEY');
+      if (identity !== undefined && entry.key === ACTION_FIELD) { action = entry.value; continue; }
+      if (entry.key.startsWith('_') && (identity === undefined || rowOrderCollection(entry.key) === undefined)) throw new WireError(400, entry.key === '_bc_request' ? 'UNEXPECTED_REQUEST_KEY' : entry.key.startsWith('_th_') ? 'LEGACY_PROTOCOL_KEY' : 'UNKNOWN_RESERVED_KEY');
       business.push(entry);
     }
     if (csrf === undefined) throw new WireError(400, 'MISSING_CSRF');
     if (acceptRequestKey && requestKey === undefined) throw new WireError(400, 'MISSING_REQUEST_KEY');
     if (requestKey !== undefined && !/^[A-Za-z0-9_-]{16,128}$/.test(requestKey)) throw new WireError(400, 'INVALID_REQUEST_KEY');
+    if (identity !== undefined && (action === undefined ? !identity.primary : action !== identity.actionId)) throw new WireError(400, 'ACTION_MISMATCH');
+    const keyed = identity === undefined ? undefined : decodeKeyedEntries(transport, business);
     let grouped: GroupedFormEntries | undefined;
     let raw: RawFormValues | undefined;
-    const getGrouped = () => grouped ??= groupFormEntries(transport.declarations, business);
+    const getGrouped = () => grouped ??= groupFormEntries(transport.declarations, keyed?.business ?? business);
     return { csrf, get raw() { return raw ??= rawFormValues(transport.declarations, getGrouped()); }, ...(requestKey === undefined ? {} : { requestKey }),
       ...(multipart === undefined ? {} : { dispose: multipart.dispose }),
+      ...(keyed === undefined ? {} : { publicInvalid: (raw: RawFormValues, issues: readonly InputIssue[]) => stableInvalidState(raw, issues, keyed.names) }),
       validate: () => validateGroupedSchema(form, transport, getGrouped(), request, multipart?.files),
     };
   } catch (error) {

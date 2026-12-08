@@ -88,7 +88,7 @@ export async function readMultipartForm(request: Request, limits: MultipartLimit
   const stop = (error: unknown) => { controller.abort(error); };
   const allowed = (name: string) => {
     active();
-    if (!names.has(name) || name.includes('\0')) throw recordRejectedField(new WireError(400, 'UNKNOWN_FIELD'), name);
+    if ((!names.has(name) && policy.dynamic?.(name) === undefined) || name.includes('\0')) throw recordRejectedField(new WireError(400, 'UNKNOWN_FIELD'), name);
     if (Buffer.byteLength(name) > text.maxKeyBytes) throw new WireError(413, 'KEY_TOO_LARGE');
     if (++partCount > text.maxEntries) throw new WireError(413, 'TOO_MANY_ENTRIES');
     if (partCount > limits.maxParts) throw new WireError(413, 'TOO_MANY_PARTS');
@@ -138,7 +138,7 @@ export async function readMultipartForm(request: Request, limits: MultipartLimit
         try { value = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); }
         catch (cause) { throw new WireError(400, 'INVALID_UTF8', 'INVALID_UTF8', { cause }); }
         if (value.includes('\0')) throw new WireError(400, 'NUL_NOT_ALLOWED');
-        if (seen.has(info.name) && !repeatable.has(info.name)) throw new WireError(400, 'DUPLICATE_KEY');
+        if (seen.has(info.name) && !repeatable.has(info.name) && policy.dynamic?.(info.name) !== 'repeated') throw new WireError(400, 'DUPLICATE_KEY');
         seen.add(info.name); entries.push(Object.freeze({ key: info.name, value }));
       },
       onFile(info) {

@@ -1,6 +1,6 @@
 {
   "name": "@0disoft/typehtml",
-  "version": "0.28.0",
+  "version": "1.0.0",
   "type": "module",
   "description": "Typed native HTML forms, server validation, and form contract diagnostics",
   "license": "MIT",
@@ -90,6 +90,7 @@
     "LICENSE",
     "CHANGELOG.md",
     "docs/GETTING_STARTED.md",
+    "docs/MIGRATING_V1.md",
     "docs/API.md",
     "docs/FORM_INTEGRATIONS.md",
     "docs/DEVELOPER_TOOLS.md",

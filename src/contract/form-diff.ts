@@ -9,6 +9,8 @@ import type { FormField } from '../form/fields.ts';
 import type { InputDigest, InputDigestSink } from './behavior.ts';
 import { compareMultipartFileLimit, compareRichDeclarations, type AddFormChange, type CountEvidence } from './form-diff-rich.ts';
 import { createTransportReplay, limitReplayTargets, type ReplayForm, type ReplayTarget, type ReplayUnknownReason, type TransportWitness } from './form-diff-replay.ts';
+import { FORM_CONTRACT_FORMAT, contractAction } from '../form/contract.ts';
+import { contractFromSnapshot } from '../form/contract-projection.ts';
 
 type ComparisonProfile = 'v1' | 'v2' | 'v3' | 'v4' | 'v5';
 type Effect = 'breaking' | 'compatible' | 'unknown';
@@ -19,24 +21,25 @@ type FormDeclaration = Readonly<{
   format: string; id: string; path: string; fields: ReadonlyMap<string, Field>; limits: Required<FormReadLimits>;
   requestKey: boolean; multipart?: WireFormDefinition['multipart']; collections?: WireFormDefinition['collections'];
   uploads?: WireFormDefinition['uploads']; output?: unknown; rich?: DefinedWireForm; form: ReplayForm;
+  identity?: Readonly<{ formId: string; primaryActionId: string; contractSha256: string; formNoValidate: boolean }>;
 }>;
 type DeclaredForm = FormDeclaration & Readonly<{ source: InputDigest & { behaviorSha256: string } }>;
 
 // Only verification's bounded cache shares these snapshots. File provenance belongs to the read.
 const snapshotDeclarations = new WeakMap<ContractSnapshot, FormDeclaration>();
 
-async function readDeclaredForm(path: string, onInput?: InputDigestSink, snapshots?: ContractSnapshotCache): Promise<DeclaredForm> {
+async function readDeclaredForm(path: string, onInput?: InputDigestSink, snapshots?: ContractSnapshotCache, actionId?: string): Promise<DeclaredForm> {
   const selected = onInput === undefined ? path : await realpath(path);
   const snapshot = await readContractSnapshot(selected, onInput, snapshots);
-  let declaration = snapshotDeclarations.get(snapshot);
+  let declaration = snapshot.format === FORM_CONTRACT_FORMAT ? undefined : snapshotDeclarations.get(snapshot);
   if (declaration === undefined) {
-    declaration = compileDeclaration(snapshot);
-    if (snapshots !== undefined) snapshotDeclarations.set(snapshot, declaration);
+    declaration = compileDeclaration(snapshot, actionId);
+    if (snapshots !== undefined && snapshot.format !== FORM_CONTRACT_FORMAT) snapshotDeclarations.set(snapshot, declaration);
   }
-  return { ...declaration, source: { path: selected, sha256: snapshot.sourceSha256, behaviorSha256: declaration.form.behaviorSha256 } };
+  return { ...declaration, source: { path: selected, sha256: snapshot.sourceSha256, behaviorSha256: declaration.identity?.contractSha256 ?? declaration.form.behaviorSha256 } };
 }
 
-function compileDeclaration(snapshot: ContractSnapshot): FormDeclaration {
+function compileDeclaration(snapshot: ContractSnapshot, actionId?: string): FormDeclaration {
   const { format } = snapshot;
   if (format === FORM_FORMAT) {
     const { form } = formFromSnapshot(snapshot);
@@ -46,13 +49,25 @@ function compileDeclaration(snapshot: ContractSnapshot): FormDeclaration {
   }
   if (format === WIRE_FORM_FORMAT) {
     const { form } = wireFormFromSnapshot(snapshot);
-    const { multipart, collections, uploads, protocol, limits } = form.definition;
-    const fields = new Map(Object.entries(form.prepared.fixedDeclarations).map(([name, { required, ...rule }]) => [name, {
-      rule, required: required === true || rule.type === 'array' && (rule.minItems ?? 0) > 0,
-    }]));
-    return { format, id: form.id, path: form.path, fields, limits, requestKey: protocol !== undefined, multipart, collections, uploads, rich: form, form };
+    return wireDeclaration(form);
   }
-  throw new TypeError(`expected ${FORM_FORMAT} or ${WIRE_FORM_FORMAT} manifest`);
+  if (format === FORM_CONTRACT_FORMAT) {
+    const form = contractFromSnapshot(snapshot);
+    if (actionId === undefined && Object.keys(form.actions).length !== 1) throw new TypeError('select an action ID when comparing a multi-action contract');
+    const action = contractAction(form, actionId ?? form.definition.primaryActionId);
+    return { ...wireDeclaration(action.wire), format, output: action.declaration.output,
+      identity: { formId: action.formId, primaryActionId: form.definition.primaryActionId, contractSha256: action.contractSha256, formNoValidate: action.declaration.formNoValidate === true },
+    };
+  }
+  throw new TypeError(`expected ${FORM_FORMAT}, ${WIRE_FORM_FORMAT}, or ${FORM_CONTRACT_FORMAT} manifest`);
+}
+
+function wireDeclaration(form: DefinedWireForm): FormDeclaration {
+  const { multipart, collections, uploads, protocol, limits } = form.definition;
+  const fields = new Map(Object.entries(form.prepared.fixedDeclarations).map(([name, { required, ...rule }]) => [name, {
+    rule, required: required === true || rule.type === 'array' && (rule.minItems ?? 0) > 0,
+  }]));
+  return { format: WIRE_FORM_FORMAT, id: form.id, path: form.path, fields, limits, requestKey: protocol !== undefined, multipart, collections, uploads, rich: form, form };
 }
 
 function equal(before: unknown, after: unknown): boolean {
@@ -108,6 +123,11 @@ function addComparisons(before: DeclaredForm, after: DeclaredForm, version: Comp
   };
   if (before.path !== after.path) add('/path', 'breaking', 'Existing forms submit to a different path.');
   if (before.id !== after.id) add('/id', 'unknown', 'The form ID changed. Review Doctor bindings and consumers of generated IDs.');
+  if (before.identity !== undefined && after.identity !== undefined) {
+    if (before.identity.formId !== after.identity.formId) add('/formId', 'breaking', 'The native form and response identify a different form.');
+    if (before.identity.primaryActionId !== after.identity.primaryActionId) add('/primaryActionId', 'breaking', 'Implicit submissions can select a different action.');
+    if (before.identity.formNoValidate !== after.identity.formNoValidate) add('/formNoValidate', 'unknown', 'Native submitter validation changed.');
+  }
   if (before.requestKey !== after.requestKey) add('/protocol/requestKey', 'breaking', 'The declared request-key protocol changed.');
   if ((before.multipart === undefined) !== (after.multipart === undefined)) {
     add('/multipart', 'breaking', 'The form requires a different content type.');
@@ -211,7 +231,7 @@ async function compareWithReplay(before: DeclaredForm, after: DeclaredForm,
   let replay: ReturnType<typeof createTransportReplay> | undefined;
   for (const [index, change] of changes.entries()) {
     if (change.effect !== 'unknown') continue;
-    const targets = shapes[index] === 'unchanged' && before.format === after.format ? replayTargets.get(index) : undefined;
+    const targets = shapes[index] === 'unchanged' && before.format === after.format && before.identity === undefined ? replayTargets.get(index) : undefined;
     const unsuccessful = new Set<ReplayUnknownReason>();
     const counts = evidence[index];
     for (const target of targets ?? []) {
@@ -273,22 +293,24 @@ export function compareFormFiles(beforePath: string, afterPath: string, version:
 export function compareFormFiles(beforePath: string, afterPath: string, version: 'v3'): Promise<FormDiffV3>;
 export function compareFormFiles(beforePath: string, afterPath: string, version: 'v4'): Promise<FormDiffV4>;
 export function compareFormFiles(beforePath: string, afterPath: string, version: 'v5'): Promise<FormDiffV5>;
-export function compareFormFiles(beforePath: string, afterPath: string, version: ComparisonProfile): Promise<FormDiffV1 | FormDiffV2 | FormDiffV3 | FormDiffV4 | FormDiffV5>;
-export async function compareFormFiles(beforePath: string, afterPath: string, version: ComparisonProfile = 'v1') {
-  const [before, after] = await Promise.all([readDeclaredForm(beforePath), readDeclaredForm(afterPath)]);
+export function compareFormFiles(beforePath: string, afterPath: string, version: ComparisonProfile, actionId?: string): Promise<FormDiffV1 | FormDiffV2 | FormDiffV3 | FormDiffV4 | FormDiffV5>;
+export async function compareFormFiles(beforePath: string, afterPath: string, version: ComparisonProfile = 'v1', actionId?: string) {
+  const [before, after] = await Promise.all([readDeclaredForm(beforePath, undefined, undefined, actionId), readDeclaredForm(afterPath, undefined, undefined, actionId)]);
   return compareDeclared(before, after, version);
 }
 
 export async function inspectFormComparison(beforePath: string, afterPath: string, onInput: InputDigestSink, profile: Exclude<ComparisonProfile, 'v1'> = 'v2',
-  snapshots?: ContractSnapshotCache,
+  snapshots?: ContractSnapshotCache, actionId?: string,
 ) {
   const [before, after] = await Promise.allSettled([
-    readDeclaredForm(beforePath, onInput, snapshots), readDeclaredForm(afterPath, onInput, snapshots),
+    readDeclaredForm(beforePath, onInput, snapshots, actionId), readDeclaredForm(afterPath, onInput, snapshots, actionId),
   ]);
   if (before.status === 'rejected') throw before.reason;
   if (after.status === 'rejected') throw after.reason;
   return { report: await compareDeclared(before.value, after.value, profile),
-    after: { ...after.value.source, actionId: after.value.id, actionPath: after.value.path } };
+    after: { ...after.value.source, actionId: after.value.id, actionPath: after.value.path,
+      ...(after.value.identity === undefined ? {} : { formId: after.value.identity.formId }),
+    } };
 }
 
 export function formDiffFailsGate(

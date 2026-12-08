@@ -6,6 +6,8 @@ import { createFormState, renderErrorSummary, renderFieldErrors, type FormState 
 import { getActiveTransportFields, getActiveTransportRows, getPreparedFormTransport, resolveTransportField } from './transport.ts';
 import { validateNativeFormActions, type NativeFormAction } from './native-actions.ts';
 import { prepareNativeCollectionRows, type NativeCollectionKeyInput, type NativeCollectionRows } from './native-rows.ts';
+import { ACTION_FIELD, boundAction } from './contract-runtime.ts';
+import { renderKeyedRows } from './keyed-transport.ts';
 
 export { focusNativeErrorSummary } from './focus.ts';
 
@@ -51,7 +53,7 @@ export function renderNativeField(
   return renderField(form, name, state, options);
 }
 
-function renderField(form: DefinedSchemaForm, name: string, state: FormState, options: NativeFieldOptions = {}, autofocus?: boolean): string {
+function renderField(form: DefinedSchemaForm, name: string, state: FormState, options: NativeFieldOptions = {}, autofocus?: boolean, wireName?: string): string {
   const normalized = resolveTransportField(getPreparedFormTransport(form.fields, form.collections), name);
   const upload = Object.hasOwn(form.uploads, name);
   if (normalized === null && !upload) throw new TypeError(`unknown form field: ${name}`);
@@ -77,6 +79,7 @@ function renderField(form: DefinedSchemaForm, name: string, state: FormState, op
   if (field.type !== 'array' && item.type === 'boolean' && control === 'select' && item.falseValue === undefined) throw new TypeError('boolean select controls require an explicit falseValue');
   const props = (kind = control, controlId = id, optionValue?: string, fieldState = state): HtmlAttributes => Object.freeze({
     ...getSchemaFieldProps(form, name, { state: fieldState, control: kind, id: controlId, optionValue }), 'aria-describedby': describedBy,
+    ...(wireName === undefined ? {} : { name: wireName }),
     autofocus: controlId === id ? autofocus : undefined,
   });
   const choices: NativeChoice[] = options.choices === undefined
@@ -160,7 +163,7 @@ export function renderNativeFields(form: DefinedSchemaForm, state: FormState, op
 }
 
 function renderFields(form: DefinedSchemaForm, state: FormState, options: NativeFormOptions,
-  hidden?: Readonly<Record<string, NativeCollectionKeyInput | undefined>>,
+  hidden?: Readonly<Record<string, NativeCollectionKeyInput | undefined>>, keyedNames?: ReadonlyMap<string, string>,
 ): string {
   const transport = getPreparedFormTransport(form.fields, form.collections);
   const names = options.names ?? [...getActiveTransportFields(transport, getActiveTransportRows(transport, Object.keys(state.rawValues))).filter(({ name, declaration }) =>
@@ -171,14 +174,27 @@ function renderFields(form: DefinedSchemaForm, state: FormState, options: Native
   const invalidRows = hidden !== undefined && options.mode === 'invalid';
   const focus = invalidRows && options.summaryAutofocus !== true
     ? state.issues.find(({ field }) => field !== null && hidden[field] === undefined && selected.has(field))?.field : undefined;
-  const included = hidden === undefined || options.names === undefined ? names : [...names, ...Object.keys(hidden).filter((name) => !selected.has(name))];
+  const requiredKeys = new Set(Object.keys(hidden ?? {}));
+  if (keyedNames !== undefined) for (const name of keyedNames.keys()) {
+    const row = transport.byName[name]!.row!;
+    if (transport.collections[row.collection]!.rowKey === row.member) requiredKeys.add(name);
+  }
+  const included = options.names === undefined ? names : [...names, ...[...requiredKeys].filter(name => !selected.has(name))];
   return included.map((name) => {
     const keyInput = hidden?.[name];
-    if (keyInput !== undefined) return `<input${renderAttributes(keyInput)}>`;
+    const wireName = keyedNames?.get(name);
+    if (keyInput !== undefined) return `<input${renderAttributes(wireName === undefined ? keyInput : { ...keyInput, name: wireName })}>`;
+    if (keyedNames !== undefined) {
+      const row = resolveTransportField(transport, name)?.row;
+      if (row !== undefined && wireName === undefined) throw new TypeError('rendered row has no stable key');
+      if (row !== undefined && transport.collections[row.collection]!.rowKey === row.member) {
+        return `<input${renderAttributes({ type: 'hidden', name: wireName, value: String(state.rawValues[name]), id: getSchemaFieldId(form, name, state) })}>`;
+      }
+    }
     const appearance = options.fields !== undefined && Object.hasOwn(options.fields, name) ? options.fields[name] : undefined;
     const hint = invalidRows && Object.hasOwn(form.uploads, name)
       ? [appearance?.hint, options.fileReselectHint ?? 'Select the file again before submitting.'].filter(Boolean).join(' ') : undefined;
-    return renderField(form, name, state, hint === undefined ? appearance : { ...appearance, hint }, name === focus ? true : undefined);
+    return renderField(form, name, state, hint === undefined ? appearance : { ...appearance, hint }, name === focus ? true : undefined, wireName);
   }).join('\n');
 }
 
@@ -192,13 +208,23 @@ export function renderNativeForm(form: DefinedSchemaForm, csrfToken: string, opt
     fieldId: (name) => options.fields?.[name]?.id ?? fieldId(name) });
   const additional = options.additionalActions ?? [];
   validateNativeFormActions(form, additional);
+  const identity = boundAction(form);
+  const transport = identity === undefined ? undefined : getPreparedFormTransport(form.fields, form.collections);
+  const keyed = transport === undefined ? undefined : renderKeyedRows(transport, state.rawValues, getActiveTransportRows(transport, Object.keys(state.rawValues)));
+  const order = keyed === undefined ? '' : keyed.order.map(({ key, value }) => `<input${renderAttributes({ type: 'hidden', name: key, value })}>`).join('');
   const buttons = additional.map(({ form: target, label, formNoValidate }) => {
     return `<button${renderAttributes({ type: 'submit', formaction: target.path, formmethod: 'post',
       formenctype: target.multipart === undefined ? 'application/x-www-form-urlencoded' : 'multipart/form-data',
       formnovalidate: formNoValidate,
+      ...(identity === undefined ? {} : { name: ACTION_FIELD, value: target.id }),
     })}>${escapeHtml(label)}</button>`;
   }).join('');
-  return `${summary}<form${renderAttributes(getFormProps(form))}><input type="hidden" name="_bc_csrf" value="${escapeHtml(csrfToken)}">${options.requestKey === undefined ? '' : `<input type="hidden" name="_bc_request" value="${escapeHtml(options.requestKey)}">`}${renderFields(form, state, options, rows?.hiddenKeys)}<button type="submit">${escapeHtml(options.submitLabel ?? 'Submit')}</button>${buttons}</form>`;
+  const formProps = getFormProps(form);
+  const attributes = identity === undefined ? formProps : { ...formProps, id: identity.formId };
+  const primary = identity === undefined ? '' : renderAttributes({
+    ...(identity.multiple ? { name: ACTION_FIELD, value: identity.actionId } : {}), formnovalidate: identity.formNoValidate,
+  });
+  return `${summary}<form${renderAttributes(attributes)}><input type="hidden" name="_bc_csrf" value="${escapeHtml(csrfToken)}">${options.requestKey === undefined ? '' : `<input type="hidden" name="_bc_request" value="${escapeHtml(options.requestKey)}">`}${order}${renderFields(form, state, options, rows?.hiddenKeys, keyed?.names)}<button type="submit"${primary}>${escapeHtml(options.submitLabel ?? 'Submit')}</button>${buttons}</form>`;
 }
 
 /** Focusable native summary; autofocus is opt-in and no submit handler is installed. */

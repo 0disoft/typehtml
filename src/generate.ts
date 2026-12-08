@@ -13,7 +13,8 @@ export type GenerationResult = Readonly<{
 }>;
 export type GenerationEvidence = Readonly<{ source: InputDigest; projections: readonly InputDigest[] }>;
 
-const FILES = ['order-contract.ts', 'form-types.ts', 'form-definition.ts', 'form-check.generated.json', 'start-form-check.generated.json', 'contract-digests.generated.json'] as const;
+const FILES = new Set(['order-contract.ts', 'form-types.ts', 'form-definition.ts', 'form-actions.ts', 'form-check.generated.json', 'start-form-check.generated.json', 'contract-digests.generated.json']);
+const contractProjection = /^action-[A-Za-z][A-Za-z0-9_.]{0,79}\.form-check\.generated\.json$/;
 
 /** Replace only a dedicated generated directory, preserving unrelated files by refusing mixed output. */
 export async function generateFiles(
@@ -90,7 +91,16 @@ export async function generateFiles(
       throw new Error('generated output must be a dedicated real directory');
     }
     const entries = await readdir(outDir, { withFileTypes: true });
-    if (entries.some((entry) => !entry.isFile() || !(FILES as readonly string[]).includes(entry.name))) {
+    const managed = await Promise.all(entries.map(async (entry) => {
+      if (!entry.isFile()) return false;
+      if (FILES.has(entry.name)) return true;
+      if (!contractProjection.test(entry.name)) return false;
+      try {
+        const { decodeContractSnapshot } = await import('./contract/json-snapshot.ts');
+        return decodeContractSnapshot(await readBoundedJsonBytes(resolve(outDir, entry.name))).format === 'typehtml-form-check/2';
+      } catch { return false; }
+    }));
+    if (managed.some(entry => !entry)) {
       throw new Error('generated output contains unrelated files; choose a dedicated directory');
     }
   } catch (error) {

@@ -25,6 +25,7 @@ export interface FormEntry {
 export interface FormEntryPolicy {
   readonly names: readonly string[];
   readonly repeatable?: readonly string[];
+  readonly dynamic?: (name: string) => 'scalar' | 'repeated' | undefined;
 }
 
 export interface ParsedForm {
@@ -297,7 +298,8 @@ export async function readUrlEncodedEntries(
       while (split < end && bytes[split] !== 61) split++;
       const { text: key, size: keyBytes } = decodePart(bytes.subarray(start, split));
       const { text: value, size: valueBytes } = decodePart(bytes.subarray(split < end ? split + 1 : end, end));
-      if (deniedKeys.has(key) || (!businessKey.test(key) && !protocolKey.test(key) && !declared.has(key))) {
+      const dynamic = policy?.dynamic?.(key);
+      if (deniedKeys.has(key) || (!businessKey.test(key) && !protocolKey.test(key) && !declared.has(key) && dynamic === undefined)) {
         throw recordRejectedField(new WireError(400, 'INVALID_KEY'), key);
       }
       if (keyBytes > options.maxKeyBytes) {
@@ -306,7 +308,7 @@ export async function readUrlEncodedEntries(
       if (valueBytes > options.maxValueBytes) {
         throw new WireError(413, 'VALUE_TOO_LARGE');
       }
-      if (seen.has(key) && !repeatable.has(key)) throw new WireError(400, 'DUPLICATE_KEY');
+      if (seen.has(key) && !repeatable.has(key) && dynamic !== 'repeated') throw new WireError(400, 'DUPLICATE_KEY');
       seen.add(key);
       entries.push(Object.freeze({ key, value }));
     }

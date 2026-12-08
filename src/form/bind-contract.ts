@@ -1,0 +1,55 @@
+import { validateOutputObject } from '../runtime/output.ts';
+import { contractAction, type DefinedFormContract, type FormContractDefinition } from './contract.ts';
+import { boundAction, registerBoundAction } from './contract-runtime.ts';
+import type { InferSchema } from './definition.ts';
+import { defineNativeFormView, type NativeFormViewOptions } from './native-view.ts';
+import { bindTypedSchemaForm, type DefinedSchemaForm } from './schema-form.ts';
+import type { AnyStandardSchema, StandardSchemaV1 } from './standard-schema.ts';
+import type { ObjectSchema } from '../contract/types.ts';
+
+type ActionKey<D extends FormContractDefinition> = Extract<keyof D['actions'], string>;
+type DeclaredOutput<A> = A extends ObjectSchema ? InferSchema<A> : never;
+type OutputValidator<Mode, O extends AnyStandardSchema> = Mode extends 'opaque' ? O : StandardSchemaV1<unknown, DeclaredOutput<Mode>>;
+type OutputOption<Mode, O extends AnyStandardSchema> = Mode extends 'opaque' ? Readonly<{ output: O }> : Readonly<{ output?: never }>;
+type Validators<D extends FormContractDefinition, K extends ActionKey<D>, I extends AnyStandardSchema, O extends AnyStandardSchema> =
+  Readonly<{ input: I; validationTimeoutMs?: number }> & OutputOption<D['actions'][K]['output'], O>;
+
+/** Bind real validators to an action; the canonical media type and row protocol follow the bound action. */
+export function bindContractAction<const D extends FormContractDefinition, K extends ActionKey<D>, I extends AnyStandardSchema, O extends AnyStandardSchema>(
+  contract: DefinedFormContract<D>, actionId: K, validators: Validators<D, K, I, O>,
+): DefinedSchemaForm<D['fields'], I, OutputValidator<D['actions'][K]['output'], O>, NonNullable<D['collections']>, NonNullable<D['uploads']>>;
+export function bindContractAction(contract: DefinedFormContract, actionId: string,
+  { input, output, validationTimeoutMs }: { input: AnyStandardSchema; output?: AnyStandardSchema; validationTimeoutMs?: number },
+): DefinedSchemaForm {
+  const { formId, contractSha256, wire, declaration } = contractAction(contract, actionId);
+  const declared = declaration.output;
+  if ((declared === 'opaque') !== (output !== undefined)) throw new TypeError('an opaque action requires an output validator and a declared output uses its contract schema');
+  const schema: AnyStandardSchema | undefined = declared === 'opaque' ? output : {
+    '~standard': { version: 1, vendor: 'typehtml', validate: (value) => ({ value: validateOutputObject(declared, value) }) },
+  };
+  if (schema === undefined) throw new TypeError('missing output validator');
+  const form = bindTypedSchemaForm(wire, { input, output: schema, validationTimeoutMs });
+  registerBoundAction(form, { formId, actionId, contractSha256, primary: actionId === contract.definition.primaryActionId,
+    multiple: Object.keys(contract.actions).length > 1, formNoValidate: declaration.formNoValidate === true,
+  });
+  return form;
+}
+
+export function defineContractFormView(contract: DefinedFormContract, primary: DefinedSchemaForm,
+  options: Omit<NativeFormViewOptions, 'additionalActions' | 'submitLabel'> = {},
+) {
+  const selected = contractAction(contract, contract.definition.primaryActionId);
+  if (boundAction(primary)?.contractSha256 !== selected.contractSha256) throw new TypeError('the native view requires the bound primary action');
+  const additional = Object.values(contract.actions).filter(action => action.actionId !== selected.actionId);
+  const view = defineNativeFormView(primary, {
+    ...options, submitLabel: selected.declaration.label,
+    additionalActions: additional.map(({ wire: form, declaration }) => ({ form, label: declaration.label, formNoValidate: declaration.formNoValidate })),
+  });
+  const native = Object.freeze({ ...view, hasAction(candidate: Parameters<typeof view.hasAction>[0]) {
+    return view.hasAction(candidate) && boundAction(candidate)?.contractSha256 === contract.actions[candidate.id]?.contractSha256 && Object.hasOwn(contract.actions, candidate.id);
+  } });
+  return Object.freeze({ view: native, binding: Object.freeze({ formId: selected.formId, actionId: selected.actionId,
+    ...(additional.length === 0 ? {} : { additionalActionIds: Object.freeze(additional.map(action => action.actionId)) }),
+    required: true, constraintMismatchSeverity: 'warning' as const, submitterPolicy: 'enumerate-native' as const,
+  }) });
+}

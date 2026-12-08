@@ -6,16 +6,17 @@ import { formatDoctorReport, type DoctorOutputFormat } from './doctor/format.ts'
 const HELP = `TypeHTML ${VERSION}
 
 Usage:
-  typehtml init <directory> [--profile plain|rich] [--with-verify|--with-scenarios|--with-browser] [--runtime bun|node] [--package-manager bun|npm] [--package-source <local.tgz>]
+  typehtml init <directory> [--profile plain|rich|contract] [--with-verify|--with-scenarios|--with-browser] [--runtime bun|node] [--package-manager bun|npm] [--package-source <local.tgz>]
   typehtml doctor --config <file> [--format json|text|sarif|json-v2] [--watch]
   typehtml capture --config <file> --out-dir <new-directory>
   typehtml catalog --config <file> --out-dir <new-directory>
-  typehtml compare --before <manifest> --after <manifest> [--format v1|v2|v3|v4|v5] [--fail-on breaking|any-risk]
+  typehtml compare --before <manifest> --after <manifest> [--action <id>] [--format v1|v2|v3|v4|v5] [--fail-on breaking|any-risk]
   typehtml verify --config <file> [--format json|text]
   typehtml verify --workspace <file> [--format json|text]
   typehtml lsp --config <file>
   typehtml generate --form <file> --out-dir <directory> [--root <directory>] [--check]
   typehtml generate --contract <file> --out-dir <directory> [--root <directory>] [--check]
+  typehtml migrate --config <file>
   typehtml --help
   typehtml --version
 
@@ -23,7 +24,7 @@ The CLI runs on Node.js 22+ or Bun 1.4+. Select the starter server with --runtim
 init writes files only; it does not install dependencies or start a server.
 --with-verify adds an in-process verification example to the rich starter.
 --with-scenarios adds named primary and secondary submission scenarios to the rich starter.
---with-browser adds optional JavaScript submission and paired browser verification to the rich starter.
+--with-browser adds JavaScript submission and paired browser verification to rich and contract starters.
 `;
 
 function usage(): never {
@@ -42,6 +43,17 @@ async function main(): Promise<void> {
     process.stdout.write(`${VERSION}\n`);
     return;
   }
+  if (args[0] === 'migrate') {
+    try {
+      if (args.length !== 3 || args[1] !== '--config' || args[2] === undefined) throw new TypeError('usage: typehtml migrate --config <file>');
+      const { migrateFormContract } = await import('./contract/migrate-form.ts');
+      process.stdout.write(`${JSON.stringify(await migrateFormContract(args[2]), null, 2)}\n`);
+    } catch (error) {
+      process.stderr.write(`${error instanceof Error ? error.message : 'form migration failed'}\n`);
+      process.exitCode = 2;
+    }
+    return;
+  }
   if (args[0] === 'compare') {
     let reportFormat = 'typehtml-form-diff/1';
     try {
@@ -49,7 +61,7 @@ async function main(): Promise<void> {
       for (let index = 1; index < args.length; index++) {
         const flag = args[index]!;
         const value = args[++index];
-        if (!['--before', '--after', '--fail-on', '--format'].includes(flag) || values.has(flag) || value === undefined || value.startsWith('--')) throw new TypeError('invalid compare arguments');
+        if (!['--before', '--after', '--fail-on', '--format', '--action'].includes(flag) || values.has(flag) || value === undefined || value.startsWith('--')) throw new TypeError('invalid compare arguments');
         values.set(flag, value);
       }
       const before = values.get('--before');
@@ -66,7 +78,7 @@ async function main(): Promise<void> {
         throw new TypeError('usage: typehtml compare --before <manifest> --after <manifest> [--format ' + formats + '] [--fail-on breaking|any-risk]');
       }
       const { compareFormFiles, formDiffFailsGate } = await import('./contract/form-diff.ts');
-      const report = await compareFormFiles(before, after, version);
+      const report = await compareFormFiles(before, after, version, values.get('--action'));
       process.stdout.write(`${JSON.stringify(report)}\n`);
       if (formDiffFailsGate(report, gate)) process.exitCode = 1;
     } catch (error) {
@@ -160,7 +172,7 @@ async function main(): Promise<void> {
     let packageManager: 'bun' | 'npm' = 'bun';
     let runtime: 'bun' | 'node' = 'bun';
     let packageSource: string | undefined;
-    let profile: 'plain' | 'rich' | undefined;
+    let profile: 'plain' | 'rich' | 'contract' | undefined;
     let selectedManager = false;
     let selectedRuntime = false;
     let withVerify = false;
@@ -183,7 +195,7 @@ async function main(): Promise<void> {
       } else if (argument === '--profile') {
         if (profile !== undefined) usage();
         const value = args[++index];
-        if (value !== 'plain' && value !== 'rich') usage();
+        if (value !== 'plain' && value !== 'rich' && value !== 'contract') usage();
         profile = value;
       } else if (argument === '--with-verify') {
         if (withVerify) usage();

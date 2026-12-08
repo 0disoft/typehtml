@@ -5,6 +5,8 @@ import { FORM_FORMAT } from './form/definition.ts';
 import { formFromSnapshot, projectForm } from './form/manifest.ts';
 import { WIRE_FORM_FORMAT, wireFormFromSnapshot, projectWireForm } from './form/wire-manifest.ts';
 import type { InputDigestSink } from './contract/behavior.ts';
+import { FORM_CONTRACT_FORMAT } from './form/contract.ts';
+import { contractFromSnapshot, contractProjectionFile, projectContractAction } from './form/contract-projection.ts';
 
 export interface ArtifactBundle {
   readonly sourceSha256: string;
@@ -18,6 +20,19 @@ export async function createArtifactBundle(sourcePath: string, sourceLabel: stri
   snapshots?: ContractSnapshotCache,
 ): Promise<ArtifactBundle> {
   const snapshot = await readContractSnapshot(sourcePath, onInput, snapshots);
+  if (snapshot.format === FORM_CONTRACT_FORMAT) {
+    const form = contractFromSnapshot(snapshot);
+    const header = `// GENERATED from ${sourceLabel}; do not edit.\n// Source SHA256: ${snapshot.sourceSha256}\n`;
+    const entries = Object.values(form.actions);
+    const actions = Object.fromEntries(entries.map(({ formId, actionId, contractSha256, wire }) => [actionId, { formId, actionId, contractSha256, path: wire.path }]));
+    const files = new Map<string, string>([
+      ['form-definition.ts', `${header}import { defineFormContract } from '@0disoft/typehtml';\n\nexport const formContract = defineFormContract(${JSON.stringify(form.definition, null, 2)} as const);\n`],
+      ['form-actions.ts', `${header}export const formActions = ${JSON.stringify(actions, null, 2)} as const;\n`],
+      ['contract-digests.generated.json', json({ format: 'typehtml-form-digests/2', sourceSha256: snapshot.sourceSha256, behaviorSha256: form.behaviorSha256, actions })],
+    ]);
+    for (const { actionId } of entries) files.set(contractProjectionFile(actionId), json(projectContractAction(form, actionId, { sourcePath: sourceLabel, sourceSha256: snapshot.sourceSha256 })));
+    return { sourceSha256: snapshot.sourceSha256, files };
+  }
   if (snapshot.format === WIRE_FORM_FORMAT) {
     const loaded = wireFormFromSnapshot(snapshot);
     const projection = projectWireForm(loaded.form, { sourcePath: sourceLabel, sourceSha256: loaded.sourceSha256 });

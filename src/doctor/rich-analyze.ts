@@ -54,6 +54,8 @@ export function analyzeRichForm(options: Readonly<{
   form: FormFact; check: RichFormCheck; submitter: ControlFact | null; collection?: RichCollectionResult; skipValidation?: boolean;
   constraintSeverity?: Severity;
   redactedValues?: boolean;
+  /** The v2 hidden order and each corresponding successful row key were checked directly. */
+  verifiedRowLayout?: boolean;
 }>): RichAnalysisResult {
   const { form, check, submitter } = options;
   const prepared = getRichFormTransport(check);
@@ -181,6 +183,7 @@ export function analyzeRichForm(options: Readonly<{
         'Keep a successful rowKey hidden input in each rendered row and renumber rows after removal.', form.location, schemaPath);
     }
     const keys = new Map<string, number>();
+    if (options.verifiedRowLayout === true) continue;
     for (const index of possible) {
       const keyName = collectionFieldName(name, index, group.rowKey);
       const key = collection.fields.get(keyName);

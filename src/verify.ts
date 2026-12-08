@@ -10,6 +10,7 @@ import type { DoctorEvidenceReport, DoctorStateEvidence } from './doctor/types.t
 import { generateFiles, type GenerationEvidence } from './generate.ts';
 import { parseVerifyConfig, verifyConfigVersion, type VerifyConfigVersion } from './verify-config.ts';
 import { actionKey, verifyLinks, type ComparedContract, type ContractLinkResult, type VerifyStepKey } from './verify-links.ts';
+import { projectionKey } from './form/contract-projection.ts';
 import { inspectSubmissionFixture, inspectSubmissionSuite } from './verify-submission.ts';
 import { inspectBrowserEvidence } from './verify-browser.ts';
 
@@ -103,10 +104,10 @@ export async function verifyProject(configPath: string, appRoot?: string) {
         return { exitCode: result.status === 'current' ? 0 : 1, result };
       }, key));
     }
-    for (const { key, before, after, failOn, profile } of selected.comparisons) {
+    for (const { key, before, after, failOn, profile, actionId } of selected.comparisons) {
       steps.push(await step('comparison', async (input) => {
         const paths = appRoot === undefined ? [before, after] as const : await Promise.all([scopedPath(before), scopedPath(after)] as const);
-        const { report: result, after: current } = await inspectFormComparison(...paths, input, profile, snapshots);
+        const { report: result, after: current } = await inspectFormComparison(...paths, input, profile, snapshots, actionId);
         if (selected.links !== undefined) comparisons.set(key, current);
         return { exitCode: formDiffFailsGate(result, failOn) ? 1 : 0, result };
       }, key));
@@ -117,7 +118,7 @@ export async function verifyProject(configPath: string, appRoot?: string) {
       const projections = new Map<string, VerifiedProjection>();
       const result = await inspectDoctorEvidence(selected.doctor.config, {}, {
         onInput, rootBase: selected.root, inputRoot: appRoot, snapshots,
-        onVerifiedProjection: selected.links === undefined ? undefined : (value) => projections.set(value.actionId, value),
+        onVerifiedProjection: selected.links === undefined ? undefined : (value) => projections.set(projectionKey(value.formId, value.actionId), value),
       });
       captures = new Map(result.states.map(({ stateId, capture }) => [stateId, capture]));
       if (selected.browserEvidence !== undefined) {
@@ -132,7 +133,7 @@ export async function verifyProject(configPath: string, appRoot?: string) {
         return { stateId, status: evidence?.status ?? 'state-missing' };
       });
       const exitCode = result.exitCode !== 0 ? result.exitCode : selectedStates.every(({ status }) => status === 'verified') ? 0 : 3;
-      if (selected.links !== undefined) links = verifyLinks(selected.links, selected.doctor.states, result, generations, comparisons, projections);
+      if (selected.links !== undefined) links = verifyLinks(selected.links, selected.doctor.states, result, generations, comparisons, projections, version === 4);
       return { exitCode, result: { report: result, selectedStates } };
     }));
     if (selected.fixtures.length > 0 || selected.suites.length > 0 || selected.browserEvidence !== undefined) {
@@ -141,7 +142,7 @@ export async function verifyProject(configPath: string, appRoot?: string) {
         steps.push(await step('submission', (input) => inspectSubmissionFixture(selected.root, path, captures, actions, input), index));
       }
       for (const [index, { path, required }] of selected.suites.entries()) {
-        steps.push(await step('submission-suite', (input) => inspectSubmissionSuite(selected.root, path, required, captures, actions, input, version === 3), index));
+        steps.push(await step('submission-suite', (input) => inspectSubmissionSuite(selected.root, path, required, captures, actions, input, version >= 3), index));
       }
       if (selected.browserEvidence !== undefined) {
         const evidence = selected.browserEvidence;

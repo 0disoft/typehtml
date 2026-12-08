@@ -6,7 +6,8 @@ import { renderFailure } from './html.ts';
 import { IdempotencyError } from './idempotency.ts';
 import { consumeRateLimit, RateLimitError, RateLimitUnavailableError } from './security.ts';
 import { successLocation } from './location.ts';
-import { prepareStructuredSubmission, STRUCTURED_SUBMISSION_MEDIA_TYPE, structuredSuccess, type StructuredSubmissionOptions } from './submission-response.ts';
+import { CONTRACT_SUBMISSION_MEDIA_TYPE, prepareStructuredSubmission, STRUCTURED_SUBMISSION_MEDIA_TYPE, structuredSuccess, type StructuredSubmissionOptions } from './submission-response.ts';
+import { ACTION_HEADER_NAMES, type FormActionIdentity } from './action-identity.ts';
 
 export { successLocation } from './location.ts';
 
@@ -56,9 +57,13 @@ export type BoundaryValidation<Input> = Readonly<{ ok: true; value: Input }> |
   Readonly<{ ok: false; issues: readonly InputIssue[]; unknownKeys: readonly string[] }>;
 export interface FormBoundary<Input, Output, Raw, Projected = Output> {
   readonly path: string;
+  readonly action?: FormActionIdentity;
   readonly limits: FormReadLimits;
   readonly assertTransport?: (request: Request) => void;
-  readonly read: (request: Request, reportError: (error: unknown) => void) => Promise<Readonly<{ csrf: string; raw: Raw; requestKey?: string; dispose?: () => Promise<void>; validate: () => MaybePromise<BoundaryValidation<Input>> }>>;
+  readonly read: (request: Request, reportError: (error: unknown) => void) => Promise<Readonly<{
+    csrf: string; raw: Raw; requestKey?: string; dispose?: () => Promise<void>; validate: () => MaybePromise<BoundaryValidation<Input>>;
+    publicInvalid?: (raw: Raw, issues: readonly InputIssue[]) => { raw: RawFormValues; issues: readonly InputIssue[] };
+  }>>;
   readonly validateOutput: (value: Projected, request: Request) => MaybePromise<Output>;
   readonly renderInvalid: (context: BoundaryInvalidContext<object, Raw>) => string;
 }
@@ -73,8 +78,8 @@ function responseHeaders(contentType: string, extra?: HeadersInit): Headers {
 function html(status: number, body: string, extra?: HeadersInit): Response {
   return new Response(body, { status, headers: responseHeaders('text/html', extra) });
 }
-function structuredResponse(status: 200 | 422, payload: object): Response {
-  return new Response(JSON.stringify(payload), { status, headers: responseHeaders(STRUCTURED_SUBMISSION_MEDIA_TYPE) });
+function structuredResponse(status: 200 | 422, payload: object, mediaType: string): Response {
+  return new Response(JSON.stringify(payload), { status, headers: responseHeaders(mediaType) });
 }
 function failure(status: number, code: string, extra?: HeadersInit): Response {
   return html(status, renderFailure(status, code), extra);
@@ -114,10 +119,18 @@ export function createBoundaryHandler<Input, Output, Principal extends object, R
   const originPolicy = prepareOriginPolicy({ allowedOrigins: origins });
   const rateLimitTimeoutMs = options.rateLimitTimeoutMs ?? 30_000;
   if (!Number.isSafeInteger(rateLimitTimeoutMs) || rateLimitTimeoutMs < 1 || rateLimitTimeoutMs > 2_147_483_647) throw new TypeError('invalid rate limit timeout');
-  const structuredInvalid = options.structuredSubmission === undefined ? undefined : prepareStructuredSubmission(options.structuredSubmission);
+  const action = boundary.action === undefined ? undefined : { formId: boundary.action.formId, actionId: boundary.action.actionId, contractSha256: boundary.action.contractSha256 };
+  const media = action === undefined ? STRUCTURED_SUBMISSION_MEDIA_TYPE : CONTRACT_SUBMISSION_MEDIA_TYPE;
+  const structuredInvalid = options.structuredSubmission === undefined ? undefined : prepareStructuredSubmission(options.structuredSubmission, action);
   return async (request) => {
     const response = await handle(request);
     if (structuredInvalid !== undefined) response.headers.append('Vary', 'Accept');
+    if (action !== undefined && [200, 303, 422].includes(response.status)) {
+      const [form, selected, digest] = ACTION_HEADER_NAMES;
+      response.headers.set(form, action.formId);
+      response.headers.set(selected, action.actionId);
+      response.headers.set(digest, action.contractSha256);
+    }
     return response;
   };
   async function handle(request: Request): Promise<Response> {
@@ -133,7 +146,7 @@ export function createBoundaryHandler<Input, Output, Principal extends object, R
         if (url.search !== '') return failure(400, 'UNEXPECTED_QUERY');
         const accept = request.headers.get('accept');
         const htmlPreference = htmlQuality(accept);
-        const structuredPreference = structuredInvalid === undefined ? 0 : explicitMediaQuality(accept, STRUCTURED_SUBMISSION_MEDIA_TYPE);
+        const structuredPreference = structuredInvalid === undefined ? 0 : explicitMediaQuality(accept, media);
         const structured = structuredPreference > 0 && structuredPreference >= htmlPreference;
         if (!structured && htmlPreference === 0) return failure(406, 'NOT_ACCEPTABLE_HTML');
         if (boundary.assertTransport === undefined) assertFormTransport(request, boundary.limits.maxBytes);
@@ -160,7 +173,10 @@ export function createBoundaryHandler<Input, Output, Principal extends object, R
         const validation = await parsed.validate();
         if (!validation.ok && validation.unknownKeys.length > 0) return failure(400, 'UNKNOWN_FIELD');
         if (!validation.ok) {
-          if (structured && structuredInvalid !== undefined) return structuredResponse(422, structuredInvalid(parsed.raw, validation.issues));
+          if (structured && structuredInvalid !== undefined) {
+            const { raw, issues } = parsed.publicInvalid?.(parsed.raw, validation.issues) ?? { raw: parsed.raw, issues: validation.issues };
+            return structuredResponse(422, structuredInvalid(raw, issues), media);
+          }
           const context = Object.freeze({ request, principal, rawValues: parsed.raw, issues: validation.issues, csrfToken: expected, ...(parsed.requestKey === undefined ? {} : { requestKey: parsed.requestKey }) });
           const body = hooks.invalid === undefined ? boundary.renderInvalid(context) : await invoke(hooks.invalid, options, [context]);
           if (typeof body !== 'string') throw new TypeError('invalid renderer must return HTML');
@@ -176,7 +192,7 @@ export function createBoundaryHandler<Input, Output, Principal extends object, R
         const output = await boundary.validateOutput(projected, request);
         const success = await invoke(hooks.success, options, [output]);
         const location = successLocation(success, url.origin);
-        return structured ? structuredResponse(200, structuredSuccess(location)) : html(303, '', { Location: location });
+        return structured ? structuredResponse(200, structuredSuccess(location, action), media) : html(303, '', { Location: location });
       });
     } catch (error) {
       if (error instanceof RateLimitUnavailableError || error instanceof IdempotencyError && error.status === 503) {

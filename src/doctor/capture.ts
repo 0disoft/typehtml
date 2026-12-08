@@ -90,6 +90,10 @@ export async function boundedHtml(response: Response, maxBytes: number, signal: 
     const declared = response.headers.get('content-length');
     if (declared !== null && (!/^[0-9]+$/.test(declared) || BigInt(declared) > BigInt(maxBytes))) throw new RangeError('capture response exceeds maxBytes');
   } catch (error) { void response.body?.cancel().catch(() => undefined); throw error; }
+  return boundedResponseText(response, maxBytes, signal, assertActive);
+}
+
+export async function boundedResponseText(response: Response, maxBytes: number, signal: AbortSignal, assertActive: () => void): Promise<string> {
   const reader = response.body?.getReader();
   if (!reader) return '';
   const chunks: Uint8Array[] = [];

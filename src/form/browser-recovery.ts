@@ -1,5 +1,6 @@
 import { focusNativeErrorSummary } from './focus.ts';
 import { createFormState, type FormRawValue, type FormState } from './state.ts';
+import { rowOrderCollection, splitRowAddress } from './row-address.ts';
 
 export interface FormRecoveryOptions {
   /** Collection paths and their submitted key members, e.g. { items: 'rowId' }. */
@@ -26,11 +27,20 @@ const collectionMember = /^([^\[]+)\[(0|[1-9]\d*)\]\.(.+)$/;
 function capture(form: HTMLFormElement, rowKeys: ReadonlyMap<string, string>) {
   const fields = new Map<string, ControlState[]>();
   const keys = new Map<string, Map<string, string[]>>();
+  const ordered = new Map<string, string[]>();
   // HTMLFormElement's named properties can hide the elements getter.
   const controls: HTMLFormControlsCollection = Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, 'elements')!.get!.call(form);
   for (const control of controls) {
     if (!(control instanceof HTMLInputElement || control instanceof HTMLSelectElement || control instanceof HTMLTextAreaElement)
       || !control.name || control.matches(':disabled')) continue;
+
+    const collectionOrder = rowOrderCollection(control.name);
+    if (collectionOrder !== undefined && control instanceof HTMLInputElement && control.type === 'hidden') {
+      const order = ordered.get(collectionOrder) ?? [];
+      order.push(control.value);
+      ordered.set(collectionOrder, order);
+      continue;
+    }
 
     const row = collectionMember.exec(control.name);
     if (row !== null && rowKeys.get(row[1]!) === row[3]) {
@@ -62,7 +72,7 @@ function capture(form: HTMLFormElement, rowKeys: ReadonlyMap<string, string>) {
       if (values.length === 1 && key && counts.get(key) === 1) rows.set(`${collection}[${index}]`, key);
     }
   }
-  return { fields, rows };
+  return { fields, rows, ordered };
 }
 
 function sameValue(before: FormRawValue, after: FormRawValue): boolean {
@@ -83,7 +93,13 @@ export function captureFormRecovery(form: HTMLFormElement, options: FormRecovery
         const before = submitted.fields.get(name);
         const after = current.fields.get(name);
         if (before === undefined || after === undefined || before.length !== after.length) return false;
-        if (name.includes('[')) {
+        const address = splitRowAddress(name);
+        if (address !== undefined) {
+          const oldOrder = submitted.ordered.get(address.collection);
+          const newOrder = current.ordered.get(address.collection);
+          const oldIndex = oldOrder?.indexOf(address.token) ?? -1;
+          if (oldIndex < 0 || newOrder?.indexOf(address.token) !== oldIndex || oldOrder?.lastIndexOf(address.token) !== oldIndex || newOrder.lastIndexOf(address.token) !== oldIndex) return false;
+        } else if (name.includes('[')) {
           const member = collectionMember.exec(name);
           if (member === null) return false;
           const row = `${member[1]}[${member[2]}]`;

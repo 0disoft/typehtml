@@ -1,5 +1,6 @@
 import { parse, type DefaultTreeAdapterTypes } from 'parse5';
 import { escapeHtml } from '../render/html-escape.ts';
+import { splitRowAddress } from '../form/row-address.ts';
 
 type Element = DefaultTreeAdapterTypes.Element;
 type Node = DefaultTreeAdapterTypes.Node;
@@ -16,6 +17,11 @@ export function redactionNames(fields: readonly string[] = []): readonly string[
 export function redactCapturedHtml(html: string, fields: readonly string[] = []): Readonly<{ html: string; fields: readonly string[]; controls: number }> {
   const names = redactionNames(fields);
   const sensitive = new Set(names);
+  const matches = (name: string) => {
+    if (sensitive.has(name)) return true;
+    const row = splitRowAddress(name);
+    return row !== undefined && sensitive.has(`${row.collection}[].${row.member}`);
+  };
   let incompleteTag = false;
   const parseDocument = (scriptingEnabled: boolean) => parse(html, {
     scriptingEnabled, sourceCodeLocationInfo: true,
@@ -33,7 +39,7 @@ export function redactCapturedHtml(html: string, fields: readonly string[] = [])
   if (incompleteTag) throw new TypeError('capture HTML contains an incomplete tag that cannot be safely redacted');
   const attribute = (element: Element, name: string) => element.attrs.find((attr) => attr.name === name)?.value;
   const lists = new Set<string>();
-  for (const element of elements) if (element.tagName === 'input' && (sensitive.has(attribute(element, 'name') ?? '') || attribute(element, 'type')?.toLowerCase() === 'password')) {
+  for (const element of elements) if (element.tagName === 'input' && (matches(attribute(element, 'name') ?? '') || attribute(element, 'type')?.toLowerCase() === 'password')) {
     const list = attribute(element, 'list'); if (list !== undefined) lists.add(list);
   }
   const patches: Patch[] = [];
@@ -62,7 +68,7 @@ export function redactCapturedHtml(html: string, fields: readonly string[] = [])
     }
   };
   for (const element of elements) {
-    const named = sensitive.has(attribute(element, 'name') ?? '');
+    const named = matches(attribute(element, 'name') ?? '');
     if (element.tagName === 'input' && (named || attribute(element, 'type')?.toLowerCase() === 'password')) redactElement(element, false);
     else if (named && ['textarea', 'button', 'output'].includes(element.tagName)) redactElement(element, true);
     else if (element.tagName === 'select' && named || element.tagName === 'datalist' && lists.has(attribute(element, 'id') ?? '')) redactOptions(element);

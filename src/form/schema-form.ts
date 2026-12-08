@@ -11,6 +11,7 @@ import { getOwnedWireTransport, type DefinedWireForm } from './wire-manifest.ts'
 import type { TemporaryUploadStore } from './upload-storage.ts';
 import { readSchemaRequest } from './schema-request.ts';
 import { renderSchemaFormErrors, type SchemaFormErrorOptions } from './schema-html.ts';
+import { boundAction } from './contract-runtime.ts';
 
 export interface SchemaFormDefinition<Fields extends FormFields, Input extends AnyStandardSchema, Output extends AnyStandardSchema, Collections extends FormCollections = FormCollections, Uploads extends UploadFields = UploadFields> {
   readonly id: string;
@@ -115,8 +116,11 @@ export function bindTypedSchemaForm<Fields extends FormFields, Input extends Any
 export function createSchemaFormHandler<Fields extends FormFields, Input extends AnyStandardSchema, Output extends AnyStandardSchema, Principal extends object, Result>(
   form: DefinedSchemaForm<Fields, Input, Output>, options: SchemaFormHandlerOptions<InferStandardOutput<Input>, InferStandardOutput<Output>, Principal, Result, InferStandardInput<Output>>,
 ): (request: Request) => Promise<Response> {
-  if (form.protocol?.requestKey === 'required' && options.acceptRequestKey === false) throw new TypeError('handler cannot disable the declared request key');
-  const acceptRequestKey = options.acceptRequestKey === true || form.protocol?.requestKey === 'required';
+  const action = boundAction(form);
+  const declaredRequestKey = form.protocol?.requestKey === 'required';
+  if (declaredRequestKey && options.acceptRequestKey === false) throw new TypeError('handler cannot disable the declared request key');
+  if (action !== undefined && !declaredRequestKey && options.acceptRequestKey === true) throw new TypeError('declare request keys in the form contract before enabling them');
+  const acceptRequestKey = options.acceptRequestKey === true || declaredRequestKey;
   // Snapshot localization config, preserving callback functions but never freezing caller state.
   const errors = options.errors === undefined ? undefined : Object.freeze({ ...options.errors, messages: options.errors.messages === undefined ? undefined : Object.freeze({ ...options.errors.messages }) });
   if (options.invalid === undefined && errors?.view !== undefined && !errors.view.hasAction(form)) {
@@ -127,7 +131,7 @@ export function createSchemaFormHandler<Fields extends FormFields, Input extends
   if (providedStore !== undefined && typeof open !== 'function') throw new TypeError('uploadStore must implement open');
   const uploadStore = providedStore === undefined ? undefined : Object.freeze({ open: (metadata: Parameters<TemporaryUploadStore['open']>[0], signal: AbortSignal) => Reflect.apply(open!, providedStore, [metadata, signal]) });
   return createBoundaryHandler({
-    path: form.path, limits: form.limits,
+    path: form.path, limits: form.limits, action,
     ...(form.multipart === undefined ? {} : { assertTransport: (request: Request) => assertMultipartTransport(request, form.multipart!) }),
     read: (request, reportError) => readSchemaRequest(form, request, acceptRequestKey, uploadStore, reportError),
     validateOutput: async (value, request) => {

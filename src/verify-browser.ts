@@ -3,7 +3,8 @@ import type { DoctorStateEvidence } from './doctor/types.ts';
 import { readBrowserSubmissionReport } from './testing/browser-report.ts';
 import { readBrowserSubmissionPairs, type BrowserSubmissionPair } from './testing/browser-pair-report.ts';
 import { checkSubmissionCapture, readSubmissionEvidence } from './verify-submission.ts';
-import type { ContractLinkResult } from './verify-links.ts';
+import { actionKey, type ContractLinkResult } from './verify-links.ts';
+import { sameAction } from './form/action-identity.ts';
 
 export type RequiredBrowserScenario = Readonly<{
   readonly id: string;
@@ -14,7 +15,7 @@ export type RequiredBrowserScenario = Readonly<{
 
 export interface RequiredBrowserEvidence {
   readonly path: string;
-  readonly profile: 'v1' | 'v2' | 'v3';
+  readonly profile: 'v1' | 'v2' | 'v3' | 'v4';
   readonly required: readonly RequiredBrowserScenario[];
 }
 
@@ -30,7 +31,7 @@ export async function inspectBrowserEvidence(root: string, { path, profile, requ
     }
     throw error;
   }
-  const scenarios = profile === 'v3' ? readBrowserSubmissionPairs(value) : readBrowserSubmissionReport(value, profile);
+  const scenarios = profile === 'v3' || profile === 'v4' ? readBrowserSubmissionPairs(value, profile) : readBrowserSubmissionReport(value, profile);
   const byId = new Map<string, BrowserSubmissionPair | ReturnType<typeof readBrowserSubmissionReport>[number]>(
     scenarios.map((scenario) => [scenario.id, scenario]));
   const checks = required.map((rule) => {
@@ -53,6 +54,13 @@ export async function inspectBrowserEvidence(root: string, { path, profile, requ
       const { enhancedSummaryFocused, ...counts } = hostObservations;
       if (Object.values(counts).some((count) => count !== 1)) return conflict('browser-post-count-mismatch');
       if (!enhancedSummaryFocused) return conflict('browser-summary-focus-missing');
+      if (profile === 'v4') {
+        const identity = links.get(actionKey({ stateId: captureStateIds[0]!, formId, actionId }))?.doctor;
+        if (identity?.formId !== formId || scenario.observedActions === undefined ||
+          Object.values(scenario.observedActions).some(observed => !sameAction({ formId, actionId, contractSha256: identity.source.behaviorSha256 }, observed))) {
+          return conflict('browser-contract-action-mismatch');
+        }
+      }
       selectedCaptures = [native.initial, native.invalid, enhanced.initial, enhanced.invalid.dom];
     } else if ('steps' in scenario && 'statuses' in rule) {
       if (scenario.steps.length !== rule.statuses.length || scenario.steps.some(({ httpStatus }, index) => httpStatus !== rule.statuses[index])) {

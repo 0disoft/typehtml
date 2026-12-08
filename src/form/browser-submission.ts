@@ -1,10 +1,13 @@
 import type { SubmissionTask } from './submission.ts';
-import { readStructuredSubmission, STRUCTURED_SUBMISSION_MEDIA_TYPE, type StructuredSubmissionResult } from './submission-response.ts';
+import { CONTRACT_SUBMISSION_MEDIA_TYPE, readStructuredSubmission, STRUCTURED_SUBMISSION_MEDIA_TYPE, type StructuredSubmissionResult } from './submission-response.ts';
 import { SubmissionTransportError } from './submission-failure.ts';
+import { isActionIdentity, type FormActionIdentity } from './action-identity.ts';
 
 export interface BrowserSubmissionOptions {
   /** Called before interception so the host can restrict enhancement to opted-in routes. */
   readonly allowAction?: (url: string) => boolean;
+  /** Opt into v2 for an action. Returning undefined leaves the native activation alone. */
+  readonly resolveAction?: (url: string, submitter: HTMLElement | null) => FormActionIdentity | undefined;
   readonly fetch?: typeof fetch;
   /** Expose typed HTTP and uncertain transport failures. Each call still sends at most once. */
   readonly failureDetails?: boolean;
@@ -13,6 +16,7 @@ export interface BrowserSubmissionOptions {
 export interface StructuredSubmissionSendOptions {
   readonly fetch?: (request: Request) => Promise<Response>;
   readonly failureDetails?: boolean;
+  readonly action?: FormActionIdentity;
 }
 
 /** Send one host-prepared request and decode its structured result. The host owns the destination and request body. */
@@ -24,7 +28,7 @@ export async function sendStructuredSubmission(request: Request, options: Struct
     request.signal.throwIfAborted();
     throw new SubmissionTransportError(cause);
   }
-  return readStructuredSubmission(response, new URL(request.url).origin, { failureDetails: options.failureDetails, signal: request.signal });
+  return readStructuredSubmission(response, new URL(request.url).origin, { failureDetails: options.failureDetails, signal: request.signal, action: options.action });
 }
 
 const pendingForms = new WeakSet<HTMLFormElement>();
@@ -86,6 +90,9 @@ export function submitNativeForm(event: SubmitEvent, task: Pick<SubmissionTask<S
   if (submitter === undefined) return;
   const target = nativeTarget(form, submitter);
   if (target === undefined || options.allowAction?.(target.url.href) === false || typeof (options.fetch ?? globalThis.fetch) !== 'function') return;
+  const selected = options.resolveAction?.(target.url.href, submitter);
+  if (options.resolveAction !== undefined && !isActionIdentity(selected)) return;
+  const action = selected === undefined ? undefined : Object.freeze({ formId: selected.formId, actionId: selected.actionId, contractSha256: selected.contractSha256 });
   const FormDataConstructor = globalThis.FormData;
   if (typeof FormDataConstructor !== 'function' || (submitter !== null && !supportsSubmitter(FormDataConstructor))) return;
 
@@ -103,8 +110,8 @@ export function submitNativeForm(event: SubmitEvent, task: Pick<SubmissionTask<S
     try {
       return await task.run(async ({ signal }) => {
         const request = new Request(target.url, { method: 'POST', body, signal, credentials: 'same-origin', mode: 'same-origin',
-          redirect: 'error', headers: { Accept: STRUCTURED_SUBMISSION_MEDIA_TYPE } });
-        return sendStructuredSubmission(request, options);
+          redirect: 'error', headers: { Accept: action === undefined ? STRUCTURED_SUBMISSION_MEDIA_TYPE : CONTRACT_SUBMISSION_MEDIA_TYPE } });
+        return sendStructuredSubmission(request, { fetch: options.fetch, failureDetails: options.failureDetails, action });
       });
     } finally { pendingForms.delete(form); }
   })();

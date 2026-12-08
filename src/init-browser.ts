@@ -1,8 +1,10 @@
 import type { StarterRuntime } from './init.ts';
 import { NAMED_ACTIONS } from './init-verify.ts';
 
-export function starterBrowserFiles(runtime: StarterRuntime) {
-  return { 'client.ts': CLIENT, 'verify-browser.ts': browserVerify(runtime) };
+export function starterBrowserFiles(runtime: StarterRuntime, canonical = false) {
+  const client = canonical ? CLIENT.replace("from '@0disoft/typehtml/browser';", "from '@0disoft/typehtml/browser';\nimport { formActions } from './generated/form-actions.ts';")
+    .replace('failureDetails: true', 'failureDetails: true,\n      resolveAction: url => Object.values(formActions).find(action => action.path === new URL(url).pathname),') : CLIENT;
+  return { 'client.ts': client, 'verify-browser.ts': browserVerify(runtime, canonical) };
 }
 
 export function starterBrowserReadme(run: string): string {
@@ -81,7 +83,15 @@ if (scope && form) {
 }
 `;
 
-function browserVerify(runtime: StarterRuntime): string {
+const CONTRACT_SCENARIOS = `const paired = defineContractBrowserVerification(formContract, {
+  source: 'form.json', outDir: 'generated', baseline: 'baselines/form.json',
+  scenarios: ['greeting.create', 'greeting.preview'].map((actionId, index) => ({ id: 'greeting-' + index, actionId,
+    location: '/thanks?message=' + encodeURIComponent('Hello Fixture! Quantity: 2') + (index === 0 ? '' : '&preview=1'),
+  })),
+});`;
+
+function browserVerify(runtime: StarterRuntime, canonical: boolean): string {
+  const media = canonical ? 'CONTRACT_SUBMISSION_MEDIA_TYPE' : 'STRUCTURED_SUBMISSION_MEDIA_TYPE';
   return `import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
@@ -91,26 +101,24 @@ import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium, type Browser, type Response as BrowserResponse } from 'playwright';
-import { STRUCTURED_SUBMISSION_MEDIA_TYPE } from '@0disoft/typehtml/browser';
+import { ${media} } from '@0disoft/typehtml/browser';
 import { toNodeListener } from '@0disoft/typehtml/adapters/node';
-import { defineNativeFormVerification, definePairedBrowserVerification, writeBrowserSubmissionEvidence } from '@0disoft/typehtml/testing';
+import { ${canonical ? 'defineContractBrowserVerification' : 'defineNativeFormVerification, definePairedBrowserVerification'}, writeBrowserSubmissionEvidence } from '@0disoft/typehtml/testing';
 import { createApp, nativeActions } from './app.ts';
-import { wireForm } from './generated/form-definition.ts';
-import { wireForm as preview } from './generated-preview/form-definition.ts';
+${canonical ? "import { formContract } from './generated/form-definition.ts';" : "import { wireForm } from './generated/form-definition.ts';\nimport { wireForm as preview } from './generated-preview/form-definition.ts';"}
 
 const root = fileURLToPath(new URL('${runtime === 'node' ? '../' : './'}', import.meta.url));
-${NAMED_ACTIONS}
-const paired = definePairedBrowserVerification(plan);
+${canonical ? CONTRACT_SCENARIOS : NAMED_ACTIONS + '\nconst paired = definePairedBrowserVerification(plan);'}
 type Scenario = (typeof paired.scenarios)[number];
 
-async function observe(response: BrowserResponse, keepHtml = false) {
+async function observe(response: BrowserResponse, keepHtml = false${canonical ? ', capturedBody?: string' : ''}) {
   const headers = new Headers();
-  for (const name of ['content-type', 'location']) {
+  for (const name of ['content-type', 'location'${canonical ? ", 'typehtml-form', 'typehtml-action', 'typehtml-contract'" : ''}]) {
     const value = await response.headerValue(name);
     if (value !== null) headers.set(name, value);
   }
   return { request: { method: response.request().method(), url: response.url() },
-    response: new Response(keepHtml ? await response.text() : null, { status: response.status(), headers }) };
+    response: new Response(${canonical ? 'capturedBody ?? (' : ''}keepHtml ? await response.text() : null${canonical ? ')' : ''}, { status: response.status(), headers }) };
 }
 
 async function exercise(browser: Browser, origin: string, scenario: Scenario, javascript: boolean) {
@@ -124,51 +132,54 @@ async function exercise(browser: Browser, origin: string, scenario: Scenario, ja
         async apply(fetch, receiver: Window, args: Parameters<Window['fetch']>) {
           const response = await fetch.apply(receiver, args);
           if (response.status === 200 && response.headers.get('content-type')?.split(';')[0] === media) {
-            const { format, status, location } = await response.clone().json();
-            sessionStorage.setItem('typehtml-fixture-success', JSON.stringify({ format, status, location }));
+            const { format, status, location${canonical ? ', action' : ''} } = await response.clone().json();
+            sessionStorage.setItem('typehtml-fixture-success', JSON.stringify({ format, status, location${canonical ? ', action' : ''} }));
           }
           return response;
         },
       });
-    }, STRUCTURED_SUBMISSION_MEDIA_TYPE);
+    }, ${media});
 
-    const opened = await page.goto(new URL(scenario.initial.path, origin).href);
+    const opened = await page.goto(new URL(${canonical ? "'/'" : 'scenario.initial.path'}, origin).href);
     assert.ok(opened);
     const initial = { ...await observe(opened, true), stateId: javascript ? captureIds.enhancedInitialStateId : captureIds.nativeInitialStateId };
     if (javascript) await page.locator('form[data-enhanced="ready"]').waitFor();
     const name = page.getByRole('textbox', { name: 'Name', exact: true });
-    const button = page.getByRole('button', { name: scenario.submitter === 'primary' ? 'Send greeting' : 'Preview greeting', exact: true });
+    const button = page.getByRole('button', { name: ${canonical ? "scenario.action.id === formContract.definition.primaryActionId" : "scenario.submitter === 'primary'"} ? 'Send greeting' : 'Preview greeting', exact: true });
     const responseForAction = () => page.waitForResponse(response => response.url() === origin + scenario.action.path && response.request().method() === 'POST');
-    await name.fill('   ');
+    await name.fill('${canonical ? 'Fixture' : '   '}');${canonical ? `
+    const quantity = page.getByRole('textbox', { name: 'Line quantity', exact: true });
+    await quantity.fill('0');` : ''}
     const invalidReply = responseForAction();
     await button.click();
     const invalidResponse = await invalidReply;
     assert.equal(invalidResponse.status(), 422);
     if (javascript) await page.locator('[data-typehtml-error-summary]:focus').waitFor();
     else await page.waitForURL(origin + scenario.action.path);
-    assert.equal(await name.inputValue(), '   ');
-    assert.equal(await name.getAttribute('aria-invalid'), 'true');
-    const invalid = await observe(invalidResponse, !javascript);
+    assert.equal(await name.inputValue(), '${canonical ? 'Fixture' : '   '}');${canonical ? '' : "\n    assert.equal(await name.getAttribute('aria-invalid'), 'true');"}
+    ${canonical ? `assert.equal(await quantity.inputValue(), '0');
+    assert.equal(await quantity.getAttribute('aria-invalid'), 'true');
+    const invalid = await observe(invalidResponse, true);` : 'const invalid = await observe(invalidResponse, !javascript);'}
     const enhancedSummaryFocused = javascript && await page.locator('[data-typehtml-error-summary]:focus').count() === 1;
     const dom = { stateId: captureIds.enhancedDomStateId, url: page.url(), html: javascript ? await page.content() : '' };
     const invalidPosts = posts;
 
-    await name.fill('Fixture');
+    await name.fill('Fixture');${canonical ? "\n    await quantity.fill('2');" : ''}
     const successReply = responseForAction();
     await button.click();
     const successResponse = await successReply;
     assert.equal(successResponse.status(), javascript ? 200 : 303);
     await page.waitForURL(origin + scenario.location);
-    const success = { ...await observe(successResponse), destinationUrl: page.url() };
+    ${canonical ? 'let capturedBody: string | undefined;' : 'const success = { ...await observe(successResponse), destinationUrl: page.url() };'}
     let location = scenario.location;
     if (javascript) {
       const declared = await page.evaluate(() => JSON.parse(sessionStorage.getItem('typehtml-fixture-success') ?? 'null'));
-      assert.equal(declared?.format, 'typehtml-submission-result/1');
+      assert.equal(declared?.format, 'typehtml-submission-result/${canonical ? '2' : '1'}');
       assert.equal(declared?.status, 'success');
       assert.equal(typeof declared?.location, 'string');
-      location = declared.location;
+      location = declared.location;${canonical ? '\n      capturedBody = JSON.stringify(declared);' : ''}
     }
-    return { initial, invalid, success, location, dom, invalidPosts, successPosts: posts - invalidPosts, enhancedSummaryFocused };
+    ${canonical ? 'const success = { ...await observe(successResponse, false, capturedBody), destinationUrl: page.url() };\n    ' : ''}return { initial, invalid, success, location, dom, invalidPosts, successPosts: posts - invalidPosts, enhancedSummaryFocused };
   } finally { await page.close(); }
 }
 
@@ -198,8 +209,8 @@ async function verifyBrowser(): Promise<number> {
       });
     }
     const workspace = await mkdtemp(join(root, '.typehtml-browser-'));
-    const saved = await writeBrowserSubmissionEvidence({ format: 'typehtml-browser-submission/3', origin,
-      redactFields: ['contact.name', 'quantity'], scenarios,
+    const saved = await writeBrowserSubmissionEvidence({ format: 'typehtml-browser-submission/${canonical ? '4' : '3'}', origin,
+      redactFields: ['contact.name', 'quantity'${canonical ? ", 'lines[].quantity'" : ''}], scenarios,
     }, { root, directory: join(workspace, 'capture'), inputs: paired.inputs });
     const config = join(workspace, 'verify.json');
     await writeFile(config, JSON.stringify(paired.config({ root: '..', doctorConfig: saved.configPath, browserReport: saved.reportPath }), null, 2));

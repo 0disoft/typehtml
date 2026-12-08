@@ -1,4 +1,5 @@
 import { sourceSha256 } from '../contract/behavior.ts';
+import { projectionKey } from '../form/contract-projection.ts';
 import type { AnalysisCost } from './budget.ts';
 import type { Collector, CollectorEvent } from './collector.ts';
 import { ActivationEvidence, type BindingEvidence } from './evidence.ts';
@@ -89,7 +90,9 @@ export class IncrementalBindings {
 
   key(loaded: LoadedDoctorConfig, document: number, binding: number, hash: string, config: DoctorBindingConfig): string {
     const dependencies = [config.actionId, ...config.additionalActionIds ?? []].map((id) => {
-      const projection = loaded.formChecks.get(id);
+      const canonicalKey = projectionKey(config.formId, id);
+      const key = loaded.formChecks.has(canonicalKey) ? canonicalKey : id;
+      const projection = loaded.formChecks.get(key);
       if (projection === undefined) return null;
       let identity = this.projectionIds.get(projection);
       if (identity === undefined) {
@@ -98,7 +101,7 @@ export class IncrementalBindings {
       }
       // The projection object represents the exact reread projection digest.
       // Its authoritative source is reread and verified before this lookup.
-      const issue = loaded.sourceIssues.get(id);
+      const issue = loaded.sourceIssues.get(key);
       return [identity, issue === undefined || issue.length <= 128 ? issue ?? null : { sha256: sourceSha256(Buffer.from(issue)) }];
     });
     return JSON.stringify([document, binding, hash, dependencies]);

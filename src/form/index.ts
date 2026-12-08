@@ -1,4 +1,8 @@
 export * from './definition.ts';
+export * from './contract.ts';
+export * from './bind-contract.ts';
+export { keyedFieldName, encodeRowKey, rowOrderName } from './row-address.ts';
+export { readFormActionIdentity, type FormActionIdentity } from './action-identity.ts';
 export { loadForm, projectForm, verifyFormSource, type LoadedForm } from './manifest.ts';
 export { WIRE_FORM_FORMAT, RICH_FORM_CHECK_FORMAT, defineWireForm, schemaFormWireManifest, loadWireForm,
   projectWireForm, getRichFormTransport, verifyWireFormSource, validateRichFormCheck, loadRichFormCheck,
@@ -8,7 +12,7 @@ export { escapeHtml } from './html.ts';
 export * from './attributes.ts';
 export * from './state.ts';
 export * from './submission.ts';
-export { STRUCTURED_SUBMISSION_MEDIA_TYPE, type StructuredSubmissionOptions, type StructuredSubmissionResult } from './submission-response.ts';
+export { STRUCTURED_SUBMISSION_MEDIA_TYPE, CONTRACT_SUBMISSION_MEDIA_TYPE, type StructuredSubmissionOptions, type StructuredSubmissionResult } from './submission-response.ts';
 export * from './native-render.ts';
 export { defineNativeFormActions, type NativeFormAction, type NativeFormActionTarget, type NativeFormActions, type NativeFormActionOptions } from './native-actions.ts';
 export { defineNativeFormView, type NativeFormView, type NativeFormViewOptions } from './native-view.ts';

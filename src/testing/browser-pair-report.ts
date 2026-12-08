@@ -3,8 +3,12 @@ import { validateFormAddress } from '../form/form-options.ts';
 import { successLocation } from '../form/location.ts';
 import { browserEvidenceRecord, uniqueBrowserEvidenceId } from './browser-report.ts';
 import { MAX_SUBMISSION_SCENARIOS } from './submission-report.ts';
+import { isActionIdentity, type FormActionIdentity } from '../form/action-identity.ts';
 
 export const BROWSER_SUBMISSION_V3_FORMAT = 'typehtml-browser-submission/3';
+export const BROWSER_SUBMISSION_V4_FORMAT = 'typehtml-browser-submission/4';
+const postObservations = ['nativeInvalid', 'nativeSuccess', 'enhancedInvalid', 'enhancedSuccess'] as const;
+export type ObservedBrowserActions = Readonly<Record<(typeof postObservations)[number], FormActionIdentity>>;
 
 type Capture<Status extends number> = Readonly<{ path: string; stateId: string; sha256: string; httpStatus: Status }>;
 type Post<Status extends number> = Readonly<{ method: 'POST'; path: string; httpStatus: Status }>;
@@ -29,11 +33,17 @@ export interface BrowserSubmissionPair {
     initial: Initial; invalid: Post<422> & Readonly<{ dom: Capture<200> }>; success: Success<200>;
   }>;
   readonly hostObservations: BrowserSubmissionHostObservations;
+  readonly observedActions?: ObservedBrowserActions;
 }
 
 export interface BrowserSubmissionReportV3 {
   readonly format: typeof BROWSER_SUBMISSION_V3_FORMAT;
   readonly scenarios: readonly BrowserSubmissionPair[];
+}
+
+export interface BrowserSubmissionReportV4 {
+  readonly format: typeof BROWSER_SUBMISSION_V4_FORMAT;
+  readonly scenarios: readonly (BrowserSubmissionPair & { readonly observedActions: ObservedBrowserActions })[];
 }
 
 export const pairedCaptureKeys = ['nativeInitialStateId', 'nativeInvalidStateId', 'enhancedInitialStateId', 'enhancedDomStateId'] as const;
@@ -57,9 +67,19 @@ export function readBrowserHostObservations(value: JsonValue | undefined): Brows
   return { nativeInvalidPosts, nativeSuccessPosts, enhancedInvalidPosts, enhancedSuccessPosts, enhancedSummaryFocused };
 }
 
-export function readBrowserSubmissionPairs(value: JsonValue): BrowserSubmissionPair[] {
+function readObservedActions(value: JsonValue | undefined): ObservedBrowserActions {
+  const entries = browserEvidenceRecord(value, postObservations);
+  const read = (key: (typeof postObservations)[number]) => {
+    const identity = browserEvidenceRecord(entries[key], ['formId', 'actionId', 'contractSha256']);
+    if (!isActionIdentity(identity)) throw new TypeError('invalid observed browser action identity');
+    return identity;
+  };
+  return { nativeInvalid: read('nativeInvalid'), nativeSuccess: read('nativeSuccess'), enhancedInvalid: read('enhancedInvalid'), enhancedSuccess: read('enhancedSuccess') };
+}
+
+export function readBrowserSubmissionPairs(value: JsonValue, profile: 'v3' | 'v4' = 'v3'): BrowserSubmissionPair[] {
   const report = browserEvidenceRecord(value, ['format', 'scenarios']);
-  if (report.format !== BROWSER_SUBMISSION_V3_FORMAT || !Array.isArray(report.scenarios) ||
+  if (report.format !== (profile === 'v4' ? BROWSER_SUBMISSION_V4_FORMAT : BROWSER_SUBMISSION_V3_FORMAT) || !Array.isArray(report.scenarios) ||
       report.scenarios.length < 1 || report.scenarios.length > MAX_SUBMISSION_SCENARIOS) {
     throw new TypeError('invalid paired browser submission evidence profile');
   }
@@ -92,7 +112,7 @@ export function readBrowserSubmissionPairs(value: JsonValue): BrowserSubmissionP
     return { ...post(step, httpStatus), location: browserEvidenceLocation(step.location) };
   };
   return report.scenarios.map((value) => {
-    const row = browserEvidenceRecord(value, ['id', 'formId', 'action', 'native', 'enhanced', 'hostObservations']);
+    const row = browserEvidenceRecord(value, ['id', 'formId', 'action', 'native', 'enhanced', 'hostObservations', ...(profile === 'v4' ? ['observedActions'] : [])]);
     const id = uniqueBrowserEvidenceId(row.id, ids, 'browser scenario ID');
     const target = browserEvidenceRecord(row.action, ['id', 'path']);
     if (typeof row.formId !== 'string' || typeof target.id !== 'string') throw new TypeError('invalid paired browser form or action ID');
@@ -108,6 +128,8 @@ export function readBrowserSubmissionPairs(value: JsonValue): BrowserSubmissionP
     }, enhanced: {
       initial: initial(enhanced.initial), invalid: { ...post(enhancedInvalid, 422), dom: capture(browserEvidenceRecord(enhancedInvalid.dom, captureKeys), 200) },
       success: success(enhanced.success, 200),
-    }, hostObservations: readBrowserHostObservations(row.hostObservations) };
+    }, hostObservations: readBrowserHostObservations(row.hostObservations),
+      ...(profile === 'v4' ? { observedActions: readObservedActions(row.observedActions) } : {}),
+    };
   });
 }

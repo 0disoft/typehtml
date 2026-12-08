@@ -9,7 +9,7 @@ import type { RequiredBrowserEvidence } from './verify-browser.ts';
 import { uniqueBrowserEvidenceId } from './testing/browser-report.ts';
 import { browserEvidenceLocation, pairedCaptureKeys } from './testing/browser-pair-report.ts';
 
-export type VerifyConfigVersion = 1 | 2 | 3;
+export type VerifyConfigVersion = 1 | 2 | 3 | 4;
 
 function object(value: JsonValue | undefined, path: string, keys: readonly string[]): JsonObject {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new TypeError(`${path} must be an object`);
@@ -78,6 +78,7 @@ function parseLinks(value: JsonValue | undefined, states: readonly string[],
 
 export function verifyConfigVersion(value: JsonValue): VerifyConfigVersion {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return 1;
+  if (value.format === 'typehtml-verify/4') return 4;
   if (value.format === 'typehtml-verify/3') return 3;
   return value.format === 'typehtml-verify/2' ? 2 : 1;
 }
@@ -110,7 +111,8 @@ export function parseVerifyWorkspaceConfig(value: JsonValue) {
 export function parseVerifyConfig(value: JsonValue, configPath: string, version: VerifyConfigVersion) {
   const keys = ['format', 'root', 'generation', 'comparisons', 'doctor'];
   const linked = version >= 2;
-  const named = version === 3;
+  const named = version >= 3;
+  const canonical = version === 4;
   if (linked) keys.push('contracts', 'submissionFixtures', 'submissionSuites');
   if (named) keys.push('browserEvidence');
   const config = object(value, '$', keys);
@@ -131,6 +133,7 @@ export function parseVerifyConfig(value: JsonValue, configPath: string, version:
     const keys = ['before', 'after', 'failOn'];
     if (linked) keys.push('profile');
     if (named) keys.push('id');
+    if (canonical) keys.push('actionId');
     const step = object(value, path, keys);
     const key = stepKey(step.id, `${path}.id`, comparisonNames, index);
     const failOn = step.failOn === undefined ? 'breaking' : step.failOn;
@@ -139,7 +142,9 @@ export function parseVerifyConfig(value: JsonValue, configPath: string, version:
     if (profile !== 'v2' && profile !== 'v3' && profile !== 'v4' && !(named && profile === 'v5')) {
       throw new TypeError(`${path}.profile must be ${named ? 'v2, v3, v4 or v5' : 'v2, v3 or v4'}`);
     }
-    return { key, before: toPath(step.before, `${path}.before`), after: toPath(step.after, `${path}.after`), failOn, profile } as const;
+    return { key, before: toPath(step.before, `${path}.before`), after: toPath(step.after, `${path}.after`), failOn, profile,
+      actionId: canonical ? text(step.actionId, `${path}.actionId`) : undefined,
+    } as const;
   });
   const doctor = object(config.doctor, '$.doctor', ['config', 'states']);
   const states = list(doctor.states, '$.doctor.states').map((value, index) => text(value, `$.doctor.states[${index}]`));
@@ -189,7 +194,9 @@ export function parseVerifyConfig(value: JsonValue, configPath: string, version:
   if (config.browserEvidence !== undefined) {
     const evidence = object(config.browserEvidence, '$.browserEvidence', ['path', 'required', 'profile']);
     const profile = evidence.profile === undefined ? 'v1' : evidence.profile;
-    if (profile !== 'v1' && profile !== 'v2' && profile !== 'v3') throw new TypeError('$.browserEvidence.profile must be v1, v2, or v3');
+    if (canonical ? profile !== 'v4' : profile !== 'v1' && profile !== 'v2' && profile !== 'v3') throw new TypeError(canonical ? 'verify/4 requires browser evidence profile v4' : '$.browserEvidence.profile must be v1, v2, or v3');
+    if (profile !== 'v1' && profile !== 'v2' && profile !== 'v3' && profile !== 'v4') throw new TypeError('invalid browser evidence profile');
+    const paired = profile === 'v3' || profile === 'v4';
     const path = toPath(evidence.path, '$.browserEvidence.path');
     if (fixtures.includes(path) || suites.some((suite) => suite.path === path)) throw new TypeError('submission evidence paths must be unique');
     const specs = list(evidence.required, '$.browserEvidence.required');
@@ -199,13 +206,13 @@ export function parseVerifyConfig(value: JsonValue, configPath: string, version:
     const linkedActions = new Set(links?.map(actionKey));
     const required = specs.map((value, index) => {
       const location = '$.browserEvidence.required[' + index + ']';
-      const keys = ['id', 'formId', 'actionId', ...(profile === 'v3' ? [...pairedCaptureKeys, 'location'] : ['initialStateId', 'invalidStateId'])];
+      const keys = ['id', 'formId', 'actionId', ...(paired ? [...pairedCaptureKeys, 'location'] : ['initialStateId', 'invalidStateId'])];
       if (profile === 'v2') keys.push('statuses');
       const rule = object(value, location, keys);
       const id = uniqueBrowserEvidenceId(rule.id, ids, location + '.id');
       const formId = text(rule.formId, location + '.formId');
       const actionId = text(rule.actionId, location + '.actionId');
-      if (profile === 'v3') {
+      if (paired) {
         const captureStateIds = pairedCaptureKeys.map((key) => uniqueBrowserEvidenceId(rule[key], captureIds, location + '.' + key));
         if (captureStateIds.some((stateId) => !linkedActions.has(actionKey({ stateId, formId, actionId })))) {
           throw new TypeError(location + ' must name contract links for all browser capture states');
@@ -226,7 +233,12 @@ export function parseVerifyConfig(value: JsonValue, configPath: string, version:
       }
       return { id, formId, actionId, captureStateIds, statuses: plan.map(({ status }) => status) };
     });
+    if (canonical) {
+      const observed = new Set(required.map(({ formId, actionId }) => JSON.stringify([formId, actionId])));
+      if (links?.some(({ formId, actionId }) => !observed.has(JSON.stringify([formId, actionId])))) throw new TypeError('verify/4 requires observed browser POSTs for every linked action');
+    }
     browserEvidence = { path, profile, required };
   }
+  if (canonical && browserEvidence === undefined) throw new TypeError('verify/4 requires browser evidence profile v4');
   return { root, generation, comparisons, doctor: { config: toPath(doctor.config, '$.doctor.config'), states }, links, fixtures, suites, browserEvidence };
 }

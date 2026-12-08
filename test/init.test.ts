@@ -124,6 +124,23 @@ describe('standalone starter creation', () => {
     }
   });
 
+  it('scaffolds one v1 contract and opts into observed browser evidence', async () => {
+    const parent = await mkdtemp(join(tmpdir(), 'typehtml-init-contract-'));
+    try {
+      const directory = join(parent, 'app');
+      const result = await initProject({ directory, profile: 'contract', withBrowser: true });
+      const definition = JSON.parse(await readFile(join(directory, 'form.json'), 'utf8'));
+      expect(definition.format).toBe('typehtml-form/2');
+      expect(Object.keys(definition.actions)).toEqual(['greeting.create', 'greeting.preview']);
+      expect(result.files).not.toContain('preview.form.json');
+      expect(await readFile(join(directory, 'index.html'), 'utf8')).toContain('name="_bc_order.lines"');
+      expect(await readFile(join(directory, 'verify-browser.ts'), 'utf8')).toContain('typehtml-browser-submission/4');
+      expect(await readFile(join(directory, 'client.ts'), 'utf8')).toContain('resolveAction:');
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   it('vendors a local archive without installation and keeps its dependency portable after moving the app', async () => {
     const parent = await mkdtemp(join(tmpdir(), 'typehtml-init-package-'));
     try {
