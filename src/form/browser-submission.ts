@@ -1,0 +1,70 @@
+import type { SubmissionTask } from './submission.ts';
+import { readStructuredSubmission, STRUCTURED_SUBMISSION_MEDIA_TYPE, type StructuredSubmissionResult } from './submission-response.ts';
+
+export interface BrowserSubmissionOptions {
+  /** Called before interception so the host can restrict enhancement to opted-in routes. */
+  readonly allowAction?: (url: string) => boolean;
+  readonly fetch?: typeof fetch;
+}
+
+const pendingForms = new WeakSet<HTMLFormElement>();
+
+function attribute(element: Element, name: string): string | null {
+  // Named form controls can mask properties on the form element.
+  return Element.prototype.getAttribute.call(element, name);
+}
+
+function nativeTarget(form: HTMLFormElement, submitter: HTMLElement | null) {
+  if (submitter instanceof HTMLInputElement && submitter.type === 'image') return;
+  const option = (name: string) => (submitter === null ? null : attribute(submitter, 'form' + name)) ?? attribute(form, name);
+  if (option('method')?.toLowerCase() !== 'post') return;
+  const target = option('target') || document.querySelector('base[target]')?.getAttribute('target');
+  if (target && target.toLowerCase() !== '_self') return;
+  const encoding = option('enctype')?.toLowerCase();
+  if (encoding === 'text/plain' || document.characterSet.toLowerCase() !== 'utf-8') return;
+  const action = option('action');
+  try {
+    const url = new URL(action || document.URL, document.baseURI);
+    if (!['http:', 'https:'].includes(url.protocol) || url.origin !== location.origin || url.username || url.password || url.search || url.hash) return;
+    return { url, multipart: encoding === 'multipart/form-data' };
+  } catch { return; }
+}
+
+function urlEncoded(data: FormData): URLSearchParams {
+  const params = new URLSearchParams();
+  const normalize = (value: string) => value.replace(/\r\n|[\r\n]/g, '\r\n');
+  for (const [name, value] of data) params.append(normalize(name), normalize(typeof value === 'string' ? value : value.name));
+  return params;
+}
+
+/** Call synchronously in a submit listener. A started POST is attempted once, with no native replay. */
+export function submitNativeForm(event: SubmitEvent, task: Pick<SubmissionTask<StructuredSubmissionResult>, 'run'>,
+  options: BrowserSubmissionOptions = {},
+): Promise<StructuredSubmissionResult> | undefined {
+  const form = event.target;
+  if (event.defaultPrevented || !event.cancelable || !(form instanceof HTMLFormElement)) return;
+  if (pendingForms.has(form)) { event.preventDefault(); return; }
+  const target = nativeTarget(form, event.submitter);
+  if (target === undefined || options.allowAction?.(target.url.href) === false || typeof (options.fetch ?? globalThis.fetch) !== 'function') return;
+
+  pendingForms.add(form);
+  let body: FormData | URLSearchParams;
+  try {
+    const data = new FormData(form, event.submitter);
+    body = target.multipart ? data : urlEncoded(data);
+  } catch {
+    pendingForms.delete(form);
+    return;
+  }
+  event.preventDefault();
+  return (async () => {
+    try {
+      return await task.run(async ({ signal }) => {
+        const request = new Request(target.url, { method: 'POST', body, signal, credentials: 'same-origin', mode: 'same-origin',
+          redirect: 'error', headers: { Accept: STRUCTURED_SUBMISSION_MEDIA_TYPE } });
+        const response = options.fetch === undefined ? await globalThis.fetch(request) : await options.fetch(request);
+        return readStructuredSubmission(response, target.url.origin);
+      });
+    } finally { pendingForms.delete(form); }
+  })();
+}

@@ -22,9 +22,22 @@ function parseQuality(raw: string | undefined): number {
 
 /** RFC 9110 Accept handling sufficient for the native-HTML profile. */
 export function acceptsHtml(header: string | null): boolean {
-  if (header === null) return true;
+  return htmlQuality(header) > 0;
+}
+
+export function htmlQuality(header: string | null): number {
+  return header === null ? 1 : mediaQuality(header, 'text/html', false);
+}
+
+/** Wildcards cannot opt in to a structured response. */
+export function explicitMediaQuality(header: string | null, mediaType: string): number {
+  return header === null ? 0 : mediaQuality(header, mediaType, true);
+}
+
+function mediaQuality(header: string, mediaType: string, exact: boolean): number {
   let bestSpecificity = -1;
   let bestQuality = 0;
+  const wildcard = mediaType.slice(0, mediaType.indexOf('/')) + '/*';
   for (const item of parseAccept(header)) {
     const range = item.type.toLowerCase();
     let quality = 1;
@@ -38,9 +51,9 @@ export function acceptsHtml(header: string | null): boolean {
     }
     if (!matchesParameters) continue;
     let specificity: number;
-    if (range === 'text/html') specificity = 2;
-    else if (range === 'text/*') specificity = 1;
-    else if (range === '*/*') specificity = 0;
+    if (range === mediaType) specificity = 2;
+    else if (!exact && range === wildcard) specificity = 1;
+    else if (!exact && range === '*/*') specificity = 0;
     else continue;
     specificity = specificity * 100 + parameterSpecificity;
     if (specificity > bestSpecificity) {
@@ -50,7 +63,7 @@ export function acceptsHtml(header: string | null): boolean {
       bestQuality = Math.max(bestQuality, quality);
     }
   }
-  return bestSpecificity >= 0 && bestQuality > 0;
+  return bestQuality;
 }
 
 function normalizedOrigin(value: string, serialized = false): string | null {

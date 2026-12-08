@@ -123,4 +123,58 @@ const submission = connectSvelteSubmission(writable);
 onDestroy(submission.dispose);
 ```
 
-`createSubmissionTask` coordinates one explicit host task: duplicate pending runs fail, cancellation/deadlines release listeners/timers, late responses cannot replace newer state, and disposal aborts the active task. React uses its own hooks and Svelte its own writable store. TypeHTML does not install submit interception, serialize bodies, retry POST requests or introduce a reactive store. The baseline native form works without JavaScript. Disable a button with pending state when useful; durable duplicate-effect protection still requires the server's idempotency policy. Canceling client work does not roll back an already committed server operation.
+`createSubmissionTask` coordinates one explicit host task. Duplicate pending runs fail, cancellation and deadlines release resources, and disposal aborts the active task. React uses its own hooks and Svelte its own writable store. The native form works without JavaScript. Durable duplicate-effect protection requires the server's idempotency policy.
+
+## Enhance a native POST with JavaScript
+
+On each participating action, pass `structuredSubmission` to
+`createFormHandler` or `createSchemaFormHandler`.
+
+```ts
+const handler = createSchemaFormHandler(profileForm, {
+  ...profileHooks,
+  structuredSubmission: {
+    fields: ['displayName'],
+    values: ['displayName'],
+    messages: { SCHEMA: 'Enter a valid display name.' },
+  },
+});
+```
+
+The server selects `application/vnd.typehtml.submission+json` when the
+client explicitly accepts it with a positive quality at least as high as HTML.
+It returns 422 with public issues and allowlisted raw values, or 200 with a
+validated same-origin path from the existing success hook. Ordinary browser
+submissions keep the 422 HTML and 303 redirect. Set `fields` to the exact HTML
+names whose errors may be linked to controls, and `values` to the names whose
+strings or repeated strings may be returned. Omitted fields contribute a
+generic form-level message. Validator text stays in the HTML renderer. The
+structured response uses generic text or the configured public messages,
+with no protocol tokens, file data, or public projection payload.
+
+Import `submitNativeForm` and `StructuredSubmissionResult` from either
+framework adapter. Call it synchronously with the browser `SubmitEvent` and
+the existing React hook or Svelte store typed as `StructuredSubmissionResult`.
+In React, pass `event.nativeEvent` from `onSubmit`. In Svelte, pass the event
+from `onsubmit`.
+
+```ts
+function onSubmit(event: SubmitEvent) {
+  const result = submitNativeForm(event, submission, {
+    allowAction: (url) => optedInActions.has(new URL(url).pathname),
+  });
+  void result?.then((result) => {
+    if (result.status === 'success') window.location.assign(result.location);
+    else showInvalidState(result.state);
+  }).catch(reportSubmitFailure);
+}
+```
+
+Render the returned `FormState` in the host and call `focusNativeErrorSummary`
+after the update commits. The helper intercepts same-origin UTF-8 POSTs with
+URL encoding or multipart encoding and respects button-specific overrides.
+Use `allowAction` when only some buttons target participating handlers. An
+unsupported submission or declined action keeps the native path before any
+fetch. During a pending enhanced submit, another submit for the same form is
+ignored. After a fetch starts, an unexpected status, redirect, cancellation, or
+network error reaches the host through the task without replaying the POST.

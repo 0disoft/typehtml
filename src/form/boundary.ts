@@ -1,10 +1,14 @@
 import type { InputIssue } from '../runtime/input.ts';
 import { assertCsrfToken, CsrfError } from '../runtime/csrf.ts';
-import { acceptsHtml, assertRequestOrigin, prepareOriginPolicy, NegotiationError } from '../runtime/negotiation.ts';
+import { explicitMediaQuality, htmlQuality, assertRequestOrigin, prepareOriginPolicy, NegotiationError } from '../runtime/negotiation.ts';
 import { assertFormTransport, WireError, type FormReadLimits } from '../runtime/wire.ts';
 import { renderFailure } from './html.ts';
 import { IdempotencyError } from './idempotency.ts';
 import { consumeRateLimit, RateLimitError, RateLimitUnavailableError } from './security.ts';
+import { successLocation } from './location.ts';
+import { prepareStructuredSubmission, STRUCTURED_SUBMISSION_MEDIA_TYPE, structuredSuccess, type StructuredSubmissionOptions } from './submission-response.ts';
+
+export { successLocation } from './location.ts';
 
 type MaybePromise<T> = T | Promise<T>;
 export type RawFormValues = Readonly<Record<string, string | readonly string[]>>;
@@ -39,6 +43,7 @@ export interface BoundaryHooks<Input, Output, Principal extends object, Result, 
   readonly project: (result: Result) => MaybePromise<Projected>;
   readonly success: (output: Output) => MaybePromise<Readonly<{ location: string }>>;
   readonly invalid?: (context: BoundaryInvalidContext<Principal, Raw>) => MaybePromise<string>;
+  readonly structuredSubmission?: StructuredSubmissionOptions;
   readonly onError?: (error: unknown, request: Request) => void;
 }
 export class FormHttpError extends Error {
@@ -57,13 +62,19 @@ export interface FormBoundary<Input, Output, Raw, Projected = Output> {
   readonly validateOutput: (value: Projected, request: Request) => MaybePromise<Output>;
   readonly renderInvalid: (context: BoundaryInvalidContext<object, Raw>) => string;
 }
-function html(status: number, body: string, extra?: HeadersInit): Response {
+function responseHeaders(contentType: string, extra?: HeadersInit): Headers {
   const headers = new Headers(extra);
-  headers.set('Content-Type', 'text/html; charset=utf-8');
+  headers.set('Content-Type', contentType + '; charset=utf-8');
   headers.set('Cache-Control', 'private, no-store');
   headers.set('X-Content-Type-Options', 'nosniff');
   headers.set('Referrer-Policy', 'same-origin');
-  return new Response(body, { status, headers });
+  return headers;
+}
+function html(status: number, body: string, extra?: HeadersInit): Response {
+  return new Response(body, { status, headers: responseHeaders('text/html', extra) });
+}
+function structuredResponse(status: 200 | 422, payload: object): Response {
+  return new Response(JSON.stringify(payload), { status, headers: responseHeaders(STRUCTURED_SUBMISSION_MEDIA_TYPE) });
 }
 function failure(status: number, code: string, extra?: HeadersInit): Response {
   return html(status, renderFailure(status, code), extra);
@@ -86,7 +97,7 @@ async function withRequestCleanup<Value>(run: (register: (dispose?: () => Promis
   }
 }
 /** Both public form APIs share these checks and preserve the legacy hook order. */
-export function createBoundaryHandler<Input, Output, Principal extends object, Result, Raw, Projected = Output>(
+export function createBoundaryHandler<Input, Output, Principal extends object, Result, Raw extends RawFormValues, Projected = Output>(
   boundary: FormBoundary<Input, Output, Raw, Projected>, options: BoundaryHooks<Input, Output, Principal, Result, Raw, Projected>,
 ): (request: Request) => Promise<Response> {
   const origins = Object.freeze([...options.allowedOrigins]);
@@ -103,7 +114,13 @@ export function createBoundaryHandler<Input, Output, Principal extends object, R
   const originPolicy = prepareOriginPolicy({ allowedOrigins: origins });
   const rateLimitTimeoutMs = options.rateLimitTimeoutMs ?? 30_000;
   if (!Number.isSafeInteger(rateLimitTimeoutMs) || rateLimitTimeoutMs < 1 || rateLimitTimeoutMs > 2_147_483_647) throw new TypeError('invalid rate limit timeout');
+  const structuredInvalid = options.structuredSubmission === undefined ? undefined : prepareStructuredSubmission(options.structuredSubmission);
   return async (request) => {
+    const response = await handle(request);
+    if (structuredInvalid !== undefined) response.headers.append('Vary', 'Accept');
+    return response;
+  };
+  async function handle(request: Request): Promise<Response> {
     const reportError = (error: unknown) => {
       try { if (hooks.onError !== undefined) void Promise.resolve(invoke(hooks.onError, options, [error, request])).catch(() => undefined); }
       catch { /* An observer failure cannot replace the request outcome. */ }
@@ -114,7 +131,11 @@ export function createBoundaryHandler<Input, Output, Principal extends object, R
         if (url.pathname !== boundary.path) return failure(404, 'NOT_FOUND');
         if (request.method !== 'POST') return failure(405, 'METHOD_NOT_ALLOWED', { Allow: 'POST' });
         if (url.search !== '') return failure(400, 'UNEXPECTED_QUERY');
-        if (!acceptsHtml(request.headers.get('accept'))) return failure(406, 'NOT_ACCEPTABLE_HTML');
+        const accept = request.headers.get('accept');
+        const htmlPreference = htmlQuality(accept);
+        const structuredPreference = structuredInvalid === undefined ? 0 : explicitMediaQuality(accept, STRUCTURED_SUBMISSION_MEDIA_TYPE);
+        const structured = structuredPreference > 0 && structuredPreference >= htmlPreference;
+        if (!structured && htmlPreference === 0) return failure(406, 'NOT_ACCEPTABLE_HTML');
         if (boundary.assertTransport === undefined) assertFormTransport(request, boundary.limits.maxBytes);
         else boundary.assertTransport(request);
         assertRequestOrigin(request, originPolicy);
@@ -139,6 +160,7 @@ export function createBoundaryHandler<Input, Output, Principal extends object, R
         const validation = await parsed.validate();
         if (!validation.ok && validation.unknownKeys.length > 0) return failure(400, 'UNKNOWN_FIELD');
         if (!validation.ok) {
+          if (structured && structuredInvalid !== undefined) return structuredResponse(422, structuredInvalid(parsed.raw, validation.issues));
           const context = Object.freeze({ request, principal, rawValues: parsed.raw, issues: validation.issues, csrfToken: expected, ...(parsed.requestKey === undefined ? {} : { requestKey: parsed.requestKey }) });
           const body = hooks.invalid === undefined ? boundary.renderInvalid(context) : await invoke(hooks.invalid, options, [context]);
           if (typeof body !== 'string') throw new TypeError('invalid renderer must return HTML');
@@ -153,7 +175,8 @@ export function createBoundaryHandler<Input, Output, Principal extends object, R
         const projected = await invoke(hooks.project, options, [result]);
         const output = await boundary.validateOutput(projected, request);
         const success = await invoke(hooks.success, options, [output]);
-        return html(303, '', { Location: successLocation(success, url.origin) });
+        const location = successLocation(success, url.origin);
+        return structured ? structuredResponse(200, structuredSuccess(location)) : html(303, '', { Location: location });
       });
     } catch (error) {
       if (error instanceof RateLimitUnavailableError || error instanceof IdempotencyError && error.status === 503) {
@@ -167,16 +190,5 @@ export function createBoundaryHandler<Input, Output, Principal extends object, R
       reportError(error);
       return failure(500, 'INTERNAL_ERROR');
     }
-  };
-}
-/** Dot-segment normalization must not turn a redirect into a network-path reference. */
-export function successLocation(success: Readonly<{ location: string }>, origin: string): string {
-  if (success === null || typeof success !== 'object' || typeof success.location !== 'string') throw new TypeError('success must return a location');
-  const location = success.location;
-  const target = new URL(location, origin);
-  const normalized = target.pathname + target.search + target.hash;
-  if (target.origin !== origin || !location.startsWith('/') || location.startsWith('//') || normalized.startsWith('//') || /[\r\n\\]/.test(location)) {
-    throw new TypeError('success location must be a same-origin absolute path');
   }
-  return normalized;
 }

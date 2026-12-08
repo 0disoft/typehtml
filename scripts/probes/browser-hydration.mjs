@@ -10,7 +10,8 @@ import {renderToString} from 'react-dom/server';
 import {render} from 'svelte/server';
 import {
   createSchemaFormHandler, defineNativeFormActions, defineNativeFormView, defineSchemaForm, createFormState, getFormProps, schemaFormWireManifest, FormHttpError,
-  getSchemaFieldProps, prepareNativeCollectionRows, renderNativeErrorSummary, renderNativeField, renderAttributes, renderFieldErrors,
+  getSchemaFieldProps, prepareNativeCollectionRows, renderNativeErrorSummary, renderNativeField, renderAttributes, renderFieldErrors, escapeHtml,
+  STRUCTURED_SUBMISSION_MEDIA_TYPE,
 } from '@0disoft/typehtml';
 import {toNodeListener} from '@0disoft/typehtml/adapters/node';
 import {defineNativeFormVerification, writeBrowserSubmissionEvidence} from '@0disoft/typehtml/testing';
@@ -19,17 +20,20 @@ import SvelteApp from './SvelteComponent-server.mjs';
 const require=createRequire(import.meta.url);
 const props=JSON.parse(await readFile('props.json','utf8'));
 const pages={};
-for(const framework of ['react','svelte'])for(const state of ['initial','invalid']) {
+for(const framework of ['react','svelte'])for(const state of ['initial','invalid','structured']) {
   const markup=props[state];
-  const content=framework==='react'?renderToString(React.createElement(React.StrictMode,null,React.createElement(App,{markup}))):render(SvelteApp,{props:{markup}}).body;
-  pages[`/${framework}?state=${state}`]=`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${framework} hydration fixture</title></head><body><div id="root">${content}</div><script type="application/json" id="props">${JSON.stringify({markup}).replaceAll('<','\\u003c')}</script><script type="module" src="/${framework}.js"></script></body></html>`;
+  const appProps={markup,structured:state==='structured'};
+  const content=framework==='react'?renderToString(React.createElement(React.StrictMode,null,React.createElement(App,appProps))):render(SvelteApp,{props:appProps}).body;
+  pages[`/${framework}?state=${state}`]=`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${framework} hydration fixture</title></head><body><div id="root">${content}</div><script type="application/json" id="props">${JSON.stringify(appProps).replaceAll('<','\\u003c')}</script><script type="module" src="/${framework}.js"></script></body></html>`;
 }
 const bundles=Object.fromEntries(await Promise.all(['react','svelte'].map(async f=>[`/${f}.js`,await readFile(`${f}.js`)])));
 let nativeViewListener;
 let nativeRowsListener;
+let structuredListener;
 const server=createServer((req,res)=>{
   if(req.url?.startsWith('/native-view')){void nativeViewListener(req,res);return;}
   if(req.url?.startsWith('/native-rows')){void nativeRowsListener(req,res);return;}
+  if(req.url?.startsWith('/structured/')){void structuredListener(req,res);return;}
   if(req.url==='/submit'&&req.method==='POST') {
     const chunks=[];
     req.on('data',chunk=>chunks.push(chunk));
@@ -292,6 +296,116 @@ async function verifyNativeRows(browser, origin, layout) {
     return { nativeRows:true, layout, javaScript:false, reordered:true, secondary422:true, stableId:true, fieldFocus:true, fileReselected:true, corrected303:true };
   } finally {await page.close();}
 }
+
+async function verifyStructuredSubmission(browser, origin) {
+  const fields={name:{type:'string',required:true},colors:{type:'array',items:{type:'string'}},notes:{type:'string'},intent:{type:'string',required:true}};
+  const input={'~standard':{version:1,vendor:'browser-fixture',validate(value){
+    return value.name.trim().length>=2?{value}:{issues:[{path:['name'],message:'Internal validator diagnostic'}]};
+  }}};
+  const output={'~standard':{version:1,vendor:'browser-fixture',validate:value=>({value})}};
+  const attempts=[];
+  const effects=[];
+  let gate;
+  const actions=new Map(['save','preview','fallback'].map(action=>{
+    const path=`/structured/${action}`;
+    const form=defineSchemaForm({id:`structured.${action}`,path,fields,input,output,
+      ...(action==='preview'?{multipart:{},uploads:{attachment:{}}}:{})});
+    const handler=createSchemaFormHandler(form,{
+      allowedOrigins:[origin],authenticate:()=>({id:'fixture'}),csrfToken:()=>'structured-token',authorize:()=>true,
+      structuredSubmission:{fields:['name'],values:['name','colors','notes'],messages:{SCHEMA:'Enter two characters'}},
+      invalid:({rawValues})=>`<!doctype html><meta charset="utf-8"><section data-typehtml-error-summary tabindex="-1" autofocus><a href="#structured-name">Enter two characters</a></section>${props.structured.replace('value="Ada"',()=>`value="${escapeHtml(rawValues.name)}"`)}`,
+      async execute({input}){
+        if(input.name==='Fail fixture')throw new FormHttpError(409,'FIXTURE_CONFLICT');
+        effects.push({action,intent:input.intent,colors:input.colors,notes:input.notes,attachment:input.attachment?.name});
+        return action;
+      },project:value=>value,success:()=>({location:`/structured/done?action=${action}`}),
+    });
+    return [path,handler];
+  }));
+  structuredListener=toNodeListener(async request=>{
+    const {pathname}=new URL(request.url);
+    if(pathname==='/structured/done')return new Response('Done');
+    const structured=request.headers.get('accept')===STRUCTURED_SUBMISSION_MEDIA_TYPE;
+    attempts.push({pathname,structured,contentType:request.headers.get('content-type')});
+    if(gate&&structured)await gate;
+    return actions.get(pathname)?.(request)??new Response(null,{status:404});
+  },{origin});
+
+  for(const framework of ['react','svelte'])for(const javascript of [false,true]) {
+    const page=await browser.newPage({javaScriptEnabled:javascript});
+    page.on('pageerror',error=>errors.push(`${framework}/structured: ${error.message}`));
+    const start=attempts.length;
+    const open=async()=>{
+      await page.goto(`${origin}/${framework}?state=structured`);
+      if(javascript)await page.waitForFunction(()=>window.ready);
+    };
+    const name=page.getByRole('textbox',{name:'Display name'});
+    const reply=action=>page.waitForResponse(response=>response.url()===`${origin}/structured/${action}`);
+    try {
+      await open();
+      await name.fill('A');
+      let release;
+      if(javascript){
+        const started=page.waitForRequest(request=>request.url()===`${origin}/structured/save`&&
+          request.headers().accept===STRUCTURED_SUBMISSION_MEDIA_TYPE);
+        gate=new Promise(resolve=>{release=resolve;});
+        // Dispatch both submissions while the first request is in flight.
+        const invalid=reply('save');
+        try {
+          await Promise.all([started,page.getByRole('button',{name:'Save',exact:true}).click()]);
+          await page.getByRole('button',{name:'Save',exact:true}).click();
+        } finally {release();gate=undefined;}
+        assert.equal((await invalid).status(),422);
+      } else {
+        const invalid=reply('save');
+        await page.getByRole('button',{name:'Save',exact:true}).click();
+        assert.equal((await invalid).status(),422);
+      }
+      assert.equal(await name.inputValue(),'A');
+      await page.waitForFunction(()=>document.activeElement?.hasAttribute('data-typehtml-error-summary'));
+      assert.equal(attempts.length,start+1);
+      await name.fill('Ada');
+      const accepted=reply('save');
+      await page.getByRole('button',{name:'Save',exact:true}).click();
+      assert.equal((await accepted).status(),javascript?200:303);
+      await page.waitForURL(`${origin}/structured/done?action=save`);
+      assert.deepEqual(effects.at(-1),{action:'save',intent:'save',colors:['red','blue'],notes:'First\r\nSecond',attachment:undefined});
+
+      await open();
+      const file=page.getByLabel('Attachment');
+      if(javascript)await file.evaluate(input=>{input.disabled=false;});
+      if(javascript)await file.setInputFiles({name:'example.txt',mimeType:'text/plain',buffer:Buffer.from('fixture')});
+      const preview=reply('preview');
+      await page.getByRole('button',{name:'Preview',exact:true}).click();
+      assert.equal((await preview).status(),javascript?200:303);
+      await page.waitForURL(`${origin}/structured/done?action=preview`);
+      assert.deepEqual(effects.at(-1),{action:'preview',intent:'preview',colors:['red','blue'],notes:'First\r\nSecond',attachment:javascript?'example.txt':undefined});
+
+      if(javascript){
+        await open();
+        await name.fill('Fail fixture');
+        const rejected=reply('save');
+        await page.getByRole('button',{name:'Save',exact:true}).click();
+        assert.equal((await rejected).status(),409);
+        await page.waitForFunction(()=>document.getElementById('status').textContent==='error');
+        assert.equal(attempts.length,start+4);
+        await name.fill('Ada');
+        const fallback=reply('fallback');
+        await page.getByRole('button',{name:'Native fallback',exact:true}).click();
+        assert.equal((await fallback).status(),303);
+        await page.waitForURL(`${origin}/structured/done?action=fallback`);
+      }
+      assert.deepEqual(attempts.slice(start).map(({pathname,structured,contentType})=>[pathname,structured,contentType.split(';')[0]]),[
+        ['/structured/save',javascript,'application/x-www-form-urlencoded'],['/structured/save',javascript,'application/x-www-form-urlencoded'],
+        ['/structured/preview',javascript,'multipart/form-data'],...(javascript?[
+          ['/structured/save',true,'application/x-www-form-urlencoded'],['/structured/fallback',false,'application/x-www-form-urlencoded'],
+        ]:[]),
+      ]);
+      checks.push({framework,structuredSubmission:true,javascript,primary:true,secondaryMultipart:true,restored422:true,summaryFocus:true,
+        ...(javascript?{duplicateBlocked:true,unexpectedStatusNotReplayed:true,nativeFallback:true}:{})});
+    } finally {await page.close();}
+  }
+}
 try {
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   const origin=`http://127.0.0.1:${server.address().port}`;
@@ -301,6 +415,7 @@ try {
     : await (engine === 'firefox' ? firefox : webkit).launch({ headless: true });
   checks.push(await verifyNativeView(browser, origin));
   for(const layout of ['default','custom'])checks.push(await verifyNativeRows(browser, origin, layout));
+  await verifyStructuredSubmission(browser, origin);
   for(const framework of ['react','svelte']) {
     const native=await browser.newPage({javaScriptEnabled:false});
     await native.goto(`${origin}/${framework}?state=initial`);

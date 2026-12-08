@@ -2,6 +2,8 @@ import { createSubmissionTask, initialSubmissionState, type SubmissionState, typ
 import type { HtmlAttributes } from '../form/attributes.ts';
 
 export { focusNativeErrorSummary } from '../form/focus.ts';
+export { submitNativeForm, type BrowserSubmissionOptions } from '../form/browser-submission.ts';
+export type { StructuredSubmissionResult } from '../form/submission-response.ts';
 
 /** Pass the application's existing React hooks; React is never imported or bundled by TypeHTML. */
 export interface ReactStateHooks {

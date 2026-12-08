@@ -4,7 +4,7 @@ Typed contracts for native HTML forms and server boundaries.
 
 `@0disoft/typehtml` connects typed input schemas, native forms, and server handlers. Use a flat JSON contract or a Standard Schema validator with explicit transport fields. It provides bounded URL-encoded and opt-in multipart parsing, typed decoded input, public output validation, and a Doctor CLI that finds form/contract mismatches. It uses ordinary HTML and standard `Request`/`Response` routes.
 
-This checkout contains **`0.24.0`**. The npm **`alpha`** channel uses the scoped name `@0disoft/typehtml`.
+This checkout contains **`0.25.0`**. The npm **`alpha`** channel uses the scoped name `@0disoft/typehtml`.
 
 For an existing project:
 

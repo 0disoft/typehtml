@@ -8,6 +8,7 @@ export { escapeHtml } from './html.ts';
 export * from './attributes.ts';
 export * from './state.ts';
 export * from './submission.ts';
+export { STRUCTURED_SUBMISSION_MEDIA_TYPE, type StructuredSubmissionOptions, type StructuredSubmissionResult } from './submission-response.ts';
 export * from './native-render.ts';
 export { defineNativeFormActions, type NativeFormAction, type NativeFormActionTarget, type NativeFormActions, type NativeFormActionOptions } from './native-actions.ts';
 export { defineNativeFormView, type NativeFormView, type NativeFormViewOptions } from './native-view.ts';

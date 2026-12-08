@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.25.0 — Optional JavaScript submission for native forms
+
+- Opt in to structured 422 errors and 200 navigation results from either form
+  handler. Keep HTML rendering and redirects for native requests.
+- Use one browser submission helper from the React and Svelte adapters. It
+  preserves the submitter, form encoding, and repeated values, and integrates
+  with the existing task state and cancellation.
+
 ## 0.24.0 — Multi-form verification and faster contract comparison
 
 - Compose multiple native form verification plans into one app config with
