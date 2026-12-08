@@ -693,8 +693,72 @@ state ID and entries, and `corrected` entries and redirect location. Use
 `plan.scenarios` with `runFormSubmissionSuite`, `plan.inputs` to write the
 Doctor bundle, and
 `plan.config({ doctorConfig, submissionReport })` for saved HTTP test evidence.
-For browser evidence use `plan.config({ doctorConfig, browserReport })`.
+For native browser evidence use `plan.config({ doctorConfig, browserReport })`.
 Pass `root` if the verification config lives below the app root.
+
+### Verify native and enhanced browser submissions together
+
+Use `writeBrowserSubmissionEvidence` from `@0disoft/typehtml/testing` with
+`format: 'typehtml-browser-submission/3'`. One scenario selects a form binding
+and one of its actions. Run it in separate browser contexts with JavaScript
+disabled and enabled, starting both at the same document URL.
+
+- `native` contains `initial` (GET 200), `invalid` (POST 422 HTML), and
+  `success` (POST 303). Supply the final browser URL as `destinationUrl` on
+  `success`. Its response supplies the `Location` header.
+- `enhanced` contains `initial` (GET 200), `invalid` (a structured POST 422
+  plus `dom: { stateId, url, html }` after the app has committed its errors),
+  and `success` (structured POST 200). Supply the decoded `location` from the
+  structured response and the observed `destinationUrl` on `success`. Use the
+  actual structured response headers for both POST observations. The DOM is
+  linked to the original HTTP 200 document. The separate POST observation
+  records HTTP 422.
+- Supply a `stateId` for each `initial` and for `native.invalid`. Each response
+  observation contains `request: { method, url }` and its `Response`.
+  Supply `hostObservations` with `nativeInvalidPosts`, `nativeSuccessPosts`,
+  `enhancedInvalidPosts`, `enhancedSuccessPosts`, and `enhancedSummaryFocused`.
+  Count actual network requests per attempt and check the active element in
+  the submitted form's summary. These facts come from the host browser.
+
+Use this selection in a `typehtml-verify/3` config and include the four state
+IDs in `doctor.states` and the matching form/action contract links.
+
+```json
+{
+  "browserEvidence": {
+    "path": "capture/browser-submissions.json",
+    "profile": "v3",
+    "required": [{
+      "id": "save-parity",
+      "formId": "profile.save",
+      "actionId": "profile.save",
+      "location": "/done?result=saved",
+      "nativeInitialStateId": "native-initial",
+      "nativeInvalidStateId": "native-invalid",
+      "enhancedInitialStateId": "enhanced-initial",
+      "enhancedDomStateId": "enhanced-dom"
+    }]
+  }
+}
+```
+
+The gate checks both POST sequences, the configured destination, every capture
+digest and contract link, one POST per attempt, and focus on the enhanced
+summary. It uses the same portable Doctor bundle and HTML control redaction as
+the native profiles. Use synthetic test data and exclude scripts or markup
+containing application secrets from host captures. Saved destinations include
+query strings and fragments, so use stable public destinations in fixtures.
+Existing browser profiles `v1` and `v2` retain their native-only configuration.
+
+The GitHub Actions workflow builds once and shares the tarball and SHA-256 with
+the package, production framework, and browser jobs. The default local browser
+command still uses Chrome. Set `TYPEHTML_SMOKE_ARCHIVE` and
+`TYPEHTML_SMOKE_SHA256` to verify an existing archive. Set
+`TYPEHTML_BROWSER_EVIDENCE_DIR` to retain the paired evidence and contract
+inputs for each engine and mode. Run the installed `typehtml verify --config
+verify.json` inside a retained bundle to recheck it.
+
+### Compose native verification plans
 
 Pass a plan for each form to `composeNativeFormVerification` to verify both in one app.
 

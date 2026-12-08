@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, writeFile, rm, copyFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, writeFile, rm, copyFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -6,7 +6,9 @@ import { createHash } from 'node:crypto';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const metadata = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
-const artifact = join(root, 'artifacts', `0disoft-typehtml-${metadata.version}.tgz`);
+const artifact = resolve(process.env.TYPEHTML_SMOKE_ARCHIVE || join(root, 'artifacts', `0disoft-typehtml-${metadata.version}.tgz`));
+const expectedDigest = process.env.TYPEHTML_SMOKE_SHA256;
+const evidenceDir = process.env.TYPEHTML_BROWSER_EVIDENCE_DIR;
 const node = Bun.which('node');
 const npmPath = Bun.which(process.platform === 'win32' ? 'npm.cmd' : 'npm');
 if (!node || !npmPath) throw new Error('Node/npm required');
@@ -16,8 +18,10 @@ const enginesFlag = args.indexOf('--engines');
 const selected = enginesFlag === -1 ? 'chrome' : args[enginesFlag + 1] ?? '';
 const engines = selected.split(',');
 const flags = args.filter((_, index) => enginesFlag === -1 || index !== enginesFlag && index !== enginesFlag + 1);
-if (flags.length > 1 || flags.some((flag) => flag !== '--install') || new Set(engines).size !== engines.length || engines.some((engine) => !['chrome', 'firefox', 'webkit'].includes(engine))) {
-  throw new Error('usage: bun scripts/browser-hydration-smoke.ts [--engines chrome,firefox,webkit] [--install]');
+const withDependencies = flags.includes('--with-deps');
+if (new Set(flags).size !== flags.length || flags.some((flag) => flag !== '--install' && flag !== '--with-deps') ||
+    withDependencies && !flags.includes('--install') || new Set(engines).size !== engines.length || engines.some((engine) => !['chrome', 'firefox', 'webkit'].includes(engine))) {
+  throw new Error('usage: bun scripts/browser-hydration-smoke.ts [--engines chrome,firefox,webkit] [--install [--with-deps]]');
 }
 const parent = resolve(tmpdir());
 const fixture = await mkdtemp(join(parent, 'typehtml-browser-'));
@@ -33,16 +37,19 @@ async function run(command: string[], timeoutMs = 120_000, mode = 'development')
 }
 async function main(): Promise<void> {
   const reports = [];
+  let sha256: string;
   try {
+    sha256 = createHash('sha256').update(await readFile(artifact)).digest('hex');
+    if (expectedDigest !== undefined && sha256 !== expectedDigest) throw new Error('browser archive SHA-256 differs from the build artifact');
     await writeFile(join(fixture, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
     const localArchive = `./${basename(artifact)}`;
     await copyFile(artifact, join(fixture, localArchive));
     console.log('Installing disposable browser/hydration dependencies...');
     await run([...npm, 'install', localArchive, 'react@19', 'react-dom@19', 'svelte@5', 'playwright@1', 'axe-core@4', '--ignore-scripts', '--no-audit', '--no-fund'], 360_000);
-    const managedEngines = engines.filter((engine) => engine !== 'chrome');
+    const managedEngines = withDependencies ? engines : engines.filter((engine) => engine !== 'chrome');
     if (flags.includes('--install') && managedEngines.length > 0) {
       console.log(`Installing Playwright ${managedEngines.join(' and ')}...`);
-      await run([node!, 'node_modules/playwright/cli.js', 'install', ...managedEngines], 360_000);
+      await run([node!, 'node_modules/playwright/cli.js', 'install', ...(withDependencies ? ['--with-deps'] : []), ...managedEngines], 360_000);
     }
     const api = await import(pathToFileURL(join(fixture, 'node_modules/@0disoft/typehtml/dist/index.js')).href);
     const identity = { '~standard': { version: 1, vendor: 'browser-fixture', validate: (value: unknown) => ({ value }) } };
@@ -57,20 +64,22 @@ async function main(): Promise<void> {
       fields: { name: { label: 'Display name', hint: 'Use at least two characters' }, enabled: { label: 'Email updates' }, colors: { label: 'Colors', control: 'checkbox', choices: [{ value: 'red', label: 'Red' }, { value: 'blue', label: 'Blue' }] }, notes: { label: 'Notes' }, size: { label: 'Size' }, choice: { label: 'Confirmation' } },
       submitLabel: 'Save',
     });
-    const structured = `<form method="post" action="/structured/save">
+    const structured = `<form id="structured.save" method="post" action="/structured/save">
       <input type="hidden" name="_bc_csrf" value="structured-token">
       <label for="structured-name">Display name</label><input id="structured-name" name="name" value="Ada" required>
       <label><input type="checkbox" name="colors" value="red" checked>Red</label>
       <label><input type="checkbox" name="colors" value="blue" checked>Blue</label>
       <label>Notes<textarea name="notes">First\nSecond</textarea></label>
       <label>Attachment<input type="file" name="attachment" disabled></label>
-      <label>First item<input id="item-0-title" name="items[0].title" value="Tea"></label><input type="hidden" name="items[0].rowId" value="tea">
-      <label>Second item<input id="item-1-title" name="items[1].title" value="Milk"></label><input type="hidden" name="items[1].rowId" value="milk">
       <button name="intent" value="save">Save</button>
       <button name="intent" value="preview" formaction="/structured/preview" formenctype="multipart/form-data" formnovalidate>Preview</button>
       <button name="intent" value="fallback" formaction="/structured/fallback">Native fallback</button>
     </form>`;
-    await writeFile(join(fixture, 'props.json'), JSON.stringify({ initial: render(false), invalid: render(true), structured }));
+    const structuredRows = structured.replace('id="structured.save"', 'id="structured.rows"').replace('action="/structured/save"', 'action="/structured/rows"')
+      .replace('<button name="intent" value="save">', `<label>First item<input id="item-0-title" name="items[0].title" value="Tea"></label><input type="hidden" name="items[0].rowId" value="tea">
+      <label>Second item<input id="item-1-title" name="items[1].title" value="Milk"></label><input type="hidden" name="items[1].rowId" value="milk">
+      <button name="intent" value="save">`);
+    await writeFile(join(fixture, 'props.json'), JSON.stringify({ initial: render(false), invalid: render(true), structured, structuredRows }));
     await writeFile(join(fixture, 'apply-recovery.mjs'), APPLY_RECOVERY);
     await writeFile(join(fixture, 'ReactApp.mjs'), REACT_APP);
     await writeFile(join(fixture, 'react-client.mjs'), REACT_CLIENT);
@@ -87,9 +96,15 @@ async function main(): Promise<void> {
         if (!built.success) throw new AggregateError(built.logs, `${framework} browser build`);
       }
       for (const engine of engines) {
-        const report = JSON.parse(await run([node!, ...(mode === 'development' ? ['--conditions=development'] : []), 'probe.mjs', engine], 90_000, mode));
+        const started = performance.now();
+        const report = JSON.parse(await run([node!, ...(mode === 'development' ? ['--conditions=development'] : []), 'probe.mjs', engine], 240_000, mode));
         if (report.status !== 'passed' || report.versions['@0disoft/typehtml'] !== metadata.version) throw new Error('browser probe did not verify the current package');
-        reports.push({ mode, engine, ...report });
+        reports.push({ mode, engine, elapsedMs: Math.round(performance.now() - started), ...report });
+        if (evidenceDir !== undefined) {
+          const output = resolve(evidenceDir, engine, mode);
+          await mkdir(dirname(output), { recursive: true });
+          await cp(join(fixture, `paired-${mode}-${engine}`), output, { recursive: true, force: false, errorOnExist: true });
+        }
         console.log(`${mode}/${engine}: React/Svelte hydration and accessibility passed`);
       }
     }
@@ -98,7 +113,8 @@ async function main(): Promise<void> {
     if (scope === '' || isAbsolute(scope) || scope === '..' || scope.startsWith(`..${sep}`) || !basename(fixture).startsWith('typehtml-browser-')) throw new Error('browser fixture cleanup escaped its dedicated temporary directory');
     await rm(fixture, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 });
   }
-  console.log(JSON.stringify({ reports, artifact, sha256: createHash('sha256').update(await readFile(artifact)).digest('hex'), fixtureRemoved: true }));
+  if (createHash('sha256').update(await readFile(artifact)).digest('hex') !== sha256) throw new Error('browser archive changed during verification');
+  console.log(JSON.stringify({ reports, artifact, sha256, fixtureRemoved: true }));
 }
 
 const APPLY_RECOVERY = String.raw`

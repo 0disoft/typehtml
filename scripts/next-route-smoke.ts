@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const { version } = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
-const archive = join(root, 'artifacts', `0disoft-typehtml-${version}.tgz`);
+const archive = resolve(process.env.TYPEHTML_SMOKE_ARCHIVE || join(root, 'artifacts', `0disoft-typehtml-${version}.tgz`));
 const mode = process.argv[2] ?? '--development';
 if (process.argv.length > 3 || !['--development', '--production', '--sveltekit'].includes(mode)) {
   throw new Error('usage: bun scripts/next-route-smoke.ts [--production|--sveltekit]');
@@ -15,6 +15,9 @@ const sveltekit = mode === '--sveltekit';
 const production = mode !== '--development';
 const framework = sveltekit ? 'SvelteKit' : 'Next.js';
 const archiveDigest = createHash('sha256').update(await readFile(archive)).digest('hex');
+if (process.env.TYPEHTML_SMOKE_SHA256 !== undefined && archiveDigest !== process.env.TYPEHTML_SMOKE_SHA256) {
+  throw new Error('framework archive SHA-256 differs from the build artifact');
+}
 const node = Bun.which('node');
 const npmPath = Bun.which(process.platform === 'win32' ? 'npm.cmd' : 'npm');
 const installer = process.env.TYPEHTML_FRAMEWORK_INSTALLER ?? (production ? 'bun' : 'npm');

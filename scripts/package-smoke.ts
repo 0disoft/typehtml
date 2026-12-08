@@ -451,6 +451,8 @@ async function main(): Promise<void> {
     expect(!archiveOverride || !args.includes('--pack'), 'TYPEHTML_SMOKE_ARCHIVE requires an existing archive');
     if (args.includes('--pack')) await run('package pack', [bun, 'run', 'pack'], root);
     artifactSha256 = hash(await readFile(artifact));
+    expect(process.env.TYPEHTML_SMOKE_SHA256 === undefined || artifactSha256 === process.env.TYPEHTML_SMOKE_SHA256,
+      'package smoke archive SHA-256 differs from the build artifact');
     fixtureParent = await realpath(tmpdir());
     fixture = await mkdtemp(join(fixtureParent, 'typehtml-package-smoke-'));
     const npmConsumer = join(fixture, 'npm-consumer');

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.27.0 — Verify native and enhanced submissions together
+
+- Add browser evidence `/3` and the opt-in `verify` profile `v3`. Each
+  action pairs a native 303 with a structured 200 at the expected destination
+  and links the HTML 422 and enhanced DOM recovery to the same form contract.
+- Build a single archive in GitHub Actions and verify it in fresh consumers,
+  production framework fixtures, and separate Chrome, Firefox, and WebKit jobs.
+
 ## 0.26.0 — Submitter preflight and browser form recovery
 
 - Verify that the browser includes the selected submitter before constructing a

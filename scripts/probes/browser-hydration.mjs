@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
+import {execFileSync, spawnSync} from 'node:child_process';
 import {createServer} from 'node:http';
-import {mkdtemp, readdir, readFile, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, readdir, readFile, writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {dirname, join, resolve} from 'node:path';
 import {chromium, firefox, webkit} from 'playwright';
@@ -20,9 +20,9 @@ import SvelteApp from './SvelteComponent-server.mjs';
 const require=createRequire(import.meta.url);
 const props=JSON.parse(await readFile('props.json','utf8'));
 const pages={};
-for(const framework of ['react','svelte'])for(const state of ['initial','invalid','structured']) {
+for(const framework of ['react','svelte'])for(const state of ['initial','invalid','structured','structuredRows']) {
   const markup=props[state];
-  const appProps={markup,structured:state==='structured'};
+  const appProps={markup,structured:state.startsWith('structured')};
   const content=framework==='react'?renderToString(React.createElement(React.StrictMode,null,React.createElement(App,appProps))):render(SvelteApp,{props:appProps}).body;
   pages[`/${framework}?state=${state}`]=`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${framework} hydration fixture</title></head><body><div id="root">${content}</div><script type="application/json" id="props">${JSON.stringify(appProps).replaceAll('<','\\u003c')}</script><script type="module" src="/${framework}.js"></script></body></html>`;
 }
@@ -298,27 +298,101 @@ async function verifyNativeRows(browser, origin, layout) {
   } finally {await page.close();}
 }
 
-async function verifyStructuredSubmission(browser, origin) {
+async function observePairedResponse(response, html=false) {
+  // The fixture bootstrap script duplicates initial values. Capture the application HTML.
+  const body=html?(await response.text()).replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi,''):null;
+  const headers={};
+  for(const name of ['content-type','location']) {
+    const value=await response.headerValue(name);
+    if(value!==null)headers[name]=value;
+  }
+  return {request:{method:response.request().method(),url:response.url()},response:new Response(body,{status:response.status(),headers})};
+}
+
+async function verifyPairedEvidence(origin, forms, pairs, engine) {
+  const root=resolve(`paired-${process.env.NODE_ENV}-${engine}`);
+  await mkdir(root);
+  const primary=forms.get('save');
+  const native=defineNativeFormActions(primary,{additionalActions:[
+    {form:forms.get('preview'),label:'Preview',formNoValidate:true},{form:forms.get('fallback'),label:'Native fallback'},
+  ]});
+  const cli=join(dirname(require.resolve('@0disoft/typehtml/package.json')),'dist','cli.js');
+  const run=(...args)=>JSON.parse(execFileSync(process.execPath,[cli,...args],{cwd:root,encoding:'utf8'}));
+  const generation=[];
+  const comparisons=[];
+  const contracts=[];
+  const inputs=[];
+  const states=[...pairs.keys()].flatMap(id=>[
+    `${id}-native-initial`,`${id}-native-invalid`,`${id}-enhanced-initial`,`${id}-enhanced-dom`,
+  ]);
+  for(const [id,form] of forms) {
+    const source=`${id}.json`;
+    const outDir=`generated-${id}`;
+    await writeFile(join(root,source),JSON.stringify(schemaFormWireManifest(form)));
+    run('generate','--contract',source,'--out-dir',outDir);
+    generation.push({id,source,outDir});
+    comparisons.push({id,before:source,after:source,failOn:'breaking',profile:'v5'});
+    inputs.push({kind:'form-projection',path:`${outDir}/form-check.generated.json`});
+    contracts.push({generation:id,comparison:id,actions:states.map(stateId=>({stateId,formId:primary.id,actionId:form.id}))});
+  }
+  const scenarios=[...pairs].map(([id,pair])=>({id,binding:native.binding,action:forms.get(pair.action),native:pair.native,enhanced:pair.enhanced,
+    hostObservations:{nativeInvalidPosts:pair.nativeInvalidPosts,nativeSuccessPosts:pair.nativeSuccessPosts,
+      enhancedInvalidPosts:pair.enhancedInvalidPosts,enhancedSuccessPosts:pair.enhancedSuccessPosts,enhancedSummaryFocused:pair.enhancedSummaryFocused}}));
+  const saved=await writeBrowserSubmissionEvidence({format:'typehtml-browser-submission/3',origin,scenarios,
+    redactFields:['name','colors','notes']},
+  {root,directory:join(root,'capture'),inputs});
+  const required=scenarios.map(({id,action})=>({id,formId:primary.id,actionId:action.id,location:`/structured/done?action=${pairs.get(id).action}`,
+    nativeInitialStateId:`${id}-native-initial`,nativeInvalidStateId:`${id}-native-invalid`,
+    enhancedInitialStateId:`${id}-enhanced-initial`,enhancedDomStateId:`${id}-enhanced-dom`}));
+  await writeFile(join(root,'verify.json'),JSON.stringify({format:'typehtml-verify/3',generation,comparisons,contracts,
+    doctor:{config:'capture/doctor.config.json',states},
+    browserEvidence:{path:'capture/browser-submissions.json',profile:'v3',required}},null,2));
+  const result=spawnSync(process.execPath,[cli,'verify','--config','verify.json'],{cwd:root,encoding:'utf8',maxBuffer:4*1024*1024});
+  if(result.error)throw result.error;
+  if(!result.stdout)throw new Error(`paired verify produced no report (exit ${result.status}): ${result.stderr}`);
+  const verified=JSON.parse(result.stdout);
+  await writeFile(join(root,'verified.json'),JSON.stringify(verified,null,2));
+  if(result.status!==0){
+    const diagnostics=verified.steps.filter(step=>step.exitCode!==0).map(({kind,exitCode,error,result})=>({kind,exitCode,error,
+      reason:result?.reason,stateId:result?.stateId,
+      findings:result?.report?.findings?.filter(({severity,outcome})=>severity==='error'||outcome==='defect')
+        .slice(0,6).map(({ruleId,note,evidenceRef})=>({ruleId,note,path:evidenceRef?.path})),
+    }));
+    const links=verified.links.filter(link=>link.status!=='verified').slice(0,4).map(({stateId,actionId,status,reason})=>({stateId,actionId,status,reason}));
+    throw new Error(`paired verify exit ${result.status}: ${JSON.stringify({details:diagnostics,links})}`);
+  }
+  const browserStep=verified.steps.find(({kind})=>kind==='browser-evidence');
+  assert.equal(browserStep.result.status,'verified');
+  assert.equal(browserStep.result.scenarios.length,4);
+  assert.equal(verified.links.length,states.length*forms.size);
+  assert.ok(verified.links.every(({status})=>status==='verified'));
+  return {profile:saved.report.format,pairedScenarios:scenarios.length,verifiedContractLinks:verified.links.length};
+}
+
+async function verifyStructuredSubmission(browser, origin, engine) {
   const fields={name:{type:'string',required:true},colors:{type:'array',items:{type:'string'}},notes:{type:'string'},intent:{type:'string',required:true}};
   const collections={items:{maxItems:2,rowKey:'rowId',fields:{rowId:{type:'string',required:true,minLength:1,maxLength:64},title:{type:'string',required:true}}}};
   const input={'~standard':{version:1,vendor:'browser-fixture',validate(value){
     const issues=[];
     if(value.name.trim().length<2)issues.push({path:['name'],message:'Internal validator diagnostic'});
-    if(value.items[0].title==='X')issues.push({path:['items',0,'title'],message:'Internal row diagnostic'});
+    if(value.items?.[0]?.title==='X')issues.push({path:['items',0,'title'],message:'Internal row diagnostic'});
     return issues.length===0?{value}:{issues};
   }}};
   const output={'~standard':{version:1,vendor:'browser-fixture',validate:value=>({value})}};
   const attempts=[];
   const effects=[];
+  const forms=new Map();
+  const pairs=new Map();
   let gate;
-  const actions=new Map(['save','preview','fallback'].map(action=>{
+  const actions=new Map(['save','preview','fallback','rows'].map(action=>{
     const path=`/structured/${action}`;
-    const form=defineSchemaForm({id:`structured.${action}`,path,fields,collections,input,output,
+    const form=defineSchemaForm({id:`structured.${action}`,path,fields,input,output,...(action==='rows'?{collections}:{}),
       ...(action==='preview'?{multipart:{},uploads:{attachment:{}}}:{})});
+    if(action!=='rows')forms.set(action,form);
     const handler=createSchemaFormHandler(form,{
       allowedOrigins:[origin],authenticate:()=>({id:'fixture'}),csrfToken:()=>'structured-token',authorize:()=>true,
       structuredSubmission:{fields:['name','items[0].title'],values:['name','colors','notes','items[0].title','items[1].title'],messages:{SCHEMA:'Enter two characters'}},
-      invalid:({rawValues})=>`<!doctype html><meta charset="utf-8"><section data-typehtml-error-summary tabindex="-1" autofocus><a href="#structured-name">Enter two characters</a></section>${props.structured.replace('value="Ada"',()=>`value="${escapeHtml(rawValues.name)}"`)}`,
+      invalid:({rawValues})=>`<!doctype html><meta charset="utf-8"><section data-typehtml-error-summary tabindex="-1" autofocus><a href="#structured-name">Enter two characters</a></section>${(action==='rows'?props.structuredRows:props.structured).replace('value="Ada"',()=>`value="${escapeHtml(rawValues.name)}"`)}`,
       async execute({input}){
         if(input.name==='Fail fixture')throw new FormHttpError(409,'FIXTURE_CONFLICT');
         effects.push({action,intent:input.intent,colors:input.colors,notes:input.notes,attachment:input.attachment?.name});
@@ -340,72 +414,130 @@ async function verifyStructuredSubmission(browser, origin) {
     const page=await browser.newPage({javaScriptEnabled:javascript});
     page.on('pageerror',error=>errors.push(`${framework}/structured: ${error.message}`));
     const start=attempts.length;
-    const open=async()=>{
-      await page.goto(`${origin}/${framework}?state=structured`);
-      if(javascript)await page.waitForFunction(()=>window.ready);
+    const open=async(state='structured')=>{
+      const response=await page.goto(`${origin}/${framework}?state=${state}`);
+      if(javascript){
+        await page.waitForFunction(()=>window.ready);
+        await page.evaluate(mediaType=>{
+          const fetch=window.fetch.bind(window);
+          window.fetch=async function (...args){
+            const response=await fetch(...args);
+            if(response.status===200&&response.headers.get('content-type')?.split(';',1)[0]===mediaType){
+              const {format,status,location}=await response.clone().json();
+              // The app navigates immediately on success, so keep the browser's
+              // observation across the same-origin navigation.
+              sessionStorage.setItem('paired-success:'+new URL(response.url).pathname,JSON.stringify({format,status,location}));
+            }
+            return response;
+          };
+        },STRUCTURED_SUBMISSION_MEDIA_TYPE);
+      }
+      return response;
     };
     const name=page.getByRole('textbox',{name:'Display name'});
     const reply=action=>page.waitForResponse(response=>response.url()===`${origin}/structured/${action}`);
     const summary=page.locator('[data-recovery-scope] [data-typehtml-error-summary]');
     const save=page.getByRole('button',{name:'Save',exact:true});
+    const previewButton=page.getByRole('button',{name:'Preview',exact:true});
+    const capturePair=async(action,initialObservation,invalidResponse,invalidPosts)=>{
+      const id=`${framework}-${action}`;
+      const mode=javascript?'enhanced':'native';
+      const pair=pairs.get(id)??{action};
+      const initial={...initialObservation,stateId:`${id}-${mode}-initial`};
+      const invalid=await observePairedResponse(invalidResponse,!javascript);
+      if(javascript) {
+        pair.enhancedSummaryFocused=await summary.evaluate(element=>element===document.activeElement);
+        invalid.dom={stateId:`${id}-enhanced-dom`,url:page.url(),html:await page.locator('[data-recovery-scope]').evaluate(root=>root.outerHTML)};
+      } else invalid.stateId=`${id}-native-invalid`;
+      pair[mode]={initial,invalid};
+      pair[`${mode}InvalidPosts`]=invalidPosts;
+      pairs.set(id,pair);
+      return async (response,successPosts)=>{
+        const success={...await observePairedResponse(response),destinationUrl:page.url()};
+        if(javascript){
+          const result=await page.evaluate(path=>{
+            const key='paired-success:'+path;
+            const observed=sessionStorage.getItem(key);
+            sessionStorage.removeItem(key);
+            return JSON.parse(observed);
+          },`/structured/${action}`);
+          assert.equal(result.format,'typehtml-submission-result/1');
+          assert.equal(result.status,'success');
+          success.location=result.location;
+        }
+        pair[mode].success=success;
+        pair[`${mode}SuccessPosts`]=successPosts;
+      };
+    };
     try {
-      await open();
+      const initial=await observePairedResponse(await open(),true);
       await name.fill('A');
       let release;
+      const invalid=reply('save');
       if(javascript){
         const started=page.waitForRequest(request=>request.url()===`${origin}/structured/save`&&
           request.headers().accept===STRUCTURED_SUBMISSION_MEDIA_TYPE);
         gate=new Promise(resolve=>{release=resolve;});
         // Dispatch both submissions while the first request is in flight.
-        const invalid=reply('save');
         try {
           await Promise.all([started,save.click()]);
           await save.click();
         } finally {release();gate=undefined;}
-        assert.equal((await invalid).status(),422);
       } else {
-        const invalid=reply('save');
-        await page.getByRole('button',{name:'Save',exact:true}).click();
+        await save.click();
         assert.equal((await invalid).status(),422);
         await page.waitForURL(`${origin}/structured/save`);
       }
+      assert.equal((await invalid).status(),422);
       assert.equal(await name.inputValue(),'A');
       if(javascript){
         await page.waitForFunction(()=>document.activeElement?.matches('[data-recovery-scope] [data-typehtml-error-summary]'));
         assert.equal(await summary.locator('[data-error-field]').getAttribute('href'),'#structured-name');
         assert.deepEqual(new Set((await summary.getAttribute('data-restored-fields')).split(' ')),
-          new Set(['name','colors','notes','items[0].title','items[1].title']));
+          new Set(['name','colors','notes']));
       } else {
         const nativeSummary=page.locator('[data-typehtml-error-summary]');
         assert.equal(await nativeSummary.getByRole('link',{name:'Enter two characters'}).getAttribute('href'),'#structured-name');
         await page.locator('[data-typehtml-error-summary]:focus').waitFor();
       }
       assert.equal(attempts.length,start+1);
+      const saveSuccess=await capturePair('save',initial,await invalid,attempts.length-start);
       await name.fill('Ada');
       const accepted=reply('save');
       await page.getByRole('button',{name:'Save',exact:true}).click();
       assert.equal((await accepted).status(),javascript?200:303);
       await page.waitForURL(`${origin}/structured/done?action=save`);
+      await saveSuccess(await accepted,attempts.length-start-1);
       assert.deepEqual(effects.at(-1),{action:'save',intent:'save',colors:['red','blue'],notes:'First\r\nSecond',attachment:undefined});
 
-      await open();
+      const previewInitial=await observePairedResponse(await open(),true);
+      const beforePreview=attempts.length;
+      await name.fill('A');
+      const previewInvalid=reply('preview');
+      await previewButton.click();
+      assert.equal((await previewInvalid).status(),422);
+      if(javascript)await page.waitForFunction(()=>document.activeElement?.matches('[data-recovery-scope] [data-typehtml-error-summary]'));
+      else await page.waitForURL(`${origin}/structured/preview`);
+      const previewSuccess=await capturePair('preview',previewInitial,await previewInvalid,attempts.length-beforePreview);
+      await name.fill('Ada');
       const file=page.getByLabel('Attachment');
       if(javascript)await file.evaluate(input=>{input.disabled=false;});
       if(javascript)await file.setInputFiles({name:'example.txt',mimeType:'text/plain',buffer:Buffer.from('fixture')});
       const preview=reply('preview');
-      await page.getByRole('button',{name:'Preview',exact:true}).click();
+      await previewButton.click();
       assert.equal((await preview).status(),javascript?200:303);
       await page.waitForURL(`${origin}/structured/done?action=preview`);
+      await previewSuccess(await preview,attempts.length-beforePreview-1);
       assert.deepEqual(effects.at(-1),{action:'preview',intent:'preview',colors:['red','blue'],notes:'First\r\nSecond',attachment:javascript?'example.txt':undefined});
 
       if(javascript){
-        await open();
+        await open('structuredRows');
         await name.fill('A');
         const firstItem=page.getByRole('textbox',{name:'First item'});
         const secondItem=page.getByRole('textbox',{name:'Second item'});
         await firstItem.fill('X');
-        const invalid=reply('save');
-        const started=page.waitForRequest(request=>request.url()===`${origin}/structured/save`&&
+        const invalid=reply('rows');
+        const started=page.waitForRequest(request=>request.url()===`${origin}/structured/rows`&&
           request.headers().accept===STRUCTURED_SUBMISSION_MEDIA_TYPE);
         gate=new Promise(resolve=>{release=resolve;});
         try {
@@ -434,7 +566,7 @@ async function verifyStructuredSubmission(browser, origin) {
         await page.getByRole('button',{name:'Save',exact:true}).click();
         assert.equal((await rejected).status(),409);
         await page.waitForFunction(()=>document.getElementById('status').textContent==='error');
-        assert.equal(attempts.length,start+5);
+        assert.equal(attempts.length,start+6);
         await name.fill('Ada');
         const fallback=reply('fallback');
         await page.getByRole('button',{name:'Native fallback',exact:true}).click();
@@ -460,8 +592,8 @@ async function verifyStructuredSubmission(browser, origin) {
       }
       assert.deepEqual(attempts.slice(start).map(({pathname,structured,contentType})=>[pathname,structured,contentType.split(';')[0]]),[
         ['/structured/save',javascript,'application/x-www-form-urlencoded'],['/structured/save',javascript,'application/x-www-form-urlencoded'],
-        ['/structured/preview',javascript,'multipart/form-data'],...(javascript?[
-          ['/structured/save',true,'application/x-www-form-urlencoded'],['/structured/save',true,'application/x-www-form-urlencoded'],
+        ['/structured/preview',javascript,'multipart/form-data'],['/structured/preview',javascript,'multipart/form-data'],...(javascript?[
+          ['/structured/rows',true,'application/x-www-form-urlencoded'],['/structured/save',true,'application/x-www-form-urlencoded'],
           ['/structured/fallback',false,'application/x-www-form-urlencoded'],['/structured/preview',false,'multipart/form-data'],
         ]:[]),
       ]);
@@ -470,6 +602,7 @@ async function verifyStructuredSubmission(browser, origin) {
           pendingEditsPreserved:true,reorderedRowErrorsUnlinked:true,scopedSummaryFocus:true}:{})});
     } finally {await page.close();}
   }
+  checks.push(await verifyPairedEvidence(origin,forms,pairs,engine));
 }
 try {
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
@@ -480,7 +613,7 @@ try {
     : await (engine === 'firefox' ? firefox : webkit).launch({ headless: true });
   checks.push(await verifyNativeView(browser, origin));
   for(const layout of ['default','custom'])checks.push(await verifyNativeRows(browser, origin, layout));
-  await verifyStructuredSubmission(browser, origin);
+  await verifyStructuredSubmission(browser, origin, engine);
   for(const framework of ['react','svelte']) {
     const native=await browser.newPage({javaScriptEnabled:false});
     await native.goto(`${origin}/${framework}?state=initial`);

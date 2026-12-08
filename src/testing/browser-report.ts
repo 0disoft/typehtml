@@ -37,7 +37,7 @@ export interface BrowserSubmissionReportV2 {
   readonly scenarios: readonly BrowserSubmissionScenarioV2[];
 }
 
-function record(value: JsonValue | undefined, keys: readonly string[]) {
+export function browserEvidenceRecord(value: JsonValue | undefined, keys: readonly string[]) {
   if (value === null || typeof value !== 'object' || Array.isArray(value) ||
       Object.keys(value).length !== keys.length || keys.some((key) => !Object.hasOwn(value, key))) {
     throw new TypeError('invalid browser submission evidence record');
@@ -54,7 +54,7 @@ export function uniqueBrowserEvidenceId(value: unknown, ids: Set<string>, label:
 }
 
 export function readBrowserSubmissionReport(value: JsonValue, profile: 'v1' | 'v2' = 'v1') {
-  const report = record(value, ['format', 'javaScriptEnabled', 'scenarios']);
+  const report = browserEvidenceRecord(value, ['format', 'javaScriptEnabled', 'scenarios']);
   const expectedFormat = profile === 'v2' ? BROWSER_SUBMISSION_V2_FORMAT : BROWSER_SUBMISSION_FORMAT;
   if (report.format !== expectedFormat || report.javaScriptEnabled !== false ||
       !Array.isArray(report.scenarios) || report.scenarios.length < 1 || report.scenarios.length > MAX_SUBMISSION_SCENARIOS) {
@@ -63,9 +63,9 @@ export function readBrowserSubmissionReport(value: JsonValue, profile: 'v1' | 'v
   const ids = new Set<string>();
   const states = new Set<string>();
   return report.scenarios.map((value) => {
-    const row = record(value, ['id', 'formId', 'action', 'steps']);
+    const row = browserEvidenceRecord(value, ['id', 'formId', 'action', 'steps']);
     const id = uniqueBrowserEvidenceId(row.id, ids, 'browser scenario ID');
-    const action = record(row.action, ['id', 'path']);
+    const action = browserEvidenceRecord(row.action, ['id', 'path']);
     const { formId, steps: observations } = row;
     if (typeof formId !== 'string' || typeof action.id !== 'string' || typeof action.path !== 'string' ||
         !Array.isArray(observations) || observations.length > fullSubmissionSteps.length ||
@@ -80,7 +80,7 @@ export function readBrowserSubmissionReport(value: JsonValue, profile: 'v1' | 'v
     if (plan === undefined) throw new TypeError('invalid browser submission request or status sequence');
     const captures: (SubmissionCaptureEvidence & { path: string })[] = [];
     const steps = plan.map(({ method, status, capture }, index) => {
-      const step = record(observations[index], capture === 'required'
+      const step = browserEvidenceRecord(observations[index], capture === 'required'
         ? ['method', 'path', 'httpStatus', 'stateId', 'sha256'] : ['method', 'path', 'httpStatus']);
       if (step.method !== method || step.httpStatus !== status || typeof step.path !== 'string') {
         throw new TypeError('invalid browser submission request or status sequence');
