@@ -151,7 +151,7 @@ function starterFiles(directory: string, packageManager: PackageManager, runtime
     ...(withVerify ? { verify: runtime === 'bun' ? 'bun verify.ts' : 'tsc && node build/verify.js' } : {}),
     ...(withBrowser ? {
       'build:client': 'esbuild client.ts --bundle --platform=browser --format=esm --outfile=public/client.js',
-      'install:browser': 'playwright install chromium',
+      'install:browser': canonical ? 'playwright install chromium firefox webkit' : 'playwright install chromium',
       'verify:browser': `${run} generate && ${buildClient}${runtime === 'bun' ? 'bun verify-browser.ts' : 'tsc && node build/verify-browser.js'}`,
     } : {}),
   };
@@ -206,7 +206,7 @@ function starterFiles(directory: string, packageManager: PackageManager, runtime
       (withBrowser ? '.typehtml-browser-*/\npublic/client.js\n' : ''),
     'README.md': `# ${name}\n\nA native HTML form using TypeHTML. ${runtime === 'bun' ? 'Bun 1.4+' : 'Node.js 22+'} runs the server; ${packageManager} installs dependencies and runs the scripts.\n\n\`\`\`sh\n${packageManager} install\n${packageManager} run generate\n${packageManager} run check\n${packageManager} run dev\n\`\`\`\n\nOpen http://127.0.0.1:3000/. Set PORT and ALLOWED_ORIGIN together when changing the local address.\n\n${canonical ? 'Edit form.json to change either action, the shared fields, or the line collection. The native form and Doctor projections use the same declaration. Keep index.html in sync with the rendered form. Use synthetic opaque keys for the line rows in verification.' : rich ? 'Edit form.json and preview.form.json together for shared wire fields. Edit app.ts for Standard Schema validation. Run generate after wire changes and keep the index.html snapshot up to date for Doctor. Click Preview greeting with a whitespace-only name to see the same page with an HTML 422 error and both submit buttons. Follow the error link, correct the name, and submit again. Doctor checks the declared wire format and snapshot structure.' : 'Edit form.json as the single source of input/output constraints. Run generate after schema changes. The check command verifies generated artifacts, TypeScript, and the HTML contract. Doctor compares index.html with the generated form projection; it does not test authentication or database behavior.'}\n\n${runtime === 'node' ? 'The build command compiles TypeScript to ESM JavaScript in build/. The Node server runs this JavaScript and does not require native TypeScript stripping.\n\n' : ''}The local example uses anonymous in-memory sessions and synchronizer CSRF tokens. It has no user accounts, persistent storage, transaction coordinator, or idempotency protection. Connect real application ports before handling durable writes. The server binds to 127.0.0.1.\n` + (withVerify ? `\n## Verify ${withScenarios ? 'both form actions' : 'the preview form'}\n\nRun \`${run} verify\` after generation to exercise ${withScenarios ? 'final submission and preview' : 'the preview form'} in-process and run TypeHTML's verification gate. Commit the accepted wire contracts in \`baselines/\`. Update them deliberately after reviewing a change. Verification checks the generated files and baselines and cleans up its temporary redacted evidence.\n` : ''),
   };
-  return withBrowser ? { ...files, 'README.md': files['README.md'] + starterBrowserReadme(run) } : files;
+  return withBrowser ? { ...files, 'README.md': files['README.md'] + starterBrowserReadme(run, canonical) } : files;
 }
 
 const INDEX_HTML = `<!doctype html>

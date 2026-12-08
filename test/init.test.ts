@@ -135,7 +135,13 @@ describe('standalone starter creation', () => {
       expect(definition.actions['greeting.create'].path).toBe(definition.actions['greeting.preview'].path);
       expect(result.files).not.toContain('preview.form.json');
       expect(await readFile(join(directory, 'index.html'), 'utf8')).toContain('name="_bc_order.lines"');
-      expect(await readFile(join(directory, 'verify-browser.ts'), 'utf8')).toContain('typehtml-browser-submission/4');
+      const browser = await readFile(join(directory, 'verify-browser.ts'), 'utf8');
+      expect(browser).toContain("requiredEngines: ['chromium', 'firefox', 'webkit']");
+      expect(browser).toContain('writeContractPlaywrightEvidence(paired');
+      expect(browser).toContain('stableIds: true');
+      expect(browser).toContain("'--format', 'text'");
+      expect(JSON.parse(await readFile(join(directory, 'package.json'), 'utf8')).scripts['install:browser'])
+        .toBe('playwright install chromium firefox webkit');
       expect(await readFile(join(directory, 'client.ts'), 'utf8')).toContain('createContractActionResolver(formActions,');
     } finally {
       await rm(parent, { recursive: true, force: true });
