@@ -25,6 +25,17 @@ once in both snapshots, even when its order changed. Pass
 Edits made while awaiting the reply remain in the controls. Errors for edited,
 removed, replaced, or ambiguously addressed controls become form-level messages.
 
+For a plain DOM form, `createNativeFormFeedback(form, mount, options)` from
+`@0disoft/typehtml/browser` joins submission and recovery. Call its `submit`
+method synchronously with the submit event, task and submission options.
+It returns the original submission result and displays and focuses a structured
+422 in the dedicated mount. The application still handles success and transport
+failures. Set `title`, `fieldErrorClass` and `rowKeys` to match the layout.
+Use `data-typehtml-field-error` on server-rendered field feedback with matching
+`aria-describedby` IDs so it is replaced on the next response. Repeated
+controls and choice groups retain their values; custom normalization for those
+controls can use the lower-level recovery API.
+
 Use `collectionRows` when the application owns row ordering. Give the view a
 list of keys and member defaults per declared collection. Use wire strings or
 arrays of strings for the defaults. The row key itself comes from `key`.

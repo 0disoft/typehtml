@@ -14,9 +14,9 @@ export interface FormRecovery {
   focusSummary(root?: HTMLElement, options?: FocusOptions): boolean;
 }
 
-type Control = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
+export type RecoveryControl = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
 interface ControlState {
-  readonly control: Control;
+  readonly control: RecoveryControl;
   readonly value: FormRawValue;
   readonly checked?: boolean;
 }
@@ -24,14 +24,24 @@ interface ControlState {
 const excludedInputs = new Set(['button', 'file', 'hidden', 'image', 'password', 'reset', 'submit']);
 const collectionMember = /^([^\[]+)\[(0|[1-9]\d*)\]\.(.+)$/;
 
+export function recoveryControls(form: HTMLFormElement): RecoveryControl[] {
+  return Array.from(formControls(form)).filter((control): control is RecoveryControl =>
+    (control instanceof HTMLInputElement || control instanceof HTMLSelectElement || control instanceof HTMLTextAreaElement)
+    && control.name !== '' && !control.matches(':disabled')
+    && !(control instanceof HTMLInputElement && excludedInputs.has(control.type)));
+}
+
+function formControls(form: HTMLFormElement): HTMLFormControlsCollection {
+  // HTMLFormElement's named properties can hide the elements getter.
+  return Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, 'elements')!.get!.call(form);
+}
+
 function capture(form: HTMLFormElement, rowKeys: ReadonlyMap<string, string>) {
   const fields = new Map<string, ControlState[]>();
   const keys = new Map<string, Map<string, string[]>>();
   const ordered = new Map<string, Map<string, number>>();
   const stableKeys = new Map<string, number>();
-  // HTMLFormElement's named properties can hide the elements getter.
-  const controls: HTMLFormControlsCollection = Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, 'elements')!.get!.call(form);
-  for (const control of controls) {
+  for (const control of formControls(form)) {
     if (!(control instanceof HTMLInputElement || control instanceof HTMLSelectElement || control instanceof HTMLTextAreaElement)
       || !control.name || control.matches(':disabled')) continue;
 
