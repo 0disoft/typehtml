@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.7.0 — Output consumer evidence and action replay
+
+- Test synthetic canonical action outputs against a baseline Standard Schema
+  consumer and its real callback. Reports pair declaration differences and
+  action digests with sample outcomes, leaving static gates conservative.
+- Opt into durable action replay in the canonical router. It scopes the keyed
+  request by form, action and principal, checks current authorization, and
+  restores bounded JSON receipts through the current response hooks.
+- Verify response loss, concurrency, and changed-input conflicts against a
+  shared Bun SQLite replay store.
+
 ## 1.6.0 — Incremental Doctor binding verification
 
 - Reuse Doctor bindings backed by unchanged HTML bytes and verified projection

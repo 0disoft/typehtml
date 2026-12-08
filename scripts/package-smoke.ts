@@ -89,6 +89,13 @@ async function consumer(directory: string, manager: 'npm' | 'bun'): Promise<void
     expect(JSON.parse(await run(`${manager}/${runtime} extended native forms`, [executable!, 'extended.mjs'], directory)).passed === true, `${manager}/${runtime}: extended form mismatch`);
     checks.push(`${manager}/${runtime}: schema forms, nested/repeated/boolean input, CSRF, replay, adapters and Node sockets`);
   }
+  const canonicalReplayProbe = 'canonical-release-170.mjs';
+  await writeFile(join(directory, canonicalReplayProbe), await readFile(join(root, 'scripts/probes', canonicalReplayProbe), 'utf8'));
+  for (const [runtime, executable] of [['node', node], ['bun', bun]] as const) {
+    const result = JSON.parse(await run(`${manager}/${runtime} canonical action evidence and replay`, [executable!, canonicalReplayProbe], directory));
+    expect(result.passed === true, `${manager}/${runtime}: canonical action evidence or replay mismatch`);
+    checks.push(`${manager}/${runtime}: output consumer evidence, action replay and transformed input fingerprint`);
+  }
   await writeFile(join(directory, 'rich-form.mjs'), await readFile(join(root, 'scripts/probes/rich-form.mjs'), 'utf8'));
   for (const [runtime, executable] of [['node', node], ['bun', bun]] as const) {
     expect(JSON.parse(await run(`${manager}/${runtime} installed rich forms`, [executable!, 'rich-form.mjs'], directory)).passed === true, `${manager}/${runtime}: rich form mismatch`);
