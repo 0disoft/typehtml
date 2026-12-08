@@ -124,7 +124,7 @@ describe('standalone starter creation', () => {
     }
   });
 
-  it('scaffolds one v1 contract and opts into observed browser evidence', async () => {
+  it('scaffolds two actions on one path and opts into observed browser evidence', async () => {
     const parent = await mkdtemp(join(tmpdir(), 'typehtml-init-contract-'));
     try {
       const directory = join(parent, 'app');
@@ -132,10 +132,11 @@ describe('standalone starter creation', () => {
       const definition = JSON.parse(await readFile(join(directory, 'form.json'), 'utf8'));
       expect(definition.format).toBe('typehtml-form/2');
       expect(Object.keys(definition.actions)).toEqual(['greeting.create', 'greeting.preview']);
+      expect(definition.actions['greeting.create'].path).toBe(definition.actions['greeting.preview'].path);
       expect(result.files).not.toContain('preview.form.json');
       expect(await readFile(join(directory, 'index.html'), 'utf8')).toContain('name="_bc_order.lines"');
       expect(await readFile(join(directory, 'verify-browser.ts'), 'utf8')).toContain('typehtml-browser-submission/4');
-      expect(await readFile(join(directory, 'client.ts'), 'utf8')).toContain('resolveAction:');
+      expect(await readFile(join(directory, 'client.ts'), 'utf8')).toContain('createContractActionResolver(formActions,');
     } finally {
       await rm(parent, { recursive: true, force: true });
     }

@@ -60,13 +60,24 @@ export interface FormBoundary<Input, Output, Raw, Projected = Output> {
   readonly action?: FormActionIdentity;
   readonly limits: FormReadLimits;
   readonly assertTransport?: (request: Request) => void;
-  readonly read: (request: Request, reportError: (error: unknown) => void) => Promise<Readonly<{
-    csrf: string; raw: Raw; requestKey?: string; dispose?: () => Promise<void>; validate: () => MaybePromise<BoundaryValidation<Input>>;
-    publicInvalid?: (raw: Raw, issues: readonly InputIssue[]) => { raw: RawFormValues; issues: readonly InputIssue[] };
-  }>>;
+  readonly read: (request: Request, reportError: (error: unknown) => void) => Promise<ParsedBoundary<Input, Raw>>;
   readonly validateOutput: (value: Projected, request: Request) => MaybePromise<Output>;
   readonly renderInvalid: (context: BoundaryInvalidContext<object, Raw>) => string;
 }
+interface ParsedBoundary<Input, Raw> {
+  readonly csrf: string;
+  readonly raw: Raw;
+  readonly requestKey?: string;
+  readonly dispose?: () => Promise<void>;
+  readonly validate: () => MaybePromise<BoundaryValidation<Input>>;
+  readonly publicInvalid?: (raw: Raw, issues: readonly InputIssue[]) => { raw: RawFormValues; issues: readonly InputIssue[] };
+}
+
+export type BoundaryGuards<Principal extends object> = Pick<BoundaryHooks<unknown, unknown, Principal, unknown>,
+  'allowedOrigins' | 'authenticate' | 'rateLimit' | 'rateLimitTimeoutMs' | 'onError'>;
+export type BoundaryCsrf<Principal extends object> = Pick<BoundaryHooks<unknown, unknown, Principal, unknown>, 'csrfToken' | 'verifyCsrf'>;
+type Representation = 'html' | 'structured' | 'unacceptable';
+
 function responseHeaders(contentType: string, extra?: HeadersInit): Headers {
   const headers = new Headers(extra);
   headers.set('Content-Type', contentType + '; charset=utf-8');
@@ -101,9 +112,12 @@ async function withRequestCleanup<Value>(run: (register: (dispose?: () => Promis
     }
   }
 }
-/** Both public form APIs share these checks and preserve the legacy hook order. */
-export function createBoundaryHandler<Input, Output, Principal extends object, Result, Raw extends RawFormValues, Projected = Output>(
-  boundary: FormBoundary<Input, Output, Raw, Projected>, options: BoundaryHooks<Input, Output, Principal, Result, Raw, Projected>,
+export function createBoundaryRequestHandler<Principal extends object>(
+  route: { readonly hasPath: (path: string) => boolean; readonly limits: FormReadLimits; readonly assertTransport?: (request: Request) => void },
+  options: BoundaryGuards<Principal>,
+  run: (context: { request: Request; url: URL; principal: Readonly<Principal>; reportError: (error: unknown) => void;
+    registerCleanup: (dispose?: () => Promise<void>) => void; representation?: Representation }) => Promise<Response>,
+  negotiate?: (request: Request) => Representation,
 ): (request: Request) => Promise<Response> {
   const origins = Object.freeze([...options.allowedOrigins]);
   if (origins.length === 0) throw new TypeError('at least one allowed origin is required');
@@ -111,88 +125,38 @@ export function createBoundaryHandler<Input, Output, Principal extends object, R
     const url = new URL(origin);
     if (!['http:', 'https:'].includes(url.protocol) || url.origin !== origin) throw new TypeError('allowed origins must be serialized HTTP(S) origins');
   }
-  const hooks = Object.freeze({
-    authenticate: options.authenticate, csrfToken: options.csrfToken, verifyCsrf: options.verifyCsrf,
-    rateLimit: options.rateLimit, authorize: options.authorize, execute: options.execute,
-    project: options.project, success: options.success, invalid: options.invalid, onError: options.onError,
-  });
+  const { authenticate, rateLimit, onError } = options;
   const originPolicy = prepareOriginPolicy({ allowedOrigins: origins });
   const rateLimitTimeoutMs = options.rateLimitTimeoutMs ?? 30_000;
   if (!Number.isSafeInteger(rateLimitTimeoutMs) || rateLimitTimeoutMs < 1 || rateLimitTimeoutMs > 2_147_483_647) throw new TypeError('invalid rate limit timeout');
-  const action = boundary.action === undefined ? undefined : { formId: boundary.action.formId, actionId: boundary.action.actionId, contractSha256: boundary.action.contractSha256 };
-  const media = action === undefined ? STRUCTURED_SUBMISSION_MEDIA_TYPE : CONTRACT_SUBMISSION_MEDIA_TYPE;
-  const structuredInvalid = options.structuredSubmission === undefined ? undefined : prepareStructuredSubmission(options.structuredSubmission, action);
   return async (request) => {
-    const response = await handle(request);
-    if (structuredInvalid !== undefined) response.headers.append('Vary', 'Accept');
-    if (action !== undefined && [200, 303, 422].includes(response.status)) {
-      const [form, selected, digest] = ACTION_HEADER_NAMES;
-      response.headers.set(form, action.formId);
-      response.headers.set(selected, action.actionId);
-      response.headers.set(digest, action.contractSha256);
-    }
-    return response;
-  };
-  async function handle(request: Request): Promise<Response> {
     const reportError = (error: unknown) => {
-      try { if (hooks.onError !== undefined) void Promise.resolve(invoke(hooks.onError, options, [error, request])).catch(() => undefined); }
+      try { if (onError !== undefined) void Promise.resolve(invoke(onError, options, [error, request])).catch(() => undefined); }
       catch { /* An observer failure cannot replace the request outcome. */ }
     };
     try {
       return await withRequestCleanup(async (registerCleanup) => {
         const url = new URL(request.url);
-        if (url.pathname !== boundary.path) return failure(404, 'NOT_FOUND');
+        if (!route.hasPath(url.pathname)) return failure(404, 'NOT_FOUND');
         if (request.method !== 'POST') return failure(405, 'METHOD_NOT_ALLOWED', { Allow: 'POST' });
         if (url.search !== '') return failure(400, 'UNEXPECTED_QUERY');
-        const accept = request.headers.get('accept');
-        const htmlPreference = htmlQuality(accept);
-        const structuredPreference = structuredInvalid === undefined ? 0 : explicitMediaQuality(accept, media);
-        const structured = structuredPreference > 0 && structuredPreference >= htmlPreference;
-        if (!structured && htmlPreference === 0) return failure(406, 'NOT_ACCEPTABLE_HTML');
-        if (boundary.assertTransport === undefined) assertFormTransport(request, boundary.limits.maxBytes);
-        else boundary.assertTransport(request);
+        const representation = negotiate?.(request);
+        if (representation === 'unacceptable') return failure(406, 'NOT_ACCEPTABLE_HTML');
+        if (route.assertTransport === undefined) assertFormTransport(request, route.limits.maxBytes);
+        else route.assertTransport(request);
         assertRequestOrigin(request, originPolicy);
-        const authenticated = await invoke(hooks.authenticate, options, [request]);
+        const authenticated = await invoke(authenticate, options, [request]);
         if (authenticated === null) return failure(401, 'UNAUTHENTICATED');
         if (typeof authenticated !== 'object' || Array.isArray(authenticated)) throw new TypeError('authenticate must return a principal object or null');
         const principal = Object.freeze({ ...authenticated });
-        if (hooks.rateLimit !== undefined) {
-          const rateLimit = hooks.rateLimit;
-          const decision = await consumeRateLimit({ consume: () => invoke(rateLimit, options, [{ request, principal }]) }, boundary.path, { signal: request.signal, timeoutMs: rateLimitTimeoutMs });
+        if (rateLimit !== undefined) {
+          const decision = await consumeRateLimit({ consume: () => invoke(rateLimit, options, [{ request, principal }]) }, url.pathname, { signal: request.signal, timeoutMs: rateLimitTimeoutMs });
           if (decision.allow !== true) {
             if (!Number.isSafeInteger(decision.retryAfterSeconds) || decision.retryAfterSeconds < 1) throw new TypeError('invalid retry delay');
             return failure(429, 'RATE_LIMITED', { 'Retry-After': String(decision.retryAfterSeconds) });
           }
         }
-        const parsed = await boundary.read(request, reportError);
-        registerCleanup(parsed.dispose);
-        const expected = await invoke(hooks.csrfToken, options, [{ request, principal }]);
-        if (typeof expected !== 'string' || expected.length === 0) throw new CsrfError();
-        if (hooks.verifyCsrf === undefined) assertCsrfToken(parsed.csrf, expected);
-        else if (await invoke(hooks.verifyCsrf, options, [{ request, principal, token: parsed.csrf }]) !== true) throw new CsrfError();
-        const validation = await parsed.validate();
-        if (!validation.ok && validation.unknownKeys.length > 0) return failure(400, 'UNKNOWN_FIELD');
-        if (!validation.ok) {
-          if (structured && structuredInvalid !== undefined) {
-            const { raw, issues } = parsed.publicInvalid?.(parsed.raw, validation.issues) ?? { raw: parsed.raw, issues: validation.issues };
-            return structuredResponse(422, structuredInvalid(raw, issues), media);
-          }
-          const context = Object.freeze({ request, principal, rawValues: parsed.raw, issues: validation.issues, csrfToken: expected, ...(parsed.requestKey === undefined ? {} : { requestKey: parsed.requestKey }) });
-          const body = hooks.invalid === undefined ? boundary.renderInvalid(context) : await invoke(hooks.invalid, options, [context]);
-          if (typeof body !== 'string') throw new TypeError('invalid renderer must return HTML');
-          return html(422, body);
-        }
-        const context = Object.freeze({ request, principal, input: validation.value, ...(parsed.requestKey === undefined ? {} : { requestKey: parsed.requestKey }) });
-        request.signal.throwIfAborted();
-        if (await invoke(hooks.authorize, options, [context]) !== true) return failure(404, 'NOT_FOUND');
-        // Never start a new effect after an async guard outlives its request.
-        request.signal.throwIfAborted();
-        const result = await invoke(hooks.execute, options, [context]);
-        const projected = await invoke(hooks.project, options, [result]);
-        const output = await boundary.validateOutput(projected, request);
-        const success = await invoke(hooks.success, options, [output]);
-        const location = successLocation(success, url.origin);
-        return structured ? structuredResponse(200, structuredSuccess(location, action), media) : html(303, '', { Location: location });
+        return run({ request, url, principal, reportError, registerCleanup, representation });
       });
     } catch (error) {
       if (error instanceof RateLimitUnavailableError || error instanceof IdempotencyError && error.status === 503) {
@@ -207,4 +171,92 @@ export function createBoundaryHandler<Input, Output, Principal extends object, R
       return failure(500, 'INTERNAL_ERROR');
     }
   }
+}
+
+type ActionHooks<Input, Output, Principal extends object, Result, Raw, Projected> = Pick<
+  BoundaryHooks<Input, Output, Principal, Result, Raw, Projected>,
+  'csrfToken' | 'verifyCsrf' | 'authorize' | 'execute' | 'project' | 'success' | 'invalid' | 'structuredSubmission'
+>;
+
+export function prepareBoundaryAction<Input, Output, Principal extends object, Result, Raw extends RawFormValues, Projected = Output>(
+  boundary: Pick<FormBoundary<Input, Output, Raw, Projected>, 'action' | 'validateOutput' | 'renderInvalid'>,
+  options: ActionHooks<Input, Output, Principal, Result, Raw, Projected>,
+) {
+  const hooks = Object.freeze({ csrfToken: options.csrfToken, verifyCsrf: options.verifyCsrf, authorize: options.authorize,
+    execute: options.execute, project: options.project, success: options.success, invalid: options.invalid });
+  const action = boundary.action === undefined ? undefined : { formId: boundary.action.formId, actionId: boundary.action.actionId, contractSha256: boundary.action.contractSha256 };
+  const media = action === undefined ? STRUCTURED_SUBMISSION_MEDIA_TYPE : CONTRACT_SUBMISSION_MEDIA_TYPE;
+  const structuredInvalid = options.structuredSubmission === undefined ? undefined : prepareStructuredSubmission(options.structuredSubmission, action);
+  function negotiate(request: Request): Representation {
+    const accept = request.headers.get('accept');
+    const htmlPreference = htmlQuality(accept);
+    const structuredPreference = structuredInvalid === undefined ? 0 : explicitMediaQuality(accept, media);
+    if (structuredPreference > 0 && structuredPreference >= htmlPreference) return 'structured';
+    if (htmlPreference > 0) return 'html';
+    return 'unacceptable';
+  }
+  async function respond(request: Request, url: URL, principal: Readonly<Principal>, parsed: ParsedBoundary<Input, Raw>, structured: boolean): Promise<Response> {
+    const expected = await invoke(hooks.csrfToken, options, [{ request, principal }]);
+    if (typeof expected !== 'string' || expected.length === 0) throw new CsrfError();
+    if (hooks.verifyCsrf === undefined) assertCsrfToken(parsed.csrf, expected);
+    else if (await invoke(hooks.verifyCsrf, options, [{ request, principal, token: parsed.csrf }]) !== true) throw new CsrfError();
+    const validation = await parsed.validate();
+    if (!validation.ok && validation.unknownKeys.length > 0) return failure(400, 'UNKNOWN_FIELD');
+    if (!validation.ok) {
+      if (structured && structuredInvalid !== undefined) {
+        const { raw, issues } = parsed.publicInvalid?.(parsed.raw, validation.issues) ?? { raw: parsed.raw, issues: validation.issues };
+        return structuredResponse(422, structuredInvalid(raw, issues), media);
+      }
+      const context = Object.freeze({ request, principal, rawValues: parsed.raw, issues: validation.issues, csrfToken: expected, ...(parsed.requestKey === undefined ? {} : { requestKey: parsed.requestKey }) });
+      const body = hooks.invalid === undefined ? boundary.renderInvalid(context) : await invoke(hooks.invalid, options, [context]);
+      if (typeof body !== 'string') throw new TypeError('invalid renderer must return HTML');
+      return html(422, body);
+    }
+    const context = Object.freeze({ request, principal, input: validation.value, ...(parsed.requestKey === undefined ? {} : { requestKey: parsed.requestKey }) });
+    request.signal.throwIfAborted();
+    if (await invoke(hooks.authorize, options, [context]) !== true) return failure(404, 'NOT_FOUND');
+    // Never start a new effect after an async guard outlives its request.
+    request.signal.throwIfAborted();
+    const result = await invoke(hooks.execute, options, [context]);
+    const projected = await invoke(hooks.project, options, [result]);
+    const output = await boundary.validateOutput(projected, request);
+    const success = await invoke(hooks.success, options, [output]);
+    const location = successLocation(success, url.origin);
+    return structured ? structuredResponse(200, structuredSuccess(location, action), media) : html(303, '', { Location: location });
+  }
+  return {
+    negotiate,
+    async respond(request: Request, url: URL, principal: Readonly<Principal>, read: () => MaybePromise<ParsedBoundary<Input, Raw>>,
+      representation = negotiate(request),
+    ) {
+      const response = representation === 'unacceptable' ? failure(406, 'NOT_ACCEPTABLE_HTML')
+        : await respond(request, url, principal, await read(), representation === 'structured');
+      if (action !== undefined && [200, 303, 422].includes(response.status)) {
+        const [form, selected, digest] = ACTION_HEADER_NAMES;
+        response.headers.set(form, action.formId);
+        response.headers.set(selected, action.actionId);
+        response.headers.set(digest, action.contractSha256);
+      }
+      return response;
+    },
+    decorate(response: Response) {
+      if (structuredInvalid !== undefined) response.headers.append('Vary', 'Accept');
+      return response;
+    },
+  };
+}
+
+/** Both public form APIs share these checks and preserve the legacy hook order. */
+export function createBoundaryHandler<Input, Output, Principal extends object, Result, Raw extends RawFormValues, Projected = Output>(
+  boundary: FormBoundary<Input, Output, Raw, Projected>, options: BoundaryHooks<Input, Output, Principal, Result, Raw, Projected>,
+): (request: Request) => Promise<Response> {
+  const action = prepareBoundaryAction(boundary, options);
+  const handler = createBoundaryRequestHandler({
+    hasPath: path => path === boundary.path, limits: boundary.limits, assertTransport: boundary.assertTransport,
+  }, options, ({ request, url, principal, reportError, registerCleanup, representation }) => action.respond(request, url, principal, async () => {
+    const parsed = await boundary.read(request, reportError);
+    registerCleanup(parsed.dispose);
+    return parsed;
+  }, representation), action.negotiate);
+  return async request => action.decorate(await handler(request));
 }

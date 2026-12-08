@@ -13,7 +13,7 @@ leaves opaque rules and application effects outside its proof.
 
 ```sh
 bun run pack
-node dist/cli.js init ../contract-app --profile contract --with-browser --runtime node --package-manager npm --package-source artifacts/0disoft-typehtml-1.0.0.tgz
+node dist/cli.js init ../contract-app --profile contract --with-browser --runtime node --package-manager npm --package-source artifacts/0disoft-typehtml-1.1.0.tgz
 cd ../contract-app
 npm install
 npm run generate
@@ -71,8 +71,8 @@ to compare an action in a multi-action contract.
   names in request and multipart limits.
 - For multiple actions, each named submit button sends its declared action ID
   as `_bc_action`. A submission without a button can select the primary
-  action. In 1.0 each action has a distinct fixed POST path. The server checks
-  that the selector and path agree before validation and execution.
+  action on its own path. The server checks that the selector and path agree
+  before validation and execution.
 - New enhanced submissions use `application/vnd.typehtml.submission-v2+json`.
   Pass the selected action identity to `submitNativeForm` through
   `resolveAction`, or send a host-created request accepting that media type
@@ -81,6 +81,45 @@ to compare an action in a multi-action contract.
   Opt into returning public row values by listing a selector such as
   `items[].quantity` in `structuredSubmission.values`. Native 422 HTML still
   uses the shared view and success still redirects with 303.
+
+## Share a POST path in v1.1
+
+Use `createContractFormRouter` when actions in one canonical form should use
+the same path. Declare that path on the relevant actions, bind each action as
+before, and mount the returned handler at each path the contract declares.
+The router uses shared origin, session, rate-limit, CSRF and upload settings.
+Each action supplies its own authorization, operation, output projection,
+invalid view, and structured response options.
+
+```ts
+import { createContractFormRouter } from '@0disoft/typehtml';
+import { createContractActionResolver } from '@0disoft/typehtml/browser';
+import { formActions } from './generated/form-actions.js';
+
+const handle = createContractFormRouter(formContract, {
+  allowedOrigins, authenticate, csrfToken,
+}, action => ({
+  save: action(saveForm, saveOptions),
+  preview: action(previewForm, previewOptions),
+}));
+
+const resolveAction = createContractActionResolver(formActions, 'save');
+// Pass { resolveAction } to submitNativeForm in the browser.
+```
+
+Keep a separate action ID on each native submit button. An untagged POST can
+only use the primary action on its path. Unknown, duplicate and path-mismatched
+selectors are rejected. Use form and action IDs in application idempotency scopes,
+along with the caller or tenant identity. The shared path can represent several
+different operations.
+
+Existing manifests with separate paths, their `createSchemaFormHandler`
+mounts and the `verify/4` format still work. When merging routes, run generation,
+review the contract comparison for the changed path, and recapture browser
+evidence for every action. During rollout keep old clients submitting to their
+original paths. To roll back, restore the distinct-path declarations, browser
+assets, handlers and accepted baselines together. Keep their durable write
+and idempotency records.
 
 ## Recapture and roll back
 

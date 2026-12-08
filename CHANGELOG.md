@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.0 — Shared action routes and recovery after row reordering
+
+- Canonical form actions can share a POST path. The contract router reads the
+  bounded body once, checks the native submitter ID, and runs the selected action.
+- Doctor resolves native actions by selector and path. The browser resolver
+  uses the same action IDs, and `verify/4` checks the identity observed on each POST.
+- A pending structured 422 can attach errors to unchanged keyed controls after
+  a reorder while preserving newer values. The contract starter exercises both
+  features. [Upgrade guide](docs/MIGRATING_V1.md#share-a-post-path-in-v11)
+
 ## 1.0.0 — Canonical forms and observed action evidence
 
 - Add `typehtml-form/2` with shared transport declarations, separate form and

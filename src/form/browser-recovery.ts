@@ -1,6 +1,6 @@
 import { focusNativeErrorSummary } from './focus.ts';
 import { createFormState, type FormRawValue, type FormState } from './state.ts';
-import { rowOrderCollection, splitRowAddress } from './row-address.ts';
+import { decodeRowKey, rowOrderCollection, splitRowAddress } from './row-address.ts';
 
 export interface FormRecoveryOptions {
   /** Collection paths and their submitted key members, e.g. { items: 'rowId' }. */
@@ -27,7 +27,8 @@ const collectionMember = /^([^\[]+)\[(0|[1-9]\d*)\]\.(.+)$/;
 function capture(form: HTMLFormElement, rowKeys: ReadonlyMap<string, string>) {
   const fields = new Map<string, ControlState[]>();
   const keys = new Map<string, Map<string, string[]>>();
-  const ordered = new Map<string, string[]>();
+  const ordered = new Map<string, Map<string, number>>();
+  const stableKeys = new Map<string, number>();
   // HTMLFormElement's named properties can hide the elements getter.
   const controls: HTMLFormControlsCollection = Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, 'elements')!.get!.call(form);
   for (const control of controls) {
@@ -36,9 +37,17 @@ function capture(form: HTMLFormElement, rowKeys: ReadonlyMap<string, string>) {
 
     const collectionOrder = rowOrderCollection(control.name);
     if (collectionOrder !== undefined && control instanceof HTMLInputElement && control.type === 'hidden') {
-      const order = ordered.get(collectionOrder) ?? [];
-      order.push(control.value);
+      const order = ordered.get(collectionOrder) ?? new Map<string, number>();
+      order.set(control.value, (order.get(control.value) ?? 0) + 1);
       ordered.set(collectionOrder, order);
+      continue;
+    }
+
+    const address = splitRowAddress(control.name);
+    if (address !== undefined && rowKeys.get(address.collection) === address.member) {
+      const id = `${address.collection}{${address.token}}`;
+      const valid = control instanceof HTMLInputElement && control.type === 'hidden' && decodeRowKey(address.token) === control.value;
+      stableKeys.set(id, (stableKeys.get(id) ?? 0) + (valid ? 1 : 2));
       continue;
     }
 
@@ -72,7 +81,7 @@ function capture(form: HTMLFormElement, rowKeys: ReadonlyMap<string, string>) {
       if (values.length === 1 && key && counts.get(key) === 1) rows.set(`${collection}[${index}]`, key);
     }
   }
-  return { fields, rows, ordered };
+  return { fields, rows, ordered, stableKeys };
 }
 
 function sameValue(before: FormRawValue, after: FormRawValue): boolean {
@@ -95,10 +104,12 @@ export function captureFormRecovery(form: HTMLFormElement, options: FormRecovery
         if (before === undefined || after === undefined || before.length !== after.length) return false;
         const address = splitRowAddress(name);
         if (address !== undefined) {
-          const oldOrder = submitted.ordered.get(address.collection);
-          const newOrder = current.ordered.get(address.collection);
-          const oldIndex = oldOrder?.indexOf(address.token) ?? -1;
-          if (oldIndex < 0 || newOrder?.indexOf(address.token) !== oldIndex || oldOrder?.lastIndexOf(address.token) !== oldIndex || newOrder.lastIndexOf(address.token) !== oldIndex) return false;
+          const { collection, token } = address;
+          if (decodeRowKey(token) === undefined || submitted.ordered.get(collection)?.get(token) !== 1 || current.ordered.get(collection)?.get(token) !== 1) return false;
+          if (rowKeys.has(collection)) {
+            const id = `${collection}{${token}}`;
+            if (submitted.stableKeys.get(id) !== 1 || current.stableKeys.get(id) !== 1) return false;
+          }
         } else if (name.includes('[')) {
           const member = collectionMember.exec(name);
           if (member === null) return false;

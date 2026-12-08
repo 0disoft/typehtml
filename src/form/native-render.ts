@@ -6,7 +6,8 @@ import { createFormState, renderErrorSummary, renderFieldErrors, type FormState 
 import { getActiveTransportFields, getActiveTransportRows, getPreparedFormTransport, resolveTransportField } from './transport.ts';
 import { validateNativeFormActions, type NativeFormAction } from './native-actions.ts';
 import { prepareNativeCollectionRows, type NativeCollectionKeyInput, type NativeCollectionRows } from './native-rows.ts';
-import { ACTION_FIELD, boundAction } from './contract-runtime.ts';
+import { boundAction } from './contract-runtime.ts';
+import { ACTION_FIELD } from './action-selector.ts';
 import { renderKeyedRows } from './keyed-transport.ts';
 
 export { focusNativeErrorSummary } from './focus.ts';

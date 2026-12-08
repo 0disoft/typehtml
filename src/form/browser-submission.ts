@@ -2,12 +2,13 @@ import type { SubmissionTask } from './submission.ts';
 import { CONTRACT_SUBMISSION_MEDIA_TYPE, readStructuredSubmission, STRUCTURED_SUBMISSION_MEDIA_TYPE, type StructuredSubmissionResult } from './submission-response.ts';
 import { SubmissionTransportError } from './submission-failure.ts';
 import { isActionIdentity, type FormActionIdentity } from './action-identity.ts';
+import { ACTION_FIELD, selectFormAction } from './action-selector.ts';
 
 export interface BrowserSubmissionOptions {
   /** Called before interception so the host can restrict enhancement to opted-in routes. */
   readonly allowAction?: (url: string) => boolean;
   /** Opt into v2 for an action. Returning undefined leaves the native activation alone. */
-  readonly resolveAction?: (url: string, submitter: HTMLElement | null) => FormActionIdentity | undefined;
+  readonly resolveAction?: (url: string, submitter: HTMLElement | null, form: HTMLFormElement) => FormActionIdentity | undefined;
   readonly fetch?: typeof fetch;
   /** Expose typed HTTP and uncertain transport failures. Each call still sends at most once. */
   readonly failureDetails?: boolean;
@@ -37,6 +38,26 @@ const submitterSupport = new WeakMap<typeof FormData, boolean>();
 function attribute(element: Element, name: string): string | null {
   // Named form controls can mask properties on the form element.
   return Element.prototype.getAttribute.call(element, name);
+}
+
+/** Use the selected native submitter and the generated action map, even when URLs coincide. */
+export function createContractActionResolver<const Id extends string>(
+  actions: Readonly<Record<Id, FormActionIdentity & { readonly path: string }>>, primaryActionId: Id,
+): NonNullable<BrowserSubmissionOptions['resolveAction']> {
+  const entries = new Map<string, FormActionIdentity & { readonly path: string }>();
+  for (const id of Object.keys(actions) as Id[]) {
+    const action = actions[id];
+    if (!isActionIdentity(action) || id !== action.actionId) throw new TypeError('invalid browser action identity');
+    entries.set(id, Object.freeze({ ...action }));
+  }
+  const primary = entries.get(primaryActionId);
+  if (primary === undefined || Array.from(entries.values()).some(action => action.formId !== primary.formId)) throw new TypeError('expected actions for one canonical form');
+  return (url, submitter, form) => {
+    if (attribute(form, 'id') !== primary.formId) return;
+    const token = submitter !== null && attribute(submitter, 'name') === ACTION_FIELD ? attribute(submitter, 'value') ?? '' : null;
+    if (token === null && entries.size > 1 && submitter !== null) return;
+    return selectFormAction(entries, primaryActionId, token, new URL(url).pathname, action => action.path);
+  };
 }
 
 function nativeTarget(form: HTMLFormElement, submitter: HTMLElement | null) {
@@ -90,7 +111,7 @@ export function submitNativeForm(event: SubmitEvent, task: Pick<SubmissionTask<S
   if (submitter === undefined) return;
   const target = nativeTarget(form, submitter);
   if (target === undefined || options.allowAction?.(target.url.href) === false || typeof (options.fetch ?? globalThis.fetch) !== 'function') return;
-  const selected = options.resolveAction?.(target.url.href, submitter);
+  const selected = options.resolveAction?.(target.url.href, submitter, form);
   if (options.resolveAction !== undefined && !isActionIdentity(selected)) return;
   const action = selected === undefined ? undefined : Object.freeze({ formId: selected.formId, actionId: selected.actionId, contractSha256: selected.contractSha256 });
   const FormDataConstructor = globalThis.FormData;

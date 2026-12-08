@@ -2,7 +2,7 @@ import { WireError, type FormEntry, type FormEntryPolicy } from '../runtime/wire
 import type { InputIssue } from '../runtime/input.ts';
 import type { RawFormValues } from './boundary.ts';
 import type { PreparedFormTransport } from './transport.ts';
-import { ACTION_FIELD } from './contract-runtime.ts';
+import { ACTION_FIELD } from './action-selector.ts';
 import { decodeRowKey, encodeRowKey, keyedFieldName, rowOrderCollection, rowOrderName, splitRowAddress } from './row-address.ts';
 
 export function contractEntryPolicy(transport: PreparedFormTransport, uploads: readonly string[] = []): FormEntryPolicy {

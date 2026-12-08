@@ -16,6 +16,15 @@ Repeated arrays keep order and duplicate values. A select/checkbox choice set is
 
 ## Restore reordered rows on a 422
 
+With a canonical `typehtml-form/2` form, take a `captureFormRecovery`
+snapshot at submit time. Move the existing row controls and their hidden
+`_bc_order.<collection>` entries together. On a structured 422, `recovery.plan`
+keeps field-level recovery for an unchanged control whose row token appears
+once in both snapshots, even when its order changed. Pass
+`{ rowKeys: { items: 'rowId' } }` to also check the hidden key member.
+Edits made while awaiting the reply remain in the controls. Errors for edited,
+removed, replaced, or ambiguously addressed controls become form-level messages.
+
 Use `collectionRows` when the application owns row ordering. Give the view a
 list of keys and member defaults per declared collection. Use wire strings or
 arrays of strings for the defaults. The row key itself comes from `key`.

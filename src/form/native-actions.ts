@@ -1,6 +1,7 @@
 import type { DoctorBindingConfig } from '../doctor/types.ts';
 import { validateFormAddress } from './form-options.ts';
 import type { DefinedSchemaForm } from './schema-form.ts';
+import { boundAction } from './contract-runtime.ts';
 
 export type NativeFormActionTarget = Pick<DefinedSchemaForm, 'id' | 'path' | 'multipart' | 'protocol'>;
 export type NativeFormAction = Readonly<{
@@ -23,9 +24,10 @@ export function validateNativeFormActions(primary: NativeFormActionTarget, addit
   if (additional.length > 7) throw new TypeError('a form supports at most seven additional actions');
   const paths = new Set([primary.path]);
   const ids = new Set([primary.id]);
+  const canonical = boundAction(primary);
   for (const { form: target, formNoValidate } of additional) {
     validateFormAddress(target);
-    if (paths.has(target.path) || ids.has(target.id)) throw new TypeError('native form actions must have distinct paths and IDs');
+    if (ids.has(target.id) || (paths.has(target.path) && !canonical?.allowsAction(target))) throw new TypeError('native form actions must have distinct paths and IDs');
     if (target.protocol?.requestKey !== primary.protocol?.requestKey) throw new TypeError('native actions sharing a form must agree on request-key fields');
     if (formNoValidate !== undefined && typeof formNoValidate !== 'boolean') throw new TypeError('formNoValidate must be a boolean');
     paths.add(target.path);

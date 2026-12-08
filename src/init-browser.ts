@@ -2,8 +2,10 @@ import type { StarterRuntime } from './init.ts';
 import { NAMED_ACTIONS } from './init-verify.ts';
 
 export function starterBrowserFiles(runtime: StarterRuntime, canonical = false) {
-  const client = canonical ? CLIENT.replace("from '@0disoft/typehtml/browser';", "from '@0disoft/typehtml/browser';\nimport { formActions } from './generated/form-actions.ts';")
-    .replace('failureDetails: true', 'failureDetails: true,\n      resolveAction: url => Object.values(formActions).find(action => action.path === new URL(url).pathname),') : CLIENT;
+  const client = canonical ? CLIENT.replace('import { captureFormRecovery', 'import { createContractActionResolver, captureFormRecovery')
+    .replace("from '@0disoft/typehtml/browser';", "from '@0disoft/typehtml/browser';\nimport { formActions } from './generated/form-actions.ts';\n\nconst resolveContractAction = createContractActionResolver(formActions, 'greeting.create');")
+    .replace('captureFormRecovery(form)', "captureFormRecovery(form, { rowKeys: { lines: 'key' } })")
+    .replace('failureDetails: true', 'failureDetails: true, resolveAction: resolveContractAction') : CLIENT;
   return { 'client.ts': client, 'verify-browser.ts': browserVerify(runtime, canonical) };
 }
 
@@ -101,7 +103,7 @@ import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium, type Browser, type Response as BrowserResponse } from 'playwright';
-import { ${media} } from '@0disoft/typehtml/browser';
+import { ${media}${canonical ? ', encodeRowKey, keyedFieldName, rowOrderName' : ''} } from '@0disoft/typehtml/browser';
 import { toNodeListener } from '@0disoft/typehtml/adapters/node';
 import { ${canonical ? 'defineContractBrowserVerification' : 'defineNativeFormVerification, definePairedBrowserVerification'}, writeBrowserSubmissionEvidence } from '@0disoft/typehtml/testing';
 import { createApp, nativeActions } from './app.ts';
@@ -148,8 +150,26 @@ async function exercise(browser: Browser, origin: string, scenario: Scenario, ja
     const button = page.getByRole('button', { name: ${canonical ? "scenario.action.id === formContract.definition.primaryActionId" : "scenario.submitter === 'primary'"} ? 'Send greeting' : 'Preview greeting', exact: true });
     const responseForAction = () => page.waitForResponse(response => response.url() === origin + scenario.action.path && response.request().method() === 'POST');
     await name.fill('${canonical ? 'Fixture' : '   '}');${canonical ? `
-    const quantity = page.getByRole('textbox', { name: 'Line quantity', exact: true });
-    await quantity.fill('0');` : ''}
+    const quantity = page.getByRole('textbox', { name: 'First line quantity', exact: true });
+    const otherQuantity = page.getByRole('textbox', { name: 'Second line quantity', exact: true });
+    await quantity.fill('0');
+    await otherQuantity.fill('0');
+    const first = keyedFieldName('lines', 'sample-line', 'quantity');
+    const second = keyedFieldName('lines', 'other-line', 'quantity');
+    const order = rowOrderName('lines');
+    if (javascript) await page.route(origin + scenario.action.path, async route => {
+      const response = await route.fetch({ maxRedirects: 0 });
+      await page.evaluate(({ first, second, order }) => {
+        const form = document.querySelector('form')!;
+        const orders = Array.from(form.querySelectorAll<HTMLInputElement>('input[name="' + order + '"]'));
+        orders[0]!.before(orders[1]!);
+        const original = form.elements.namedItem(first) as HTMLInputElement;
+        const edited = form.elements.namedItem(second) as HTMLInputElement;
+        original.closest('p')!.before(edited.closest('p')!);
+        edited.value = '3';
+      }, { first, second, order });
+      await route.fulfill({ response });
+    }, { times: 1 });` : ''}
     const invalidReply = responseForAction();
     await button.click();
     const invalidResponse = await invalidReply;
@@ -159,12 +179,21 @@ async function exercise(browser: Browser, origin: string, scenario: Scenario, ja
     assert.equal(await name.inputValue(), '${canonical ? 'Fixture' : '   '}');${canonical ? '' : "\n    assert.equal(await name.getAttribute('aria-invalid'), 'true');"}
     ${canonical ? `assert.equal(await quantity.inputValue(), '0');
     assert.equal(await quantity.getAttribute('aria-invalid'), 'true');
+    assert.equal(await otherQuantity.inputValue(), javascript ? '3' : '0');
+    assert.equal(await otherQuantity.getAttribute('aria-invalid'), javascript ? null : 'true');
+    if (javascript) {
+      assert.deepEqual(await page.locator('input[name="' + order + '"]').evaluateAll(inputs => inputs.map(input => (input as HTMLInputElement).value)),
+        [encodeRowKey('other-line'), encodeRowKey('sample-line')]);
+      const id = await quantity.getAttribute('id');
+      assert.ok(id);
+      assert.deepEqual(await page.locator('[data-typehtml-error-summary] a').evaluateAll(links => links.map(link => link.getAttribute('href'))), ['#' + encodeURIComponent(id)]);
+    }
     const invalid = await observe(invalidResponse, true);` : 'const invalid = await observe(invalidResponse, !javascript);'}
     const enhancedSummaryFocused = javascript && await page.locator('[data-typehtml-error-summary]:focus').count() === 1;
     const dom = { stateId: captureIds.enhancedDomStateId, url: page.url(), html: javascript ? await page.content() : '' };
     const invalidPosts = posts;
 
-    await name.fill('Fixture');${canonical ? "\n    await quantity.fill('2');" : ''}
+    await name.fill('Fixture');${canonical ? "\n    await quantity.fill('2');\n    if (!javascript) await otherQuantity.fill('3');" : ''}
     const successReply = responseForAction();
     await button.click();
     const successResponse = await successReply;

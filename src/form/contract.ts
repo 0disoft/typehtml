@@ -62,14 +62,12 @@ export function defineFormContract(definition: FormContractDefinition): DefinedF
   if (Object.keys(actions).length > 8) throw new TypeError('a form supports at most eight actions');
   const normalizedActions: Record<string, FormContractAction> = Object.create(null);
   const compiledActions: Record<string, CompiledFormAction> = Object.create(null);
-  const paths = new Set<string>();
   const names = new Set<string>();
   for (const [actionId, action] of Object.entries(actions)) {
     assertKeys(action, ['path', 'label', 'formNoValidate', 'output'], 'form action');
     validateFormAddress({ id: actionId, path: action.path });
-    if (actionId.length > 80 || names.has(actionId.toLowerCase()) || paths.has(action.path)) throw new TypeError('form actions must have distinct paths and case-insensitive IDs');
+    if (actionId.length > 80 || names.has(actionId.toLowerCase())) throw new TypeError('form actions must have distinct case-insensitive IDs');
     if (typeof action.label !== 'string' || action.label.trim() === '' || (action.formNoValidate !== undefined && typeof action.formNoValidate !== 'boolean')) throw new TypeError('invalid form action appearance');
-    paths.add(action.path);
     names.add(actionId.toLowerCase());
     const declaration = freeze({ path: action.path, label: action.label, ...(action.formNoValidate === undefined ? {} : { formNoValidate: action.formNoValidate }),
       output: action.output === 'opaque' ? 'opaque' as const : validateObjectSchema(action.output, '/actions/output'),

@@ -1,4 +1,4 @@
-export { submitNativeForm, sendStructuredSubmission, type BrowserSubmissionOptions, type StructuredSubmissionSendOptions } from './form/browser-submission.ts';
+export { createContractActionResolver, submitNativeForm, sendStructuredSubmission, type BrowserSubmissionOptions, type StructuredSubmissionSendOptions } from './form/browser-submission.ts';
 export { captureFormRecovery, type FormRecovery, type FormRecoveryOptions } from './form/browser-recovery.ts';
 export { focusNativeErrorSummary } from './form/focus.ts';
 export { createSubmissionTask, type SubmissionTask } from './form/submission.ts';

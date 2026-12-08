@@ -1,4 +1,4 @@
-import { ACTION_FIELD } from '../form/contract-runtime.ts';
+import { ACTION_FIELD } from '../form/action-selector.ts';
 import { decodeKeyedEntries } from '../form/keyed-transport.ts';
 import { rowOrderCollection, splitRowAddress } from '../form/row-address.ts';
 import { getRichFormTransport, type RichFormCheck } from '../form/wire-manifest.ts';

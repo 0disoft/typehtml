@@ -1,6 +1,7 @@
 export * from './definition.ts';
 export * from './contract.ts';
 export * from './bind-contract.ts';
+export { createContractFormRouter, type ContractFormRouterOptions, type ContractRouteActionOptions } from './contract-router.ts';
 export { keyedFieldName, encodeRowKey, rowOrderName } from './row-address.ts';
 export { readFormActionIdentity, type FormActionIdentity } from './action-identity.ts';
 export { loadForm, projectForm, verifyFormSource, type LoadedForm } from './manifest.ts';
@@ -32,7 +33,8 @@ export * from './upload-storage.ts';
 export * from './upload-html.ts';
 export { DEFAULT_MULTIPART_LIMITS, MULTIPART_HEADER_BYTES, prepareMultipartLimits, UploadStorageError } from './multipart.ts';
 export type { MultipartLimits } from './multipart.ts';
-export * from './schema-form.ts';
+export { bindSchemaForm, bindTypedSchemaForm, createSchemaFormHandler, defineSchemaForm, type DefinedSchemaForm,
+  type SchemaFormDefinition, type SchemaFormHandlerOptions, type SchemaFormInput, type SchemaFormOutput } from './schema-form.ts';
 export * from './schema-html.ts';
 export * from './schema-profile.ts';
 export * from './security.ts';

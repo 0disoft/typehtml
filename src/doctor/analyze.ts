@@ -5,7 +5,7 @@ import { RICH_FORM_CHECK_FORMAT, type RichFormCheck } from '../form/wire-manifes
 import { analyzeRichForm } from './rich-analyze.ts';
 import { contractControlFacts } from './contract-controls.ts';
 import { projectionIdentity, projectionKey } from '../form/contract-projection.ts';
-import { ACTION_FIELD } from '../form/contract-runtime.ts';
+import { ACTION_FIELD, selectFormAction } from '../form/action-selector.ts';
 import { collectRichFormControls, type RichCollectionResult } from './rich-controls.ts';
 import { FormControlChoices } from './control-choices.ts';
 import { collectFormEntriesWithChoices } from './flat-controls.ts';
@@ -613,21 +613,24 @@ function analyzeBinding(
     collector.add(diagnosticError('BC014', 'binding-missing', `${binding.actionId}/binding/form-contract`, 'form-contract-mismatch', 'binding must name the canonical form and its primary and alternate actions', form.location));
     return;
   }
-  const actions = binding.additionalActionIds === undefined ? undefined : new Map([[bound.check.action.path, bound]]);
+  const actions = identity === undefined && binding.additionalActionIds === undefined ? undefined
+    : new Map([[identity === undefined ? bound.check.action.path : bound.check.action.id, bound]]);
+  const paths = new Set([bound.check.action.path]);
   if (actions !== undefined) {
-    for (const actionId of binding.additionalActionIds!) {
+    for (const actionId of binding.additionalActionIds ?? []) {
       const alternative = resolveActionBinding(loaded, snapshot, { ...binding, actionId }, collector, form);
       if (alternative === null) return;
       if (identity !== undefined && (alternative.check.format !== RICH_FORM_CHECK_FORMAT || projectionIdentity(alternative.check)?.formSha256 !== identity.formSha256)) {
         collector.add(diagnosticError('BC014', 'binding-missing', `${actionId}/binding/form-contract`, 'form-contract-mismatch', 'alternate action must belong to the same canonical form contract', form.location));
         return;
       }
-      if (actions.has(alternative.check.action.path)) {
+      if (identity === undefined && paths.has(alternative.check.action.path)) {
         collector.add(diagnosticError('BC014', 'binding-duplicate', `${actionId}/binding/action-ambiguous`, 'ambiguous-action-path',
           'multiple declared actions have the same native path', form.location));
         return;
       }
-      actions.set(alternative.check.action.path, alternative);
+      paths.add(alternative.check.action.path);
+      actions.set(identity === undefined ? alternative.check.action.path : actionId, alternative);
     }
   }
   const submitters = selectNativeActivations(form, binding.submitterPolicy);
@@ -641,6 +644,8 @@ function analyzeBinding(
   }
   const reached = actions === undefined ? undefined : new Set<string>();
   const choices = submitters.length > 1 ? new FormControlChoices(form.controls) : undefined;
+  const fixedSelector = identity !== undefined && form.controls.some(control =>
+    !control.disabled && control.name === ACTION_FIELD && control.type !== 'submit' && control.tagName !== 'button');
   let unresolvedTarget = false;
   for (const submitter of submitters) {
     if (!state.budget.beginPath(form.controls.length)) {
@@ -660,9 +665,8 @@ function analyzeBinding(
         recordUnsupportedTarget(collector, bound, location, extracted.resolved);
         continue;
       }
-      const candidate = actions.get(target.url.pathname);
       const external = target.url.origin !== new URL(document.documentUrl).origin;
-      if (external || candidate === undefined || target.url.href !== target.url.origin + target.url.pathname) {
+      if (external || !paths.has(target.url.pathname) || target.url.href !== target.url.origin + target.url.pathname) {
         collector.add(diagnosticError('BC011', 'method-path-mismatch',
           `${binding.actionId}/native/${external ? 'target-external' : 'target-undeclared'}`, external ? 'external-origin' : 'undeclared-action',
           external ? 'effective action resolves outside the document origin' : 'effective action is outside the fixed paths declared for this form', location));
@@ -670,18 +674,19 @@ function analyzeBinding(
           note: 'unmatched native action recorded as a target defect' });
         continue;
       }
+      const token = submitter?.name === ACTION_FIELD ? attribute(submitter.element, 'value') ?? '' : null;
+      const candidate = identity === undefined ? actions.get(target.url.pathname)
+        : selectFormAction(actions, identity.primaryActionId, token, target.url.pathname, action => action.check.action.path);
+      if (candidate === undefined || fixedSelector || (identity !== undefined && identity.actionIds.length > 1 && submitter !== null && token === null)) {
+        collector.add(diagnosticError('BC011', 'rich-wire-contract', `${binding.actionId}/rich/action-selector`, 'action-selector-mismatch',
+          'native submitter does not identify a declared contract action on the effective path', location));
+        continue;
+      }
       selected = candidate;
-      if (target.method === 'post') reached!.add(target.url.pathname);
+      if (target.method === 'post') reached!.add(identity === undefined ? target.url.pathname : selected.check.action.id);
     }
     const observation = evidence === undefined ? undefined : new ActivationEvidence();
     if (observation !== undefined) collector.observe(observation);
-    if (identity !== undefined) {
-      const token = submitter?.name === ACTION_FIELD ? attribute(submitter.element, 'value') : null;
-      const fixed = form.controls.some(control => !control.disabled && control.name === ACTION_FIELD && control.type !== 'submit' && control.tagName !== 'button');
-      if (fixed || (token === null ? selected.check.action.id !== identity.primaryActionId || identity.actionIds.length > 1 && submitter !== null : token !== selected.check.action.id)) {
-        collector.add(diagnosticError('BC011', 'rich-wire-contract', `${selected.check.action.id}/rich/action-selector`, 'action-selector-mismatch', 'native submitter does not identify the selected contract action', submitter?.location ?? form.location));
-      }
-    }
     const submissionIndex = state.submissions.length;
     const complete = analyzeActivation(state, selected, submitter, activation, extracted, choices);
     if (observation !== undefined) collector.observe();
@@ -697,10 +702,10 @@ function analyzeBinding(
   if (evidence !== undefined) evidence.finished = !state.budget.exhausted && !unresolvedTarget;
   collector.scope(binding.required, 'binding');
   if (actions !== undefined && binding.submitterPolicy === 'enumerate-native' && !state.budget.exhausted) {
-    for (const [path, selected] of actions) {
-      if (reached!.has(path)) continue;
+    for (const [key, selected] of actions) {
+      if (reached!.has(key)) continue;
       collector.add(diagnosticError('BC014', 'binding-missing', `${selected.check.action.id}/native/activation-missing`, 'declared-action-unreachable',
-        `no enumerated native POST reaches ${JSON.stringify(path)}`, form.location));
+        `no enumerated native POST reaches ${identity === undefined ? '' : JSON.stringify(selected.check.action.id) + ' at '}${JSON.stringify(selected.check.action.path)}`, form.location));
     }
   }
   collector.cover({ target: targetPath(document.path, binding), ruleGroup: 'runtime-security', actualStatus: 'not-evaluated',

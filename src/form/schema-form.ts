@@ -1,4 +1,4 @@
-import { createBoundaryHandler, type BoundaryHooks, type RawFormValues } from './boundary.ts';
+import { createBoundaryHandler, type BoundaryHooks, type BoundaryInvalidContext, type RawFormValues } from './boundary.ts';
 import type { FormFields } from './fields.ts';
 import { prepareFormOptions } from './form-options.ts';
 import { prepareRichTransport } from './rich-transport.ts';
@@ -116,6 +116,13 @@ export function bindTypedSchemaForm<Fields extends FormFields, Input extends Any
 export function createSchemaFormHandler<Fields extends FormFields, Input extends AnyStandardSchema, Output extends AnyStandardSchema, Principal extends object, Result>(
   form: DefinedSchemaForm<Fields, Input, Output>, options: SchemaFormHandlerOptions<InferStandardOutput<Input>, InferStandardOutput<Output>, Principal, Result, InferStandardInput<Output>>,
 ): (request: Request) => Promise<Response> {
+  return createBoundaryHandler(prepareSchemaBoundary(form, options), options);
+}
+
+export function prepareSchemaBoundary<Fields extends FormFields, Input extends AnyStandardSchema, Output extends AnyStandardSchema, Principal extends object, Result>(
+  form: DefinedSchemaForm<Fields, Input, Output>, options: Pick<SchemaFormHandlerOptions<InferStandardOutput<Input>, InferStandardOutput<Output>, Principal, Result, InferStandardInput<Output>>,
+    'acceptRequestKey' | 'errors' | 'invalid' | 'uploadStore'>,
+) {
   const action = boundAction(form);
   const declaredRequestKey = form.protocol?.requestKey === 'required';
   if (declaredRequestKey && options.acceptRequestKey === false) throw new TypeError('handler cannot disable the declared request key');
@@ -130,15 +137,15 @@ export function createSchemaFormHandler<Fields extends FormFields, Input extends
   const open = providedStore?.open;
   if (providedStore !== undefined && typeof open !== 'function') throw new TypeError('uploadStore must implement open');
   const uploadStore = providedStore === undefined ? undefined : Object.freeze({ open: (metadata: Parameters<TemporaryUploadStore['open']>[0], signal: AbortSignal) => Reflect.apply(open!, providedStore, [metadata, signal]) });
-  return createBoundaryHandler({
-    path: form.path, limits: form.limits, action,
+  return {
+    path: form.path, limits: form.limits, action, acceptRequestKey, uploadStore,
     ...(form.multipart === undefined ? {} : { assertTransport: (request: Request) => assertMultipartTransport(request, form.multipart!) }),
-    read: (request, reportError) => readSchemaRequest(form, request, acceptRequestKey, uploadStore, reportError),
-    validateOutput: async (value, request) => {
+    read: (request: Request, reportError: (error: unknown) => void) => readSchemaRequest(form, request, acceptRequestKey, uploadStore, reportError),
+    validateOutput: async (value: InferStandardInput<Output>, request: Request): Promise<InferStandardOutput<Output>> => {
       const result = await validateStandard(form.output, value, { signal: request.signal, timeoutMs: form.validationTimeoutMs });
       if (result.issues !== undefined) throw new TypeError('public projection failed Standard Schema validation');
       return result.value;
     },
-    renderInvalid: (context) => renderSchemaFormErrors(form, context.rawValues, context.issues, context.csrfToken, errors, context.requestKey),
-  }, options);
+    renderInvalid: (context: BoundaryInvalidContext<object>) => renderSchemaFormErrors(form, context.rawValues, context.issues, context.csrfToken, errors, context.requestKey),
+  };
 }

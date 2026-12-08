@@ -31,6 +31,7 @@ export function bindContractAction(contract: DefinedFormContract, actionId: stri
   const form = bindTypedSchemaForm(wire, { input, output: schema, validationTimeoutMs });
   registerBoundAction(form, { formId, actionId, contractSha256, primary: actionId === contract.definition.primaryActionId,
     multiple: Object.keys(contract.actions).length > 1, formNoValidate: declaration.formNoValidate === true,
+    allowsAction: ({ id, path }) => Object.hasOwn(contract.actions, id) && contract.actions[id]!.wire.path === path,
   });
   return form;
 }
@@ -43,7 +44,7 @@ export function defineContractFormView(contract: DefinedFormContract, primary: D
   const additional = Object.values(contract.actions).filter(action => action.actionId !== selected.actionId);
   const view = defineNativeFormView(primary, {
     ...options, submitLabel: selected.declaration.label,
-    additionalActions: additional.map(({ wire: form, declaration }) => ({ form, label: declaration.label, formNoValidate: declaration.formNoValidate })),
+    additionalActions: additional.map(({ wire, declaration }) => ({ form: wire.definition, label: declaration.label, formNoValidate: declaration.formNoValidate })),
   });
   const native = Object.freeze({ ...view, hasAction(candidate: Parameters<typeof view.hasAction>[0]) {
     return view.hasAction(candidate) && boundAction(candidate)?.contractSha256 === contract.actions[candidate.id]?.contractSha256 && Object.hasOwn(contract.actions, candidate.id);

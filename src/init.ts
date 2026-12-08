@@ -280,14 +280,14 @@ const preview = bindTypedSchemaForm(wirePreview, { input, output });
 const STARTER_CONTRACT = defineFormContract({ format: FORM_CONTRACT_FORMAT, formId: 'greeting', primaryActionId: RICH_MANIFEST.id,
   fields: RICH_MANIFEST.fields, limits: { maxEntries: 32 }, actions: {
     [RICH_MANIFEST.id]: { path: RICH_MANIFEST.path, label: 'Send greeting', output: 'opaque' },
-    [RICH_PREVIEW.id]: { path: RICH_PREVIEW.path, label: 'Preview greeting', formNoValidate: true, output: 'opaque' },
+    [RICH_PREVIEW.id]: { path: RICH_MANIFEST.path, label: 'Preview greeting', formNoValidate: true, output: 'opaque' },
   },
   collections: { lines: { rowKey: 'key', minItems: 1, maxItems: 4, fields: {
     key: { type: 'string', required: true, minLength: 1, maxLength: 32 }, quantity: { type: 'integer', required: true, minimum: 1, maximum: 20 },
   } } },
 });
-const CONTRACT_LABELS = { ...RICH_LABELS, 'lines[0].quantity': { label: 'Line quantity' } };
-const STARTER_ROWS = { lines: [{ key: 'sample-line', value: { quantity: '2' } }] };
+const CONTRACT_LABELS = { ...RICH_LABELS, 'lines[0].quantity': { label: 'First line quantity' }, 'lines[1].quantity': { label: 'Second line quantity' } };
+const STARTER_ROWS = { lines: [{ key: 'sample-line', value: { quantity: '2' } }, { key: 'other-line', value: { quantity: '3' } }] };
 
 function starterContractSnapshot() {
   const identity = { '~standard': { version: 1 as const, vendor: 'starter-snapshot', validate: (value: unknown) => ({ value }) } };
@@ -298,7 +298,7 @@ function starterContractSnapshot() {
   return { binding, html: view.render('fixture-csrf', { state: createFormState({ quantity: '2' }, []) }) };
 }
 
-const CONTRACT_SETUP = `import { bindContractAction, createSchemaFormHandler, createFormState, defineContractFormView, type DefinedSchemaForm, type FormFields, type StandardSchemaV1 } from '@0disoft/typehtml';
+const CONTRACT_SETUP = `import { bindContractAction, createContractFormRouter, createFormState, defineContractFormView, type ContractRouteActionOptions, type StandardSchemaV1 } from '@0disoft/typehtml';
 import { formContract } from './generated/form-definition.ts';
 ${RICH_VALIDATORS}const form = bindContractAction(formContract, 'greeting.create', { input, output });
 const preview = bindContractAction(formContract, 'greeting.preview', { input, output });
@@ -337,7 +337,7 @@ import { form } from './generated/form-definition.ts';
 function starterApp(rich: boolean, withScenarios: boolean, withBrowser: boolean, canonical: boolean): string {
   const name = rich ? 'input.contact.name' : 'input.name';
   const invalid = rich ? '  errors: { view },' : '  invalid: ({ rawValues, issues, csrfToken }) => render(csrfToken, rawValues, issues),';
-  const handler = rich
+  const handler = canonical ? `const routeOptions = (isPreview: boolean): ContractRouteActionOptions<Greeting, Receipt, Session, Receipt & { internal: string }> => ({` : rich
     ? 'const forAction = (target: DefinedSchemaForm<FormFields, typeof input, typeof output>, isPreview: boolean) => createSchemaFormHandler(target, {'
     : 'const submit = createFormHandler(form, {';
   const setup = canonical ? CONTRACT_SETUP : rich && withScenarios ? RICH_SETUP.replace('defineNativeFormView,', 'defineNativeFormView, defineNativeFormActions,') + `export const nativeActions = defineNativeFormActions(form, {
@@ -374,15 +374,20 @@ function html(body: string, status = 200): Response {
 ${rich ? richRender(withScenarios, withBrowser, canonical) : PLAIN_RENDER}
 
 ${handler}
-  allowedOrigins: [${withBrowser ? 'appOrigin' : 'origin'}],
+${canonical ? '' : `  allowedOrigins: [${withBrowser ? 'appOrigin' : 'origin'}],
   authenticate: (request) => sessionFor(request),
-  csrfToken: ({ principal }) => principal.csrfToken,
+  csrfToken: ({ principal }) => principal.csrfToken,`}
   authorize: () => true, // This local example is an anonymous public form, not user authentication.
   execute: ({ input }) => ({ message: 'Hello ' + ${name} + '! Quantity: ' + input.quantity, internal: 'not public' }),
   project: (result) => ({ message: result.message }),
   success: (output) => ({ location: '/thanks?message=' + encodeURIComponent(output.message)${rich ? " + (isPreview ? '&preview=1' : '')" : ''} }),
 ${invalid}${withBrowser ? `\n  structuredSubmission: { fields: ['contact.name', 'quantity'${canonical ? ", 'lines[].quantity'" : ''}], values: ['contact.name', 'quantity'${canonical ? ", 'lines[].quantity'" : ''}] },` : ''}
-});${rich ? '\nconst submit = forAction(form, false);\nconst submitPreview = forAction(preview, true);' : ''}
+});${canonical ? `
+const submit = createContractFormRouter(formContract, {
+  allowedOrigins: [${withBrowser ? 'appOrigin' : 'origin'}], authenticate: sessionFor, csrfToken: ({ principal }) => principal.csrfToken,
+}, action => ({
+  'greeting.create': action(form, routeOptions(false)), 'greeting.preview': action(preview, routeOptions(true)),
+}));` : rich ? '\nconst submit = forAction(form, false);\nconst submitPreview = forAction(preview, true);' : ''}
 
 return async (request: Request): Promise<Response> => {
   const url = new URL(request.url);${withBrowser ? `
@@ -403,7 +408,7 @@ return async (request: Request): Promise<Response> => {
     response.headers.set('Set-Cookie', 'typehtml_session=' + session.id + '; Path=/; HttpOnly; SameSite=Strict' + (new URL(${withBrowser ? 'appOrigin' : 'origin'}).protocol === 'https:' ? '; Secure' : ''));
     return response;
   }
-  if (url.pathname === form.path) return submit(request);${rich ? '\n  if (url.pathname === preview.path) return submitPreview(request);' : ''}
+  if (url.pathname === form.path) return submit(request);${rich && !canonical ? '\n  if (url.pathname === preview.path) return submitPreview(request);' : ''}
   if (request.method === 'GET' && url.pathname === '/thanks') {
     if (sessionFor(request) === null) return html('<h1>Session expired</h1>', 401);
     const message = (url.searchParams.get('message') ?? '').slice(0, 200);
