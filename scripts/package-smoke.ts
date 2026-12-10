@@ -121,6 +121,11 @@ async function consumer(directory: string, manager: 'npm' | 'bun'): Promise<void
   expect(JSON.parse(await run(`${manager} Node reference rejection`, [node!, 'reference.mjs'], directory)).unsupported === true, `${manager}: Node reference did not reject`);
   expect(JSON.parse(await run(`${manager} Bun reference example`, [bun, 'reference.mjs'], directory)).intents === 0, `${manager}: Bun reference could not create a memory store`);
   checks.push(`${manager}: Bun-only reference boundary and bundled contract`);
+  const sqliteActionProbe = 'sqlite-atomic-action.mjs';
+  await writeFile(join(directory, sqliteActionProbe), await readFile(join(root, 'scripts/probes', sqliteActionProbe), 'utf8'));
+  expect(JSON.parse(await run(`${manager} Bun SQLite action`, [bun, sqliteActionProbe], directory)).passed === true,
+    `${manager}: installed SQLite atomic action did not pass its checks`);
+  checks.push(`${manager}/bun: SQLite atomic route rollback, concurrent replay, reconnect and current authorization`);
   await writeFile(join(directory, 'inference.ts'), TYPE_PROBE);
   await writeFile(join(directory, 'tsconfig.json'), JSON.stringify({ compilerOptions: {
     strict: true, noEmit: true, skipLibCheck: false, allowImportingTsExtensions: false,
