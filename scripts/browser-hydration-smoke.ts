@@ -130,7 +130,8 @@ export function applyUncontrolled(form, values) {
 `;
 const REACT_APP = String.raw`
 import React from 'react';
-import {captureFormFeedback,createReactSubmissionHook,submitNativeForm,toReactFieldProps} from '@0disoft/typehtml/adapters/react';
+import {flushSync} from 'react-dom';
+import {createReactSubmissionHook,submitFormWithFeedback,toReactFieldProps} from '@0disoft/typehtml/adapters/react';
 import {applyUncontrolled,prepareControlledName} from './apply-recovery.mjs';
 const useSubmission=createReactSubmissionHook(React);
 export function App({markup,structured=false}) {
@@ -141,7 +142,6 @@ export function App({markup,structured=false}) {
   const owned=structured?prepareControlledName(markup):undefined;
   React.useEffect(()=>{window.qa={...task, framework:'react'};window.ready=true;return()=>{window.disposed=true;};},[task.state]);
   const start=()=>task.run(({signal})=>new Promise((resolve)=>{window.resolveTask=resolve;window.lastSignal=signal;})).catch(()=>{});
-  React.useEffect(()=>{invalid?.recovery.focusSummary(scope.current);},[invalid]);
   return React.createElement('main',null,
     React.createElement('h1',null,'React native form'),
     React.createElement('label',null,'React props field',React.createElement('input',toReactFieldProps({name:'react-props',value:'Ada',maxlength:80}))),
@@ -154,15 +154,20 @@ export function App({markup,structured=false}) {
         onChange:e=>setName(e.currentTarget.value),'aria-invalid':invalid?.plan.fields.some(field=>field.controlIds.includes('structured-name'))||undefined}),
       React.createElement('div',{dangerouslySetInnerHTML:{__html:owned?.markup??markup},onSubmit:e=>{
       if(structured){
-        const form=e.target;
-        const recovery=captureFormFeedback(form,{rowKeys:{items:'rowId'}});
-        const sent=submitNativeForm(e.nativeEvent,task,{allowAction:url=>!url.endsWith('/fallback')});
+        const sent=submitFormWithFeedback(e.nativeEvent,task,{
+          allowAction:url=>!url.endsWith('/fallback'), rowKeys:{items:'rowId'}, summaryRoot:scope.current,
+          async apply(plan,{form,signal}){
+            signal.throwIfAborted();
+            applyUncontrolled(form,plan.values);
+            flushSync(()=>{
+              if(plan.values.name!==undefined)setName(plan.values.name);
+              setInvalid({plan});
+            });
+            if(window.afterFeedbackCommit)await window.afterFeedbackCommit();
+          },
+        });
         void sent?.then(result=>{
-          if(result.status==='success'){window.location.assign(result.location);return;}
-          const plan=recovery.plan(result.state);
-          if(plan.values.name!==undefined)setName(plan.values.name);
-          applyUncontrolled(form,plan.values);
-          setInvalid({recovery,plan});
+          if(result.status==='success')window.location.assign(result.location);
         }).catch(()=>{});
         return;
       }
@@ -189,7 +194,7 @@ const SVELTE_APP = String.raw`
 <script>
 import {onMount,onDestroy,tick} from 'svelte';
 import {writable} from 'svelte/store';
-import {captureFormFeedback,connectSvelteSubmission,submitNativeForm} from '@0disoft/typehtml/adapters/svelte';
+import {connectSvelteSubmission,submitFormWithFeedback} from '@0disoft/typehtml/adapters/svelte';
 import {applyUncontrolled,prepareControlledName} from './apply-recovery.mjs';
 export let markup;
 export let structured=false;
@@ -204,16 +209,19 @@ let name='Ada';
 $: owned=structured?prepareControlledName(markup):undefined;
 function submit(e){
   if(structured){
-    const form=e.target;
-    const recovery=captureFormFeedback(form,{rowKeys:{items:'rowId'}});
-    const sent=submitNativeForm(e,task,{allowAction:url=>!url.endsWith('/fallback')});
-    void sent?.then(async result=>{
-      if(result.status==='success'){window.location.assign(result.location);return;}
-      invalid=recovery.plan(result.state);
-      if(invalid.values.name!==undefined)name=invalid.values.name;
-      applyUncontrolled(form,invalid.values);
-      await tick();
-      recovery.focusSummary(scope);
+    const sent=submitFormWithFeedback(e,task,{
+      allowAction:url=>!url.endsWith('/fallback'), rowKeys:{items:'rowId'}, summaryRoot:scope,
+      async apply(plan,{form,signal}){
+        signal.throwIfAborted();
+        invalid=plan;
+        if(plan.values.name!==undefined)name=plan.values.name;
+        applyUncontrolled(form,plan.values);
+        await tick();
+        if(window.afterFeedbackCommit)await window.afterFeedbackCommit();
+      },
+    });
+    void sent?.then(result=>{
+      if(result.status==='success')window.location.assign(result.location);
     }).catch(()=>{});
     return;
   }

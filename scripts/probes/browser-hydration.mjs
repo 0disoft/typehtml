@@ -376,6 +376,7 @@ async function verifyStructuredSubmission(browser, origin, engine) {
     const issues=[];
     if(value.name.trim().length<2)issues.push({path:['name'],message:'Internal validator diagnostic'});
     if(value.items?.[0]?.title==='X')issues.push({path:['items',0,'title'],message:'Internal row diagnostic'});
+    if(value.items?.[1]?.title==='Y')issues.push({path:['items',1,'title'],message:'Internal removed row diagnostic'});
     return issues.length===0?{value}:{issues};
   }}};
   const output={'~standard':{version:1,vendor:'browser-fixture',validate:value=>({value})}};
@@ -391,7 +392,7 @@ async function verifyStructuredSubmission(browser, origin, engine) {
     if(action!=='rows')forms.set(action,form);
     const handler=createSchemaFormHandler(form,{
       allowedOrigins:[origin],authenticate:()=>({id:'fixture'}),csrfToken:()=>'structured-token',authorize:()=>true,
-      structuredSubmission:{fields:['name','items[0].title'],values:['name','colors','notes','items[0].title','items[1].title'],messages:{SCHEMA:'Enter two characters'}},
+      structuredSubmission:{fields:['name','items[0].title','items[1].title'],values:['name','colors','notes','items[0].title','items[1].title'],messages:{SCHEMA:'Enter two characters'}},
       invalid:({rawValues})=>`<!doctype html><meta charset="utf-8"><section data-typehtml-error-summary tabindex="-1" autofocus><a href="#structured-name">Enter two characters</a></section>${(action==='rows'?props.structuredRows:props.structured).replace('value="Ada"',()=>`value="${escapeHtml(rawValues.name)}"`)}`,
       async execute({input}){
         if(input.name==='Fail fixture')throw new FormHttpError(409,'FIXTURE_CONFLICT');
@@ -539,6 +540,7 @@ async function verifyStructuredSubmission(browser, origin, engine) {
         const firstItem=page.getByRole('textbox',{name:'First item'});
         const secondItem=page.getByRole('textbox',{name:'Second item'});
         await firstItem.fill('X');
+        await secondItem.fill('Y');
         const invalid=reply('rows');
         const started=page.waitForRequest(request=>request.url()===`${origin}/structured/rows`&&
           request.headers().accept===STRUCTURED_SUBMISSION_MEDIA_TYPE);
@@ -551,7 +553,8 @@ async function verifyStructuredSubmission(browser, origin, engine) {
           await firstItem.evaluate(input=>{
             const form=input.form;
             form.elements.namedItem('items[0].rowId').value='milk';
-            form.elements.namedItem('items[1].rowId').value='tea';
+            form.elements.namedItem('items[1].rowId').remove();
+            form.elements.namedItem('items[1].title').closest('label').remove();
           });
         } finally {release();gate=undefined;}
         assert.equal((await invalid).status(),422);
@@ -559,10 +562,30 @@ async function verifyStructuredSubmission(browser, origin, engine) {
         assert.equal(await name.inputValue(),'Newer edit');
         assert.equal(await name.getAttribute('aria-invalid'),null);
         assert.equal(await firstItem.inputValue(),'X');
-        assert.equal(await secondItem.inputValue(),'Milk');
+        assert.equal(await secondItem.count(),0);
         assert.equal(await summary.locator('[data-error-field]').count(),0);
-        assert.equal(await summary.getByText('Enter two characters',{exact:true}).count(),2);
+        assert.equal(await summary.getByText('Enter two characters',{exact:true}).count(),3);
         assert.deepEqual(new Set((await summary.getAttribute('data-restored-fields')).split(' ')),new Set(['notes']));
+
+        await open();
+        await name.fill('A');
+        await page.evaluate(() => {
+          window.afterFeedbackCommit=()=>new Promise(resolve=>{window.releaseFeedback=resolve;});
+        });
+        const cancelled=reply('save');
+        await save.click();
+        assert.equal((await cancelled).status(),422);
+        await page.waitForFunction(()=>typeof window.releaseFeedback==='function');
+        assert.equal(await summary.count(),1);
+        assert.equal(await summary.evaluate(element=>element===document.activeElement),false);
+        await save.click();
+        await page.getByRole('button',{name:'Cancel task',exact:true}).click();
+        await page.waitForFunction(()=>document.getElementById('status').textContent==='cancelled');
+        assert.equal(await page.evaluate(async()=>{
+          window.releaseFeedback();
+          await new Promise(resolve=>requestAnimationFrame(resolve));
+          return document.activeElement?.matches('[data-recovery-scope] [data-typehtml-error-summary]');
+        }),false);
 
         await open();
         await name.fill('Fail fixture');
@@ -570,7 +593,7 @@ async function verifyStructuredSubmission(browser, origin, engine) {
         await page.getByRole('button',{name:'Save',exact:true}).click();
         assert.equal((await rejected).status(),409);
         await page.waitForFunction(()=>document.getElementById('status').textContent==='error');
-        assert.equal(attempts.length,start+6);
+        assert.equal(attempts.length,start+7);
         await name.fill('Ada');
         const fallback=reply('fallback');
         await page.getByRole('button',{name:'Native fallback',exact:true}).click();
@@ -598,12 +621,13 @@ async function verifyStructuredSubmission(browser, origin, engine) {
         ['/structured/save',javascript,'application/x-www-form-urlencoded'],['/structured/save',javascript,'application/x-www-form-urlencoded'],
         ['/structured/preview',javascript,'multipart/form-data'],['/structured/preview',javascript,'multipart/form-data'],...(javascript?[
           ['/structured/rows',true,'application/x-www-form-urlencoded'],['/structured/save',true,'application/x-www-form-urlencoded'],
+          ['/structured/save',true,'application/x-www-form-urlencoded'],
           ['/structured/fallback',false,'application/x-www-form-urlencoded'],['/structured/preview',false,'multipart/form-data'],
         ]:[]),
       ]);
       checks.push({framework,structuredSubmission:true,javascript,primary:true,secondaryMultipart:true,restored422:true,summaryFocus:true,
         ...(javascript?{duplicateBlocked:true,unexpectedStatusNotReplayed:true,nativeFallback:true,silentSubmitterFallback:true,
-          pendingEditsPreserved:true,reorderedRowErrorsUnlinked:true,scopedSummaryFocus:true}:{})});
+          pendingEditsPreserved:true,reorderedRowErrorsUnlinked:true,removedRowUnlinked:true,cancelledCommitNotFocused:true,scopedSummaryFocus:true}:{})});
     } finally {await page.close();}
   }
   checks.push(await verifyPairedEvidence(origin,forms,pairs,engine));
