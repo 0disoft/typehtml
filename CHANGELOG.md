@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.11.0 — Coordinated browser submission and feedback
+
+- Use `submitFormWithFeedback` from the browser, React, or Svelte entry point
+  to capture the submitted controls, recover a structured 422 and focus the
+  summary after the host commits it. Cancellation suppresses late focus.
+- Browser starters use the shared DOM feedback helper. Existing submission
+  and feedback helpers and native fallback remain available.
+
 ## 1.10.0 — Atomic SQLite action registration
 
 - Register a canonical router action with `registerSqliteAtomicAction` on Bun.
