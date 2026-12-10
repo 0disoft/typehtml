@@ -2,6 +2,7 @@ export { createContractActionResolver, submitNativeForm, sendStructuredSubmissio
 export { captureFormRecovery, type FormRecovery, type FormRecoveryOptions } from './form/browser-recovery.ts';
 export { createNativeFormFeedback, type NativeFormFeedbackOptions } from './form/browser-feedback.ts';
 export { captureFormFeedback, type FormFeedbackPlan, type FormFeedbackField, type FormFeedbackSummaryItem, type FormFeedbackRecovery } from './form/feedback-plan.ts';
+export { submitFormWithFeedback, type FormFeedbackSubmissionOptions } from './form/feedback-submission.ts';
 export { focusNativeErrorSummary } from './form/focus.ts';
 export { createSubmissionTask, type SubmissionTask } from './form/submission.ts';
 export { STRUCTURED_SUBMISSION_MEDIA_TYPE, CONTRACT_SUBMISSION_MEDIA_TYPE, type StructuredSubmissionResult } from './form/submission-response.ts';

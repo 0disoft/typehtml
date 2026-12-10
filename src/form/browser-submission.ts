@@ -104,6 +104,14 @@ function supportsSubmitter(FormDataConstructor: typeof FormData): boolean {
 export function submitNativeForm(event: SubmitEvent, task: Pick<SubmissionTask<StructuredSubmissionResult>, 'run'>,
   options: BrowserSubmissionOptions = {},
 ): Promise<StructuredSubmissionResult> | undefined {
+  return submitPreparedNativeForm(event, task, options);
+}
+
+type SubmissionFeedback = (result: StructuredSubmissionResult, signal: AbortSignal) => void | Promise<void>;
+
+export function submitPreparedNativeForm(event: SubmitEvent, task: Pick<SubmissionTask<StructuredSubmissionResult>, 'run'>,
+  options: BrowserSubmissionOptions, prepare?: (form: HTMLFormElement) => SubmissionFeedback,
+): Promise<StructuredSubmissionResult> | undefined {
   const form = event.target;
   if (event.defaultPrevented || !event.cancelable || !(form instanceof HTMLFormElement)) return;
   if (pendingForms.has(form)) { event.preventDefault(); return; }
@@ -119,7 +127,9 @@ export function submitNativeForm(event: SubmitEvent, task: Pick<SubmissionTask<S
 
   pendingForms.add(form);
   let body: FormData | URLSearchParams;
+  let feedback: SubmissionFeedback | undefined;
   try {
+    feedback = prepare?.(form);
     const data = submitter === null ? new FormDataConstructor(form) : new FormDataConstructor(form, submitter);
     body = target.multipart ? data : urlEncoded(data);
   } catch {
@@ -132,7 +142,13 @@ export function submitNativeForm(event: SubmitEvent, task: Pick<SubmissionTask<S
       return await task.run(async ({ signal }) => {
         const request = new Request(target.url, { method: 'POST', body, signal, credentials: 'same-origin', mode: 'same-origin',
           redirect: 'error', headers: { Accept: action === undefined ? STRUCTURED_SUBMISSION_MEDIA_TYPE : CONTRACT_SUBMISSION_MEDIA_TYPE } });
-        return sendStructuredSubmission(request, { fetch: options.fetch, failureDetails: options.failureDetails, action });
+        const response = sendStructuredSubmission(request, { fetch: options.fetch, failureDetails: options.failureDetails, action });
+        if (feedback === undefined) return response;
+        const result = await response;
+        signal.throwIfAborted();
+        await feedback(result, signal);
+        signal.throwIfAborted();
+        return result;
       });
     } finally { pendingForms.delete(form); }
   })();

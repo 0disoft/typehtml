@@ -36,7 +36,48 @@ Use `data-typehtml-field-error` on server-rendered field feedback with matching
 controls and choice groups retain their values; custom normalization for those
 controls can use the lower-level recovery API.
 
-Use `captureFormFeedback` for host-rendered feedback, including controlled
+### Submit and commit host-rendered feedback
+
+Use `submitFormWithFeedback` from the browser, React, or Svelte entry point
+to connect the selected action to the host's 422 renderer. Call it
+synchronously from the submit listener. Pass the existing submission task
+from `createSubmissionTask`, the React hook, or the Svelte store adapter.
+
+```ts
+const sent = submitFormWithFeedback(event, task, {
+  resolveAction,
+  rowKeys: { items: 'rowId' },
+  summaryRoot: scope,
+  async apply(plan, { signal }) {
+    signal.throwIfAborted();
+    applyValuePatch(plan.values);
+    renderFeedback(plan.fields, plan.summary.items);
+    await afterRender();
+  },
+});
+if (sent) {
+  void sent.then(result => {
+    if (result.status === 'success') location.assign(result.location);
+  }, showSubmissionError);
+}
+```
+
+`applyValuePatch` and `renderFeedback` belong to the application. Apply the
+patch when the callback starts so it reflects the same controls the planner
+just inspected. Finish the callback after the framework commits the
+`data-typehtml-error-summary` element. Use Svelte's `tick()` or a React
+commit acknowledgement such as a layout effect. A synchronous React commit
+with `flushSync` also works. Scope the summary to the form or to a wrapper
+that owns that one form. Use `focus: false` if the host manages focus.
+
+The submission stays pending through the callback. Duplicate activations
+of that form are suppressed. Cancellation aborts the task and skips focus
+after a late render. The callback receives the same signal so it can guard
+its own async work. Unsupported activations still submit natively. The
+original result and transport errors remain available to the caller.
+
+Use `captureFormFeedback` for a host that needs to sequence those steps
+directly, including controlled
 React and Svelte inputs. It is exported by `/browser`, `/adapters/react`, and
 `/adapters/svelte`. Capture before submitting and compute the plan immediately
 before applying the response. It contains a scalar value patch, field messages
