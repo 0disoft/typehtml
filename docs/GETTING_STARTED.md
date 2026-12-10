@@ -135,7 +135,33 @@ deliberately when accepting wire changes. The verify command never rewrites the
 baselines or regenerates stale output. Commit updated generated artifacts before
 running the verification gate on a clean CI checkout.
 
-### Enable optional browser submission
+## Verify a canonical starter in-process
+
+Add `--profile contract --with-verify` to scaffold a single-declaration form
+with `verify:fast`.
+
+```sh
+npx --yes --package=@0disoft/typehtml typehtml init ./my-app --profile contract --with-verify --runtime node --package-manager npm
+cd my-app
+npm install
+npm run generate
+npm run verify:fast
+```
+
+For Bun, select `--runtime bun --package-manager bun` and use `bun install`,
+`bun run generate`, and `bun run verify:fast`. The check verifies generated
+files and TypeScript, then exercises both native actions through the app
+handler. Each action must render an initial 200, return an HTML 422 for
+invalid data, and return its own corrected 303 redirect. Doctor checks the
+captured HTML against the declaration. The command needs no browser or
+listening server and removes its temporary redacted captures.
+
+Add `--with-browser` alongside `--with-verify` to also scaffold Playwright
+checks for native and enhanced submissions in Chromium, Firefox, and WebKit.
+After `npm run install:browser`, run `npm run verify:browser` to produce
+browser evidence for the `typehtml-verify/4` gate.
+
+## Enable browser submission in a rich starter
 
 Add `--with-browser` to a rich starter to enable JavaScript submission for
 both the primary and preview buttons. The generated form also submits with

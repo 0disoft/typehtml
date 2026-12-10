@@ -435,6 +435,46 @@ async function starter(directory: string, installedCli: string, runtime: 'node' 
   if (captured !== undefined) await checkCapturedStarter(directory, cli, runtime, origin, captured.initial, captured.invalid);
 }
 
+async function checkCanonicalFastStarter(directory: string, installedCli: string, runtime: 'node' | 'bun'): Promise<void> {
+  const manager = runtime === 'node' ? 'npm' : 'bun';
+  const command = manager === 'npm' ? npm : [bun];
+  const created = JSON.parse(await run('installed CLI canonical init', [node!, installedCli, 'init', directory,
+    '--profile', 'contract', '--with-verify', '--runtime', runtime, '--package-manager', manager, '--package-source', artifact], dirname(directory)));
+  expect(created.status === 'created', 'installed init did not create the canonical starter');
+  await run(`canonical starter ${manager} install`, [...command, 'install', '--ignore-scripts',
+    ...(manager === 'npm' ? ['--no-audit', '--no-fund'] : [])], directory, 300_000);
+  const modules = await readdir(join(directory, 'node_modules'));
+  expect(!modules.includes('playwright') && !modules.includes('esbuild'), 'browser dependencies were installed for verify:fast');
+  await run('canonical starter generate', [...command, 'run', 'generate'], directory);
+  const verify = [...command, 'run', 'verify:fast'];
+  const output = await run('canonical starter verify:fast', verify, directory);
+  const line = output.split(/\r?\n/).find(item => item.startsWith('{"format":"typehtml-submission-fixture/3"'));
+  expect(line, 'verify:fast did not emit a submission report');
+  const report = JSON.parse(line);
+  expect(report.status === 'passed' && report.scenarios.length === 2 &&
+    report.scenarios[0]?.id === 'send-greeting' && report.scenarios[1]?.id === 'preview-greeting', 'verify:fast did not exercise both canonical actions');
+  for (const scenario of report.scenarios) {
+    expect(scenario.status === 'passed' && scenario.steps.map((step: { httpStatus: number }) => step.httpStatus).join(',') === '200,422,303',
+      `verify:fast missed the expected responses for ${scenario.id}`);
+  }
+
+  const generatedPath = join(directory, 'generated/form-definition.ts');
+  const stale = await readFile(generatedPath, 'utf8') + '\n// stale\n';
+  await writeFile(generatedPath, stale);
+  await run('canonical verify:fast rejects stale generation', verify, directory, 90_000, 1);
+  expect(await readFile(generatedPath, 'utf8') === stale, 'verify:fast rewrote stale generated output');
+  await run('canonical starter restore generation', [...command, 'run', 'generate'], directory);
+
+  const appPath = join(directory, 'app.ts');
+  const app = await readFile(appPath, 'utf8');
+  const altered = app.replace(" + (isPreview ? '&preview=1' : '')", '');
+  expect(app !== altered, 'canonical preview regression probe did not change the app');
+  await writeFile(appPath, altered);
+  await run('canonical verify:fast rejects the wrong preview redirect', verify, directory, 90_000, 1);
+  expect(!(await readdir(directory)).some(name => name.startsWith('.typehtml-verify-')), 'verify:fast left temporary evidence behind');
+  checks.push(`standalone canonical ${runtime} verify:fast: both native actions, Doctor coverage, stale output and redirect regression`);
+}
+
 async function cleanup(directory: string, parent: string): Promise<void> {
   const candidate = resolve(directory);
   const same = (a: string, b: string) => process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
@@ -467,6 +507,7 @@ async function main(): Promise<void> {
     await consumer(join(fixture, 'bun-consumer'), 'bun');
     for (const runtime of ['bun', 'node'] as const) await starter(join(fixture, `${runtime} starter app`), join(npmConsumer, 'node_modules/@0disoft/typehtml/dist/cli.js'), runtime);
     for (const runtime of ['bun', 'node'] as const) await starter(join(fixture, `${runtime} rich starter`), join(npmConsumer, 'node_modules/@0disoft/typehtml/dist/cli.js'), runtime, 'rich');
+    for (const runtime of ['bun', 'node'] as const) await checkCanonicalFastStarter(join(fixture, `${runtime} canonical starter`), join(npmConsumer, 'node_modules/@0disoft/typehtml/dist/cli.js'), runtime);
     expect(hash(await readFile(artifact)) === artifactSha256, 'tarball changed while package smoke was running');
   } catch (error) {
     failure = error;

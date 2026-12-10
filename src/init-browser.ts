@@ -1,5 +1,5 @@
 import type { StarterRuntime } from './init.ts';
-import { NAMED_ACTIONS } from './init-verify.ts';
+import { CONTRACT_STARTER_SCENARIOS, NAMED_ACTIONS } from './init-verify.ts';
 
 export function starterBrowserFiles(runtime: StarterRuntime, canonical = false) {
   const client = canonical ? CLIENT.replace('import { captureFormRecovery', 'import { createContractActionResolver, captureFormRecovery')
@@ -88,10 +88,7 @@ if (scope && form) {
 const CONTRACT_SCENARIOS = `const paired = defineContractBrowserVerification(formContract, {
   source: 'form.json', outDir: 'generated', baseline: 'baselines/form.json',
   requiredEngines: ['chromium', 'firefox', 'webkit'], stableIds: true,
-  scenarios: [
-    { id: 'send-greeting', actionId: 'greeting.create', location: '/thanks?message=' + encodeURIComponent('Hello Fixture! Quantity: 2') },
-    { id: 'preview-greeting', actionId: 'greeting.preview', location: '/thanks?message=' + encodeURIComponent('Hello Fixture! Quantity: 2') + '&preview=1' },
-  ],
+  scenarios: ${CONTRACT_STARTER_SCENARIOS},
 });`;
 
 const CONTRACT_REDIRECTS = `const redirectHeaders = ['location', 'typehtml-form', 'typehtml-action', 'typehtml-contract'] as const;

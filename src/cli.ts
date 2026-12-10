@@ -6,7 +6,7 @@ import { formatDoctorReport, type DoctorOutputFormat } from './doctor/format.ts'
 const HELP = `TypeHTML ${VERSION}
 
 Usage:
-  typehtml init <directory> [--profile plain|rich|contract] [--with-verify|--with-scenarios|--with-browser] [--runtime bun|node] [--package-manager bun|npm] [--package-source <local.tgz>]
+  typehtml init <directory> [--profile plain|rich|contract] [--with-verify] [--with-scenarios] [--with-browser] [--runtime bun|node] [--package-manager bun|npm] [--package-source <local.tgz>]
   typehtml doctor --config <file> [--format json|text|sarif|json-v2] [--watch]
   typehtml capture --config <file> --out-dir <new-directory>
   typehtml catalog --config <file> --out-dir <new-directory>
@@ -23,7 +23,7 @@ Usage:
 
 The CLI runs on Node.js 22+ or Bun 1.4+. Select the starter server with --runtime bun|node.
 init writes files only; it does not install dependencies or start a server.
---with-verify adds an in-process verification example to the rich starter.
+--with-verify adds an in-process verification command to rich and contract starters.
 --with-scenarios adds named primary and secondary submission scenarios to the rich starter.
 --with-browser adds JavaScript submission and paired browser verification to rich and contract starters.
 `;

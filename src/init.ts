@@ -6,7 +6,7 @@ import { defineNativeFormActions } from './form/native-actions.ts';
 import { defineNativeFormView } from './form/native-view.ts';
 import { createFormState } from './form/state.ts';
 import { defineWireForm, WIRE_FORM_FORMAT } from './form/wire-manifest.ts';
-import { starterVerifyScript } from './init-verify.ts';
+import { starterCanonicalVerifyScript, starterVerifyScript } from './init-verify.ts';
 import { starterBrowserFiles, starterBrowserReadme } from './init-browser.ts';
 import { bindContractAction, defineContractFormView } from './form/bind-contract.ts';
 import { defineFormContract, FORM_CONTRACT_FORMAT } from './form/contract.ts';
@@ -48,10 +48,10 @@ export async function initProject(options: InitOptions): Promise<InitResult> {
   const withBrowser = options.withBrowser === true;
   const canonical = options.profile === 'contract';
   if (withBrowser && options.profile !== 'rich' && !canonical) throw new TypeError('--with-browser requires --profile rich or contract');
-  if (canonical && (options.withScenarios === true || options.withVerify === true)) throw new TypeError('the contract profile uses --with-browser for verification');
   const withScenarios = withBrowser && !canonical || options.withScenarios === true;
   const withVerify = withScenarios || options.withVerify === true;
-  if (withVerify && options.profile !== 'rich') throw new TypeError(withScenarios ? '--with-scenarios requires --profile rich' : '--with-verify requires --profile rich');
+  if (withScenarios && options.profile !== 'rich') throw new TypeError('--with-scenarios requires --profile rich');
+  if (withVerify && options.profile !== 'rich' && !canonical) throw new TypeError('--with-verify requires --profile rich or contract');
   let existed = false;
   try {
     const info = await lstat(directory);
@@ -94,8 +94,8 @@ export async function initProject(options: InitOptions): Promise<InitResult> {
   return {
     format: 'typehtml-init/1', status: 'created', directory, files: Object.keys(files),
     runtime: runtime === 'bun' ? 'Bun >=1.4.0' : 'Node.js >=22.0.0', packageManager,
-    nextCommands: [[packageManager, 'install'], [packageManager, 'run', 'generate'], [packageManager, 'run', 'check'],
-      ...(withVerify ? [[packageManager, 'run', 'verify']] : []),
+    nextCommands: [[packageManager, 'install'], [packageManager, 'run', 'generate'], [packageManager, 'run', canonical && withVerify ? 'verify:fast' : 'check'],
+      ...(withVerify && !canonical ? [[packageManager, 'run', 'verify']] : []),
       ...(withBrowser ? [[packageManager, 'run', 'install:browser'], [packageManager, 'run', 'verify:browser']] : []), [packageManager, 'run', 'dev']],
   };
 }
@@ -148,7 +148,10 @@ function starterFiles(directory: string, packageManager: PackageManager, runtime
     typecheck: 'tsc --noEmit',
     doctor: 'typehtml doctor --config doctor.config.json',
     check: `${run} generate:check && ${run} typecheck && ${run} doctor`,
-    ...(withVerify ? { verify: runtime === 'bun' ? 'bun verify.ts' : 'tsc && node build/verify.js' } : {}),
+    ...(withVerify && canonical ? {
+      'verify:fast': `${run} generate:check && ${runtime === 'bun' ? 'tsc --noEmit && bun verify-fast.ts' : 'tsc && node build/verify-fast.js'}`,
+    } : {}),
+    ...(withVerify && !canonical ? { verify: runtime === 'bun' ? 'bun verify.ts' : 'tsc && node build/verify.js' } : {}),
     ...(withBrowser ? {
       'build:client': 'esbuild client.ts --bundle --platform=browser --format=esm --outfile=public/client.js',
       'install:browser': canonical ? 'playwright install chromium firefox webkit' : 'playwright install chromium',
@@ -170,7 +173,7 @@ function starterFiles(directory: string, packageManager: PackageManager, runtime
       moduleResolution: runtime === 'bun' ? 'bundler' : 'NodeNext',
       lib: ['ES2022', 'DOM', 'DOM.Iterable'], types: [runtime === 'bun' ? 'bun' : 'node'], strict: true, skipLibCheck: true,
       ...(runtime === 'bun' ? { noEmit: true, allowImportingTsExtensions: true } : { outDir: 'build', rootDir: '.', rewriteRelativeImportExtensions: true }),
-    }, include: ['server.ts', 'app.ts', 'generated/**/*.ts', ...(rich && !canonical ? ['generated-preview/**/*.ts'] : []), ...(withVerify ? ['verify.ts'] : []),
+    }, include: ['server.ts', 'app.ts', 'generated/**/*.ts', ...(rich && !canonical ? ['generated-preview/**/*.ts'] : []), ...(withVerify ? [canonical ? 'verify-fast.ts' : 'verify.ts'] : []),
       ...(withBrowser ? ['client.ts', 'verify-browser.ts'] : [])] }),
     'form.json': json(canonical ? STARTER_CONTRACT.definition : rich ? RICH_MANIFEST : { format: 'typehtml-form/1', id: 'greeting.create', path: '/greet', input: {
       type: 'object', additionalProperties: false, required: ['name', 'quantity'], properties: {
@@ -179,7 +182,8 @@ function starterFiles(directory: string, packageManager: PackageManager, runtime
     }, output: { type: 'object', additionalProperties: false, required: ['message'], properties: { message: { type: 'string', minLength: 1, maxLength: 200 } } } }),
     ...(rich && !canonical ? { 'preview.form.json': json(RICH_PREVIEW) } : {}),
     ...(canonical && withBrowser ? { 'baselines/form.json': json(STARTER_CONTRACT.definition) } : {}),
-    ...(withVerify ? {
+    ...(withVerify && canonical ? { 'verify-fast.ts': starterCanonicalVerifyScript(runtime) } : {}),
+    ...(withVerify && !canonical ? {
       'baselines/form.json': json(RICH_MANIFEST),
       'baselines/preview.form.json': json(RICH_PREVIEW),
       'verify.ts': starterVerifyScript(runtime, withScenarios),
@@ -204,9 +208,20 @@ function starterFiles(directory: string, packageManager: PackageManager, runtime
     ...(withBrowser ? starterBrowserFiles(runtime, canonical) : {}),
     '.gitignore': 'node_modules/\nbuild/\n.env\n.env.*\n.DS_Store\n' + (withVerify ? '.typehtml-verify-*/\n' : '') +
       (withBrowser ? '.typehtml-browser-*/\npublic/client.js\n' : ''),
-    'README.md': `# ${name}\n\nA native HTML form using TypeHTML. ${runtime === 'bun' ? 'Bun 1.4+' : 'Node.js 22+'} runs the server; ${packageManager} installs dependencies and runs the scripts.\n\n\`\`\`sh\n${packageManager} install\n${packageManager} run generate\n${packageManager} run check\n${packageManager} run dev\n\`\`\`\n\nOpen http://127.0.0.1:3000/. Set PORT and ALLOWED_ORIGIN together when changing the local address.\n\n${canonical ? 'Edit form.json to change either action, the shared fields, or the line collection. The native form and Doctor projections use the same declaration. Keep index.html in sync with the rendered form. Use synthetic opaque keys for the line rows in verification.' : rich ? 'Edit form.json and preview.form.json together for shared wire fields. Edit app.ts for Standard Schema validation. Run generate after wire changes and keep the index.html snapshot up to date for Doctor. Click Preview greeting with a whitespace-only name to see the same page with an HTML 422 error and both submit buttons. Follow the error link, correct the name, and submit again. Doctor checks the declared wire format and snapshot structure.' : 'Edit form.json as the single source of input/output constraints. Run generate after schema changes. The check command verifies generated artifacts, TypeScript, and the HTML contract. Doctor compares index.html with the generated form projection; it does not test authentication or database behavior.'}\n\n${runtime === 'node' ? 'The build command compiles TypeScript to ESM JavaScript in build/. The Node server runs this JavaScript and does not require native TypeScript stripping.\n\n' : ''}The local example uses anonymous in-memory sessions and synchronizer CSRF tokens. It has no user accounts, persistent storage, transaction coordinator, or idempotency protection. Connect real application ports before handling durable writes. The server binds to 127.0.0.1.\n` + (withVerify ? `\n## Verify ${withScenarios ? 'both form actions' : 'the preview form'}\n\nRun \`${run} verify\` after generation to exercise ${withScenarios ? 'final submission and preview' : 'the preview form'} in-process and run TypeHTML's verification gate. Commit the accepted wire contracts in \`baselines/\`. Update them deliberately after reviewing a change. Verification checks the generated files and baselines and cleans up its temporary redacted evidence.\n` : ''),
+    'README.md': `# ${name}\n\nA native HTML form using TypeHTML. ${runtime === 'bun' ? 'Bun 1.4+' : 'Node.js 22+'} runs the server; ${packageManager} installs dependencies and runs the scripts.\n\n\`\`\`sh\n${packageManager} install\n${packageManager} run generate\n${packageManager} run ${canonical && withVerify ? 'verify:fast' : 'check'}\n${packageManager} run dev\n\`\`\`\n\nOpen http://127.0.0.1:3000/. Set PORT and ALLOWED_ORIGIN together when changing the local address.\n\n${canonical ? 'Edit form.json to change either action, the shared fields, or the line collection. The native form and Doctor projections use the same declaration. Keep index.html in sync with the rendered form. Use synthetic opaque keys for the line rows in verification.' : rich ? 'Edit form.json and preview.form.json together for shared wire fields. Edit app.ts for Standard Schema validation. Run generate after wire changes and keep the index.html snapshot up to date for Doctor. Click Preview greeting with a whitespace-only name to see the same page with an HTML 422 error and both submit buttons. Follow the error link, correct the name, and submit again. Doctor checks the declared wire format and snapshot structure.' : 'Edit form.json as the single source of input/output constraints. Run generate after schema changes. The check command verifies generated artifacts, TypeScript, and the HTML contract. Doctor compares index.html with the generated form projection; it does not test authentication or database behavior.'}\n\n${runtime === 'node' ? 'The build command compiles TypeScript to ESM JavaScript in build/. The Node server runs this JavaScript and does not require native TypeScript stripping.\n\n' : ''}The local example uses anonymous in-memory sessions and synchronizer CSRF tokens. It has no user accounts, persistent storage, transaction coordinator, or idempotency protection. Connect real application ports before handling durable writes. The server binds to 127.0.0.1.\n` + (withVerify ? canonical ? canonicalVerifyReadme(run) : `\n## Verify ${withScenarios ? 'both form actions' : 'the preview form'}\n\nRun \`${run} verify\` after generation to exercise ${withScenarios ? 'final submission and preview' : 'the preview form'} in-process and run TypeHTML's verification gate. Commit the accepted wire contracts in \`baselines/\`. Update them deliberately after reviewing a change. Verification checks the generated files and baselines and cleans up its temporary redacted evidence.\n` : ''),
   };
   return withBrowser ? { ...files, 'README.md': files['README.md'] + starterBrowserReadme(run, canonical) } : files;
+}
+
+function canonicalVerifyReadme(run: string): string {
+  return `
+
+## Run the in-process checks
+
+After generating files, run \`${run} verify:fast\`. It checks generation, runs
+both native actions through the local handler, and runs Doctor on the initial
+and 422 HTML. It uses synthetic data and needs no browser or listening server.
+`;
 }
 
 const INDEX_HTML = `<!doctype html>

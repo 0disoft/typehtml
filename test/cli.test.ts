@@ -42,7 +42,7 @@ describe('TypeHTML CLI', () => {
     expect(cli('verify', '--config', '--format', 'json')).toEqual(legacy);
   });
 
-  it('adds a verification command and baselines only to an opted-in rich starter', async () => {
+  it('adds a verification command and baselines to an opted-in rich starter', async () => {
     const parent = await mkdtemp(join(tmpdir(), 'typehtml-cli-verify-'));
     try {
       const directory = join(parent, 'with verify');
@@ -61,9 +61,43 @@ describe('TypeHTML CLI', () => {
       const invalid = join(parent, 'plain');
       const rejected = cli('init', invalid, '--with-verify');
       expect(rejected.exitCode).toBe(2);
-      expect(JSON.parse(rejected.stdout).message).toBe('--with-verify requires --profile rich');
+      expect(JSON.parse(rejected.stdout).message).toBe('--with-verify requires --profile rich or contract');
       expect(cli('init', invalid, '--profile', 'rich', '--with-verify', '--with-verify').exitCode).toBe(2);
       await expect(readFile(join(invalid, 'package.json'))).rejects.toThrow();
+    } finally { await rm(parent, { recursive: true, force: true }); }
+  });
+
+  it('adds independent in-process and browser checks to the canonical starter', async () => {
+    const parent = await mkdtemp(join(tmpdir(), 'typehtml-cli-contract-'));
+    try {
+      const scaffold = async (name: string, ...flags: string[]) => {
+        const directory = join(parent, name);
+        const result = cli('init', directory, '--profile', 'contract', '--runtime', 'node', '--package-manager', 'npm', ...flags);
+        expect(result.exitCode).toBe(0);
+        return { directory, report: JSON.parse(result.stdout), manifest: JSON.parse(await readFile(join(directory, 'package.json'), 'utf8')) };
+      };
+      const fast = await scaffold('fast only', '--with-verify');
+      expect(fast.report.files).toContain('verify-fast.ts');
+      expect(fast.report.files).not.toContain('verify.ts');
+      expect(fast.report.files).not.toContain('client.ts');
+      expect(fast.report.nextCommands).toContainEqual(['npm', 'run', 'verify:fast']);
+      expect(fast.manifest.scripts['verify:fast']).toBe('npm run generate:check && tsc && node build/verify-fast.js');
+      expect(fast.manifest.scripts['verify:browser']).toBeUndefined();
+      expect(fast.manifest.devDependencies.playwright).toBeUndefined();
+
+      const browser = await scaffold('browser only', '--with-browser');
+      const both = await scaffold('both', '--with-verify', '--with-browser');
+      expect(browser.report.files).not.toContain('verify-fast.ts');
+      expect(both.report.files).toContain('verify-fast.ts');
+      expect(both.report.nextCommands).toContainEqual(['npm', 'run', 'verify:browser']);
+      expect(both.manifest.scripts['install:browser']).toBe('playwright install chromium firefox webkit');
+      expect(both.manifest.scripts['verify:browser']).toBe(browser.manifest.scripts['verify:browser']);
+      for (const file of ['verify-browser.ts', 'baselines/form.json']) {
+        expect(await readFile(join(both.directory, file), 'utf8')).toBe(await readFile(join(browser.directory, file), 'utf8'));
+      }
+      const invalid = cli('init', join(parent, 'invalid'), '--profile', 'contract', '--with-scenarios');
+      expect(invalid.exitCode).toBe(2);
+      expect(JSON.parse(invalid.stdout).message).toBe('--with-scenarios requires --profile rich');
     } finally { await rm(parent, { recursive: true, force: true }); }
   });
 

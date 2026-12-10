@@ -104,3 +104,90 @@ export const NAMED_ACTIONS = `const plan = defineNativeFormVerification(wireForm
   })),
 });
 `;
+
+export const CONTRACT_STARTER_SCENARIOS = `[
+    { id: 'send-greeting', actionId: 'greeting.create', location: '/thanks?message=' + encodeURIComponent('Hello Fixture! Quantity: 2') },
+    { id: 'preview-greeting', actionId: 'greeting.preview', location: '/thanks?message=' + encodeURIComponent('Hello Fixture! Quantity: 2') + '&preview=1' },
+  ]`;
+
+export function starterCanonicalVerifyScript(runtime: StarterRuntime): string {
+  return `import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { getKeyedRowProps } from '@0disoft/typehtml';
+import { loadDoctorConfig, runDoctorEvidence } from '@0disoft/typehtml/doctor';
+import { runFormSubmissionSuite, writeFormSubmissionSuite, type FormSubmissionScenarioV3 } from '@0disoft/typehtml/testing';
+import { createApp, nativeActions, origin } from './app.ts';
+import { formContract } from './generated/form-definition.ts';
+
+const root = fileURLToPath(new URL('${runtime === 'node' ? '../' : './'}', import.meta.url));
+const bindings = [nativeActions.binding];
+const row = getKeyedRowProps('lines', 'sample-line', 'key');
+const otherRow = getKeyedRowProps('lines', 'other-line', 'key');
+function entries(quantity: string) {
+  return [
+    ['contact.name', 'Fixture'], ['quantity', '2'],
+    [row.order.name, row.order.value], [row.identity.name, row.identity.value], [row.field('quantity').name, quantity],
+    [otherRow.order.name, otherRow.order.value], [otherRow.identity.name, otherRow.identity.value], [otherRow.field('quantity').name, '3'],
+  ] as const;
+}
+const cases = ${CONTRACT_STARTER_SCENARIOS} as const;
+if (Object.keys(formContract.actions).some(actionId => !cases.some(item => item.actionId === actionId))) {
+  throw new Error('Add an in-process scenario for each contract action');
+}
+const scenarios = cases.map(({ id, actionId, location }) => {
+  const action = formContract.actions[actionId];
+  return {
+    id, formId: action.formId, action: { id: actionId, path: action.wire.path }, actionIdentity: action,
+    submitter: actionId === formContract.definition.primaryActionId ? 'primary' : 'secondary',
+    skipValidation: 'formNoValidate' in action.declaration && action.declaration.formNoValidate === true,
+    initial: { id: id + '-initial', path: '/', bindings },
+    invalid: { id: id + '-invalid', entries: entries('0'), bindings },
+    corrected: { entries: entries('2'), location },
+  } satisfies FormSubmissionScenarioV3;
+});
+
+async function verify(): Promise<number> {
+  const app = createApp(await readFile(join(root, 'index.html'), 'utf8'));
+  let cookie: string | undefined;
+  const suite = await runFormSubmissionSuite({
+    format: 'typehtml-submission-fixture/3', origin, scenarios, redactFields: ['contact.name'],
+    async handler(request) {
+      if (request.method === 'GET') {
+        const response = await app(request);
+        cookie = response.headers.get('set-cookie')?.split(';', 1)[0];
+        return response;
+      }
+      if (cookie === undefined) throw new Error('The fixture did not receive a session cookie');
+      request.headers.set('cookie', cookie);
+      return app(request);
+    },
+  });
+  if (suite.report.status !== 'passed') {
+    console.error(JSON.stringify(suite.report, null, 2));
+    return 1;
+  }
+
+  const workspace = await mkdtemp(join(root, '.typehtml-verify-'));
+  try {
+    const { config, baseDir } = await loadDoctorConfig(join(root, 'doctor.config.json'));
+    const saved = await writeFormSubmissionSuite(suite, { root: baseDir, directory: join(workspace, 'capture'), inputs: config.inputs });
+    const doctor = await runDoctorEvidence(saved.configPath);
+    const missing = scenarios.flatMap(({ formId, action, initial, invalid }) => [initial.id, invalid.id]
+      .filter(stateId => !doctor.actionCoverage.some(item => item.stateId === stateId && item.formId === formId &&
+        item.actionId === action.id && item.status === 'verified'))
+      .map(stateId => ({ stateId, formId, actionId: action.id })));
+    if (doctor.exitCode !== 0 || missing.length > 0) {
+      console.error(JSON.stringify({ doctor, missing }, null, 2));
+      return doctor.exitCode || 3;
+    }
+    console.log(JSON.stringify(suite.report));
+    return 0;
+  } finally {
+    await rm(workspace, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 });
+  }
+}
+
+process.exitCode = await verify();
+`;
+}
