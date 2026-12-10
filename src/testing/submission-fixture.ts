@@ -2,8 +2,10 @@ import { dirname, join } from 'node:path';
 import { boundedHtml, collectRedactedHtml, writeCaptureBundle, SUBMISSION_FIXTURE_FILE, type CaptureWriteOptions,
   type RenderedSnapshotSelection, type SelectedRenderedCollection } from '../doctor/capture.ts';
 import { CAPTURE_STATE_ID, redactionNames } from '../doctor/capture-redaction.ts';
-import { canImplicitlySubmit, collectFormEntries, findSubmitters, parseHtmlDocument, resolveEffectiveTarget } from '../doctor/html.ts';
+import { attribute, canImplicitlySubmit, collectFormEntries, findSubmitters, parseHtmlDocument, resolveEffectiveTarget } from '../doctor/html.ts';
 import { successLocation } from '../form/boundary.ts';
+import { isActionIdentity, readFormActionIdentity, sameAction, type FormActionIdentity } from '../form/action-identity.ts';
+import { ACTION_FIELD } from '../form/action-selector.ts';
 import { validateFormAddress } from '../form/form-options.ts';
 import { createTemporaryUploadStore, type TemporaryUploadStore } from '../form/upload-storage.ts';
 import { createFormRequest, type FormTestEntries, type FormTestHandler } from './request.ts';
@@ -78,6 +80,7 @@ type InternalFixture = Omit<FormSubmissionFixture, 'report'> & { readonly report
 type SubmittedForm = { multipart: boolean; csrfToken: string; requestKey?: string; submitterEntries: readonly (readonly [string, string])[] };
 type NativeSelection = Pick<FormSubmissionFixtureOptions, 'formId' | 'action'> & {
   readonly submitter: number | 'primary' | 'secondary';
+  readonly actionIdentity?: FormActionIdentity;
   readonly skipValidation?: boolean;
 };
 type ScenarioSteps = { readonly invalid: FormSubmissionFixtureOptions['invalid']; readonly corrected?: FormSubmissionFixtureOptions['corrected'] } |
@@ -90,13 +93,16 @@ export interface FormSubmissionRejection extends FixtureSubmission {
 type RejectedScenario = { readonly rejected: FormSubmissionRejection; readonly invalid?: never; readonly corrected?: never };
 type ExtendedScenarioSteps = (ScenarioSteps & { readonly rejected?: never }) | RejectedScenario;
 type FixtureOptions = Omit<FormSubmissionFixtureOptions, 'invalid' | 'corrected' | 'submitter'> & ExtendedScenarioSteps & NativeSelection;
-type ScenarioSelection = Omit<NativeSelection, 'submitter'> & {
+type ScenarioSelection = Omit<NativeSelection, 'submitter' | 'actionIdentity'> & {
   readonly id: string;
   readonly submitter: 'primary' | 'secondary';
   readonly initial: FormSubmissionFixtureOptions['initial'];
 };
 export type FormSubmissionScenario = ScenarioSelection & ScenarioSteps;
-export type FormSubmissionScenarioV3 = ScenarioSelection & ExtendedScenarioSteps;
+export type FormSubmissionScenarioV3 = ScenarioSelection & ExtendedScenarioSteps & {
+  /** Select a canonical button by its rendered action token and check the 422/303 response identity. */
+  readonly actionIdentity?: FormActionIdentity;
+};
 type SuiteContext = Pick<FormSubmissionFixtureOptions, 'handler' | 'origin' | 'headers' | 'uploads' | 'redactFields' | 'signal' | 'timeoutMs'>;
 export interface FormSubmissionSuiteOptions extends SuiteContext {
   readonly scenarios: readonly FormSubmissionScenario[];
@@ -128,7 +134,7 @@ function submissionValues({ entries, files }: FixtureSubmission): FixtureSubmiss
   return { entries: [...entries].map(([name, value]) => [name, value]), files: files?.map((file) => ({ ...file })) };
 }
 
-function selectedForm(html: string, url: string, { formId, submitter, action, skipValidation }: NativeSelection): SubmittedForm | undefined {
+function selectedForm(html: string, url: string, { formId, submitter, action, skipValidation, actionIdentity }: NativeSelection): SubmittedForm | undefined {
   const document = parseHtmlDocument(html, url);
   const matches = document.formIds.get(formId);
   if (matches?.length !== 1 || document.duplicateIds.has(formId)) return;
@@ -138,11 +144,13 @@ function selectedForm(html: string, url: string, { formId, submitter, action, sk
   const href = new URL(action.path, url).href;
   const buttons = findSubmitters(form);
   const candidates = typeof submitter === 'number' ? buttons.slice(submitter, submitter + 1) :
-    submitter === 'primary' && canImplicitlySubmit(form) ? [null] : buttons;
+    actionIdentity === undefined && submitter === 'primary' && canImplicitlySubmit(form) ? [null] : buttons;
   const matchesTarget = candidates.flatMap((button) => {
     const { target } = resolveEffectiveTarget(form, button);
     if (target === null || target.method !== 'post' || target.url.href !== href) return [];
-    if (submitter === 'primary' ? target.hasSubmitterOverride || primary.url.href !== href :
+    if (actionIdentity !== undefined) {
+      if (button === null || button.name !== ACTION_FIELD || attribute(button.element, 'value') !== actionIdentity.actionId) return [];
+    } else if (submitter === 'primary' ? target.hasSubmitterOverride || primary.url.href !== href :
       !target.hasSubmitterOverride || primary.url.href === href) return [];
     return [{ button, target }];
   });
@@ -151,6 +159,10 @@ function selectedForm(html: string, url: string, { formId, submitter, action, sk
   if (button?.type === 'image' || !['application/x-www-form-urlencoded', 'multipart/form-data'].includes(target.encoding) ||
       skipValidation !== undefined && target.skipValidation !== skipValidation) return;
   const { entries } = collectFormEntries(form, button);
+  if (actionIdentity !== undefined) {
+    const selectors = entries.filter(({ name }) => name === ACTION_FIELD);
+    if (selectors.length !== 1 || selectors[0]!.via !== 'submitter' || selectors[0]!.value !== actionIdentity.actionId) return;
+  }
   const hidden = (name: string) => entries.filter((entry) => entry.name === name && entry.control.type === 'hidden');
   const csrf = hidden('_bc_csrf');
   const request = hidden('_bc_request');
@@ -184,10 +196,10 @@ export async function runFormSubmissionFixture(options: FormSubmissionFixtureOpt
 }
 
 async function runFixture(options: FixtureOptions, allowRejection: boolean): Promise<InternalFixture> {
-  const { handler, formId, submitter, uploads, skipValidation } = options;
+  const { handler, formId, submitter, uploads, skipValidation, actionIdentity } = options;
   const action = Object.freeze({ id: options.action.id, path: options.action.path });
   validateFormAddress(action);
-  const selection = { formId, action, submitter, skipValidation };
+  const selection = { formId, action, submitter, skipValidation, actionIdentity };
   const initial = { ...captureSelection(options.initial), path: options.initial.path };
   const invalid = options.invalid === undefined ? undefined : { ...captureSelection(options.invalid), ...submissionValues(options.invalid) };
   const corrected = options.corrected === undefined ? undefined : { ...submissionValues(options.corrected), location: options.corrected.location };
@@ -214,7 +226,9 @@ async function runFixture(options: FixtureOptions, allowRejection: boolean): Pro
     if ((step.files?.length ?? 0) > 0 && uploads === undefined) throw new TypeError('fixture files require a tracked upload store');
     if (step.files?.some(({ filename }) => filename === '')) throw new TypeError('fixture files require nonempty filenames');
     for (const [name] of step.entries) {
-      if (name === '_bc_csrf' || name === '_bc_request') throw new TypeError('fixture protocol values come from rendered controls');
+      if (name === '_bc_csrf' || name === '_bc_request' || actionIdentity !== undefined && name === ACTION_FIELD) {
+        throw new TypeError('fixture protocol values come from rendered controls');
+      }
     }
   }
   const fields = redactionNames(options.redactFields ?? []).filter((name) => name !== '_bc_csrf' && name !== '_bc_request');
@@ -252,13 +266,19 @@ async function runFixture(options: FixtureOptions, allowRejection: boolean): Pro
     const after = uploads?.snapshot();
     const observed = expectedFiles === undefined || before === undefined || after === undefined ? undefined : after.opened - before.opened;
     steps.push({ phase, ...(response === undefined ? {} : { httpStatus: response.status }), ...(observed === undefined ? {} : { uploads: observed }) });
-    let error: SubmissionFailure | undefined;
+    let error: FixtureFailure | undefined;
     if (observed !== undefined && (after!.failed !== before!.failed || after!.disposed - before!.disposed !== observed)) error = 'upload-cleanup-failed';
     else if (response === undefined) error = 'handler-error';
     else if (response.redirected || response.status !== expectedStatus) error = 'unexpected-status';
     else if (observed !== undefined && observed !== expectedFiles &&
         !(allowUnopened && expectedFiles !== undefined && Number.isSafeInteger(observed) && observed >= 0 && observed < expectedFiles)) {
       error = 'upload-not-observed';
+    } else if (actionIdentity !== undefined && (expectedStatus === invalidSubmission.status || expectedStatus === correctedSubmission.status)) {
+      try {
+        if (!sameAction(actionIdentity, readFormActionIdentity(response.headers))) error = 'wrong-action';
+      } catch {
+        error = 'wrong-action';
+      }
     }
     if (error !== undefined) {
       void response?.body?.cancel().catch(() => undefined);
@@ -379,7 +399,13 @@ export async function runFormSubmissionSuite(options: FormSubmissionSuiteOptions
     if (invalid !== undefined) unique(invalid.id, captures);
     if (submitter !== 'primary' && submitter !== 'secondary') throw new TypeError('invalid submission scenario target');
     if (skipValidation !== undefined && typeof skipValidation !== 'boolean') throw new TypeError('invalid scenario browser validation expectation');
+    const actionIdentity = 'actionIdentity' in scenario ? scenario.actionIdentity : undefined;
+    if (actionIdentity !== undefined && (!extended || !isActionIdentity(actionIdentity) ||
+        actionIdentity.formId !== formId || actionIdentity.actionId !== action.id)) {
+      throw new TypeError('canonical action identity must match the suite /3 scenario');
+    }
     const common = { formId, action: { id: action.id, path: action.path }, submitter, skipValidation,
+      actionIdentity: actionIdentity === undefined ? undefined : { ...actionIdentity },
       initial: { ...captureSelection(initial), path: initial.path }, handler, origin, headers, uploads, redactFields, signal, timeoutMs };
     if (rejected !== undefined) {
       if (!extended || submissionRejection(rejected.expectedStatus) === undefined || invalid !== undefined || corrected !== undefined) {

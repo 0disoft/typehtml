@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createSchemaFormHandler, createTemporaryUploadStore, defineNativeFormActions, defineNativeFormView, defineSchemaForm, FormHttpError, schemaFormWireManifest } from '../../src/index.ts';
+import { bindContractAction, createContractFormRouter, defineContractFormView, defineFormContract, createSchemaFormHandler, createTemporaryUploadStore, defineNativeFormActions, defineNativeFormView, defineSchemaForm, FormHttpError, schemaFormWireManifest } from '../../src/index.ts';
 import { generateFiles } from '../../src/generate.ts';
 import { createFormRequest, runFormSubmissionFixture, runFormSubmissionSuite, trackFixtureUploads,
   writeFormSubmissionFixture, writeFormSubmissionSuite, type FormSubmissionSuiteOptions } from '../../src/testing/index.ts';
@@ -355,3 +355,82 @@ test('suite /3 verifies status-only 403 and redacted 409 evidence with upload cl
     });
   } finally { await rm(root, { recursive: true, force: true }); }
 }, 60_000);
+
+function canonicalSuite() {
+  const contract = defineFormContract({
+    format: 'typehtml-form/2', formId: 'shared', primaryActionId: 'save',
+    fields: { title: { type: 'string', minLength: 2, required: true } },
+    actions: {
+      save: { path: '/edit', label: 'Save', output: 'opaque' },
+      preview: { path: '/edit', label: 'Preview', output: 'opaque', formNoValidate: true },
+    },
+  });
+  const save = bindContractAction(contract, 'save', { input: validator, output: validator });
+  const preview = bindContractAction(contract, 'preview', { input: validator, output: validator });
+  const { view, binding } = defineContractFormView(contract, save);
+  const executed: string[] = [];
+  const post = createContractFormRouter(contract, {
+    allowedOrigins: [origin], authenticate: () => ({}), csrfToken: () => token,
+  }, register => {
+    const configure = (actionId: string) => ({
+      authorize: () => true,
+      execute: () => { executed.push(actionId); return actionId; },
+      project: (result: string) => result,
+      success: () => ({ location: '/' + actionId }),
+      errors: { view },
+    });
+    return { save: register(save, configure('save')), preview: register(preview, configure('preview')) };
+  });
+  const scenarios = (['save', 'preview'] as const).map((id) => ({
+    id, formId: contract.definition.formId, action: { id, path: '/edit' },
+    actionIdentity: contract.actions[id],
+    submitter: id === 'save' ? 'primary' as const : 'secondary' as const,
+    skipValidation: id === 'preview',
+    initial: { id: id + '-initial', path: '/', bindings: [binding] },
+    invalid: { id: id + '-invalid', bindings: [binding], entries: [['title', 'x']] as const },
+    corrected: { entries: [['title', 'fixed']] as const, location: '/' + id },
+  }));
+  const handler = (request: Request) => request.method === 'GET'
+    ? new Response(view.render(token), { headers: { 'content-type': 'text/html' } })
+    : post(request);
+  return { format: 'typehtml-submission-fixture/3' as const, scenarios, handler, origin, executed };
+}
+
+test('suite /3 exercises both canonical buttons that POST to the same path', async () => {
+  const { executed, ...options } = canonicalSuite();
+  const { report } = await runFormSubmissionSuite(options);
+  expect(report.status).toBe('passed');
+  expect(report.scenarios.map(scenario => [scenario.action.id, scenario.steps.map(step => step.httpStatus)])).toEqual([
+    ['save', [200, 422, 303]], ['preview', [200, 422, 303]],
+  ]);
+  expect(executed).toEqual(['save', 'preview']);
+});
+
+test('canonical scenarios reject ambiguous rendered tokens and incorrect response identities', async () => {
+  const { executed, handler, ...options } = canonicalSuite();
+  const preview = options.scenarios[1]!;
+  const duplicated = await runFormSubmissionSuite({
+    ...options, scenarios: [preview],
+    handler(request) {
+      expect(request.method).toBe('GET');
+      return new Response('<form id="shared" action="/edit" method="post">' +
+        '<input type="hidden" name="_bc_csrf" value="local-fixture-token">' +
+        '<button name="_bc_action" value="preview" formnovalidate>First</button>' +
+        '<button name="_bc_action" value="preview" formnovalidate>Second</button></form>',
+      { headers: { 'content-type': 'text/html' } });
+    },
+  });
+  expect(duplicated.report.scenarios[0]?.failure).toEqual({ phase: 'invalid', reason: 'wrong-action' });
+  for (const status of [422, 303]) {
+    const wrong = await runFormSubmissionSuite({
+      ...options, scenarios: [preview],
+      async handler(request) {
+        const response = await handler(request);
+        if (response.status === status) response.headers.set('typehtml-contract', '0'.repeat(64));
+        return response;
+      },
+    });
+    expect(wrong.report.scenarios[0]?.failure).toEqual({ phase: status === 422 ? 'invalid' : 'corrected', reason: 'wrong-action' });
+  }
+  expect(executed).toEqual(['preview']);
+});

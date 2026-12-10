@@ -194,6 +194,16 @@ through `redactFields`. The suite never writes request bodies or file contents
 as evidence. Generate a working example with
 `typehtml init <directory> --profile rich --with-scenarios`.
 
+#### Verify canonical buttons that share a POST path
+
+In a `typehtml-submission-fixture/3` suite, set a scenario's `actionIdentity`
+to the matching `formContract.actions[actionId]`. Keep the form ID, action
+ID, path, and primary or secondary selection in the scenario. The fixture
+uses the rendered button's `_bc_action` value and its effective target. A 422
+or 303 response must carry the expected form ID, action ID and contract digest.
+Pass only business fields as fixture entries. The selector, CSRF token and
+optional request key come from the rendered form.
+
 #### Verify rejected submissions
 
 Set `format: 'typehtml-submission-fixture/3'` on
