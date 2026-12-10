@@ -8,8 +8,10 @@ import type { RequiredSubmissionScenario } from './verify-submission.ts';
 import type { RequiredBrowserEvidence } from './verify-browser.ts';
 import { uniqueBrowserEvidenceId } from './testing/browser-report.ts';
 import { browserEvidenceLocation, pairedCaptureKeys, uniqueBrowserEvidenceEngine, type BrowserEvidenceEngine } from './testing/browser-pair-report.ts';
+import { MAX_OUTPUT_CONSUMER_SAMPLES, outputConsumerPath, outputConsumerSampleId, outputConsumerSourcePaths } from './testing/output-consumer-evidence.ts';
+import type { RequiredOutputConsumer } from './verify-output-consumer.ts';
 
-export type VerifyConfigVersion = 1 | 2 | 3 | 4;
+export type VerifyConfigVersion = 1 | 2 | 3 | 4 | 5;
 
 function object(value: JsonValue | undefined, path: string, keys: readonly string[]): JsonObject {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new TypeError(`${path} must be an object`);
@@ -78,6 +80,7 @@ function parseLinks(value: JsonValue | undefined, states: readonly string[],
 
 export function verifyConfigVersion(value: JsonValue): VerifyConfigVersion {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return 1;
+  if (value.format === 'typehtml-verify/5') return 5;
   if (value.format === 'typehtml-verify/4') return 4;
   if (value.format === 'typehtml-verify/3') return 3;
   return value.format === 'typehtml-verify/2' ? 2 : 1;
@@ -127,9 +130,10 @@ export function parseVerifyConfig(value: JsonValue, configPath: string, version:
   const keys = ['format', 'root', 'generation', 'comparisons', 'doctor'];
   const linked = version >= 2;
   const named = version >= 3;
-  const canonical = version === 4;
+  const canonical = version >= 4;
   if (linked) keys.push('contracts', 'submissionFixtures', 'submissionSuites');
   if (named) keys.push('browserEvidence');
+  if (version === 5) keys.push('outputConsumers');
   const config = object(value, '$', keys);
   if (config.format !== `typehtml-verify/${version}`) throw new TypeError('unsupported verify config format');
   const root = resolve(dirname(configPath), config.root === undefined ? '.' : text(config.root, '$.root'));
@@ -209,7 +213,7 @@ export function parseVerifyConfig(value: JsonValue, configPath: string, version:
   if (config.browserEvidence !== undefined) {
     const evidence = object(config.browserEvidence, '$.browserEvidence', ['path', 'required', 'profile', ...(canonical ? ['requiredEngines', 'details'] : [])]);
     const profile = evidence.profile === undefined ? 'v1' : evidence.profile;
-    if (canonical ? profile !== 'v4' : profile !== 'v1' && profile !== 'v2' && profile !== 'v3') throw new TypeError(canonical ? 'verify/4 requires browser evidence profile v4' : '$.browserEvidence.profile must be v1, v2, or v3');
+    if (canonical ? profile !== 'v4' : profile !== 'v1' && profile !== 'v2' && profile !== 'v3') throw new TypeError(canonical ? `verify/${version} requires browser evidence profile v4` : '$.browserEvidence.profile must be v1, v2, or v3');
     if (profile !== 'v1' && profile !== 'v2' && profile !== 'v3' && profile !== 'v4') throw new TypeError('invalid browser evidence profile');
     const paired = profile === 'v3' || profile === 'v4';
     const path = toPath(evidence.path, '$.browserEvidence.path');
@@ -266,10 +270,37 @@ export function parseVerifyConfig(value: JsonValue, configPath: string, version:
     }
     if (canonical) {
       const observed = new Set(required.map(({ formId, actionId }) => JSON.stringify([formId, actionId])));
-      if (links?.some(({ formId, actionId }) => !observed.has(JSON.stringify([formId, actionId])))) throw new TypeError('verify/4 requires observed browser POSTs for every linked action');
+      if (links?.some(({ formId, actionId }) => !observed.has(JSON.stringify([formId, actionId])))) throw new TypeError(`verify/${version} requires observed browser POSTs for every linked action`);
     }
     browserEvidence = { path, profile, required, matrix: engines.size > 0, details: evidence.details === true };
   }
-  if (canonical && browserEvidence === undefined) throw new TypeError('verify/4 requires browser evidence profile v4');
-  return { root, generation, comparisons, doctor: { config: toPath(doctor.config, '$.doctor.config'), states }, links, fixtures, suites, browserEvidence };
+  if (version === 4 && browserEvidence === undefined) throw new TypeError('verify/4 requires browser evidence profile v4');
+  const outputConsumers: RequiredOutputConsumer[] = [];
+  if (version === 5) {
+    const entries = list(config.outputConsumers, '$.outputConsumers');
+    if (entries.length > 64) throw new TypeError('$.outputConsumers must contain at most 64 entries');
+    const paths = new Set<string>();
+    const ids = new Set<string>();
+    for (const [index, value] of entries.entries()) {
+      const location = `$.outputConsumers[${index}]`;
+      const entry = object(value, location, ['comparison', 'path', 'requiredSamples', 'sources']);
+      const comparison = text(entry.comparison, location + '.comparison');
+      if (!comparisonNames?.has(comparison) || ids.has(comparison)) {
+        throw new TypeError(location + '.comparison must name a unique existing comparison step');
+      }
+      const path = outputConsumerPath(entry.path, location + '.path');
+      if (paths.has(path)) throw new TypeError('output consumer evidence paths must be unique');
+      const samples = list(entry.requiredSamples, location + '.requiredSamples').map(value => text(value, location + '.requiredSamples'));
+      if (samples.length > MAX_OUTPUT_CONSUMER_SAMPLES || new Set(samples).size !== samples.length ||
+          samples.some(id => !outputConsumerSampleId.test(id))) {
+        throw new TypeError(location + '.requiredSamples must contain at most 128 unique sample IDs');
+      }
+      const sources = outputConsumerSourcePaths(entry.sources, location + '.sources');
+      if (sources.includes(path)) throw new TypeError(location + '.sources must not include the evidence file');
+      ids.add(comparison);
+      paths.add(path);
+      outputConsumers.push({ comparison, path, samples, sources });
+    }
+  }
+  return { root, generation, comparisons, doctor: { config: toPath(doctor.config, '$.doctor.config'), states }, links, fixtures, suites, browserEvidence, outputConsumers };
 }

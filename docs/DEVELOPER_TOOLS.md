@@ -31,6 +31,62 @@ evidence unknown unless a consumer failure was observed. A passing sample list
 covers those values only. Changes and opaque outputs retain an unknown
 declaration result, and existing CLI comparison gates keep their behavior.
 
+### Require consumer evidence in CI
+
+Run the consumer in a fresh test process before calling `typehtml verify`.
+Use the same fixture options as above to write a result file.
+
+```ts
+import { writeFormOutputConsumerEvidence } from '@0disoft/typehtml/testing';
+
+await writeFormOutputConsumerEvidence({
+  baseline, candidate, actionId: 'submit',
+  samples: [{ id: 'new-maximum', output: { amount: 401 } }],
+  consumer: { schema: legacyReceiptSchema, consume: renderLegacyReceipt },
+}, {
+  root: process.cwd(), comparisonId: 'purchase-output', path: 'ci/purchase-output.json',
+  sources: ['src/legacy-receipt.ts', 'test/purchase-output.ts'],
+});
+```
+
+The output directory must already exist. Track the consumer's code, validator
+and sample definitions, along with any transitive files or dependency lockfile
+that can affect the run. Paths are relative to the verify root, with forward
+slashes. The writer records action digests, source digests and sample statuses.
+It saves failed runs as well as successful ones and rejects a source change
+during the fixture.
+
+Use `typehtml-verify/5` with named canonical comparisons and contract links.
+The comparison ID must exist in `comparisons` and select the tested action
+with `actionId`. Add one evidence entry per tested comparison.
+
+```json
+{
+  "outputConsumers": [
+    {
+      "comparison": "purchase-output",
+      "path": "ci/purchase-output.json",
+      "sources": ["src/legacy-receipt.ts", "test/purchase-output.ts"],
+      "requiredSamples": ["new-maximum"]
+    }
+  ]
+}
+```
+
+`typehtml verify --config verify.json` reads the saved JSON and hashes the
+configured source files. The verifier never imports the consumer. Fresh
+consumer rejections and execution or validator errors fail with exit 1.
+Missing or stale evidence, absent required samples and unverified candidate
+samples return exit 3. Invalid evidence or configuration returns exit 2.
+Use `--format text` for review and JSON for CI tooling.
+
+The evidence covers the selected synthetic samples and explicitly tracked
+sources. Produce it in a trusted test job. Passing evidence preserves static
+`unknown` and does not override the comparison's `failOn` policy.
+`typehtml-verify/5` can also include canonical browser evidence. Existing
+`typehtml-verify/4` projects still require their browser evidence. Workspace
+checkpoint reuse remains available for version 4, and version 5 runs in full.
+
 ## Check field names in TypeScript
 
 Use `createFormHelpers` with an inline `defineForm` or `defineSchemaForm` result.

@@ -337,6 +337,10 @@ export async function inspectFormComparison(beforePath: string, afterPath: strin
   return { report,
     after: { ...after.value.source, actionId: after.value.id, actionPath: after.value.path,
       ...(after.value.identity === undefined ? {} : { formId: after.value.identity.formId }),
+    },
+    actions: left.identity === undefined || right.identity === undefined ? undefined : {
+      baseline: { formId: left.identity.formId, actionId: left.id, contractSha256: left.identity.contractSha256 },
+      candidate: { formId: right.identity.formId, actionId: right.id, contractSha256: right.identity.contractSha256 },
     } };
 }
 

@@ -96,6 +96,13 @@ async function consumer(directory: string, manager: 'npm' | 'bun'): Promise<void
     expect(result.passed === true, `${manager}/${runtime}: canonical action evidence or replay mismatch`);
     checks.push(`${manager}/${runtime}: output consumer evidence, action replay and transformed input fingerprint`);
   }
+  const outputGateProbe = 'output-consumer-gate.mjs';
+  await writeFile(join(directory, outputGateProbe), await readFile(join(root, 'scripts/probes', outputGateProbe), 'utf8'));
+  for (const [runtime, executable] of [['node', node], ['bun', bun]] as const) {
+    const result = JSON.parse(await run(`${manager}/${runtime} output consumer gate`, [executable!, outputGateProbe], directory));
+    expect(result.passed === true, 'installed output consumer gate did not pass its checks');
+    checks.push(`${manager}/${runtime}: output consumer gate, stale evidence, and independent static comparison`);
+  }
   await writeFile(join(directory, 'rich-form.mjs'), await readFile(join(root, 'scripts/probes/rich-form.mjs'), 'utf8'));
   for (const [runtime, executable] of [['node', node], ['bun', bun]] as const) {
     expect(JSON.parse(await run(`${manager}/${runtime} installed rich forms`, [executable!, 'rich-form.mjs'], directory)).passed === true, `${manager}/${runtime}: rich form mismatch`);

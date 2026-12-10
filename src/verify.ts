@@ -13,6 +13,7 @@ import { actionKey, verifyLinks, type ComparedContract, type ContractLinkResult,
 import { projectionKey } from './form/contract-projection.ts';
 import { inspectSubmissionFixture, inspectSubmissionSuite } from './verify-submission.ts';
 import { inspectBrowserEvidence } from './verify-browser.ts';
+import { inspectOutputConsumer } from './verify-output-consumer.ts';
 import { fingerprint, type ObservedVerifyInput, type VerificationCheckpoint } from './verify-checkpoint.ts';
 import { readVerificationBytes, recordVerificationParse, recordVerificationRead, verificationPhase } from './verify-metrics.ts';
 
@@ -24,6 +25,7 @@ type StepResults = {
   submission: Awaited<ReturnType<typeof inspectSubmissionFixture>>['result'];
   'submission-suite': Awaited<ReturnType<typeof inspectSubmissionSuite>>['result'];
   'browser-evidence': Awaited<ReturnType<typeof inspectBrowserEvidence>>['result'];
+  'output-consumer': Awaited<ReturnType<typeof inspectOutputConsumer>>['result'];
 };
 type StepKind = keyof StepResults;
 type Outcome<K extends StepKind> = { exitCode: ExitCode; result: StepResults[K] } | { exitCode: 2; error: string };
@@ -102,6 +104,7 @@ export async function verifyProject(configPath: string, appRoot?: string, checkp
     const snapshots = new ContractSnapshotCache(recordVerificationRead, recordVerificationParse);
     const generations = new Map<VerifyStepKey, GenerationEvidence>();
     const comparisons = new Map<VerifyStepKey, ComparedContract>();
+    const consumerComparisons = new Map<string, NonNullable<Parameters<typeof inspectOutputConsumer>[2]>>();
     for (const { key, ...spec } of selected.generation) {
       steps.push(await step('generation', async (input) => {
         const result = await generateFiles({ ...spec, check: true }, input, selected.links === undefined ? undefined : (value) => generations.set(key, value), snapshots, appRoot);
@@ -111,9 +114,10 @@ export async function verifyProject(configPath: string, appRoot?: string, checkp
     for (const { key, before, after, failOn, profile, actionId } of selected.comparisons) {
       steps.push(await step('comparison', async (input) => {
         const paths = appRoot === undefined ? [before, after] as const : await Promise.all([scopedPath(before), scopedPath(after)] as const);
-        const { report: result, after: current } = await inspectFormComparison(...paths, input, profile, snapshots, actionId,
+        const { report: result, after: current, actions } = await inspectFormComparison(...paths, input, profile, snapshots, actionId,
           incremental === undefined ? undefined : (dependencies, compute) => incremental.comparison(String(key), fingerprint(dependencies), compute));
         if (selected.links !== undefined) comparisons.set(key, current);
+        if (version === 5 && typeof key === 'string' && actions !== undefined) consumerComparisons.set(key, actions);
         return { exitCode: formDiffFailsGate(result, failOn) ? 1 : 0, result };
       }, key));
     }
@@ -157,7 +161,7 @@ export async function verifyProject(configPath: string, appRoot?: string, checkp
         return { stateId, status: evidence?.status ?? 'state-missing' };
       });
       const exitCode = result.exitCode !== 0 ? result.exitCode : selectedStates.every(({ status }) => status === 'verified') ? 0 : 3;
-      if (selected.links !== undefined) links = verifyLinks(selected.links, selected.doctor.states, result, generations, comparisons, projections, version === 4);
+      if (selected.links !== undefined) links = verifyLinks(selected.links, selected.doctor.states, result, generations, comparisons, projections, version >= 4);
       return { exitCode, result: { report: result, selectedStates } };
     }));
     if (selected.fixtures.length > 0 || selected.suites.length > 0 || selected.browserEvidence !== undefined) {
@@ -172,6 +176,9 @@ export async function verifyProject(configPath: string, appRoot?: string, checkp
         const evidence = selected.browserEvidence;
         steps.push(await step('browser-evidence', (input) => inspectBrowserEvidence(selected.root, evidence, captures, capturePaths, actions, input, incremental, artifactPaths)));
       }
+    }
+    for (const spec of selected.outputConsumers) {
+      steps.push(await step('output-consumer', (input) => inspectOutputConsumer(selected.root, spec, consumerComparisons.get(spec.comparison), input), spec.comparison));
     }
     if (incremental !== undefined) {
       let unchanged = false;

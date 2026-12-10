@@ -49,6 +49,13 @@ function stepDetails(step: VerifyStep): string[] {
           }),
       ];
     }
+    case 'output-consumer': {
+      const result = step.result;
+      if (result.status === 'verified') return [result.status];
+      return [result.reason,
+        ...listDetails('missing' in result ? result.missing ?? [] : [], id => quote(id)),
+        ...listDetails('samples' in result ? result.samples : [], ({ id, status }) => `sample ${quote(id)} — ${status}`)];
+    }
     case 'submission':
     case 'browser-evidence':
     case 'submission-suite': {
