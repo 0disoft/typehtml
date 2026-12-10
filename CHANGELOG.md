@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.10.0 — Atomic SQLite action registration
+
+- Register a canonical router action with `registerSqliteAtomicAction` on Bun.
+  Current authorization, synchronous business SQL, and the replay receipt
+  use one immediate SQLite transaction.
+- Share request identities and durable replay records with the existing
+  generic router policy. Existing receipts remain usable across migration
+  and rollback when their scope, input fingerprint and shape are preserved.
+
 ## 1.9.0 — Output consumer evidence in CI
 
 - Write versioned evidence from a canonical output consumer test, with both
