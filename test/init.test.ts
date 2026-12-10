@@ -142,7 +142,10 @@ describe('standalone starter creation', () => {
       expect(browser).toContain("'--format', 'text'");
       expect(JSON.parse(await readFile(join(directory, 'package.json'), 'utf8')).scripts['install:browser'])
         .toBe('playwright install chromium firefox webkit');
-      expect(await readFile(join(directory, 'client.ts'), 'utf8')).toContain('createContractActionResolver(formActions,');
+      const client = await readFile(join(directory, 'client.ts'), 'utf8');
+      expect(client).toContain('createContractActionResolver(formActions,');
+      expect(client).toContain('createNativeFormFeedback(form, mount,');
+      expect(client).toContain('feedback.submit(event, task,');
     } finally {
       await rm(parent, { recursive: true, force: true });
     }

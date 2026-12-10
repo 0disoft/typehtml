@@ -2,88 +2,35 @@ import type { StarterRuntime } from './init.ts';
 import { CONTRACT_STARTER_SCENARIOS, NAMED_ACTIONS } from './init-verify.ts';
 
 export function starterBrowserFiles(runtime: StarterRuntime, canonical = false) {
-  const client = canonical ? CLIENT.replace('import { captureFormRecovery', 'import { createContractActionResolver, captureFormRecovery')
-    .replace("from '@0disoft/typehtml/browser';", "from '@0disoft/typehtml/browser';\nimport { formActions } from './generated/form-actions.ts';\n\nconst resolveContractAction = createContractActionResolver(formActions, 'greeting.create');")
-    .replace('captureFormRecovery(form)', "captureFormRecovery(form, { rowKeys: { lines: 'key' } })")
-    .replace('failureDetails: true', 'failureDetails: true, resolveAction: resolveContractAction') : CLIENT;
-  return { 'client.ts': client, 'verify-browser.ts': browserVerify(runtime, canonical) };
+  return { 'client.ts': starterClient(canonical), 'verify-browser.ts': browserVerify(runtime, canonical) };
 }
 
 export function starterBrowserReadme(run: string, canonical = false): string {
   return `\n## Verify both browser paths\n\nRun \`${run} install:browser\` once, then \`${run} verify:browser\` to test native and enhanced submissions for both buttons${canonical ? ' in Chromium, Firefox, and WebKit' : ''}. The command starts a loopback fixture, saves redacted evidence in a new \`.typehtml-browser-*\` directory, and uses the installed TypeHTML CLI to check it. Each run prints its evidence path. Use synthetic values in this verification.\n\nThe browser module is built locally and served at \`/client.js\`. It uses the rendered form's actions and keeps value updates and error rendering in the application. With JavaScript disabled, the same buttons submit native HTML.\n`;
 }
 
-const CLIENT = String.raw`import { captureFormRecovery, createSubmissionTask, submitNativeForm,
-  type StructuredSubmissionResult } from '@0disoft/typehtml/browser';
+function starterClient(canonical: boolean): string {
+  return `import { ${canonical ? 'createContractActionResolver, ' : ''}createNativeFormFeedback, createSubmissionTask,
+  type StructuredSubmissionResult } from '@0disoft/typehtml/browser';${canonical ? "\nimport { formActions } from './generated/form-actions.ts';" : ''}
 
 const scope = document.querySelector<HTMLElement>('[data-submission-scope]');
 const form = scope?.querySelector('form');
 if (scope && form) {
   const actions = new Set([form.action, ...Array.from(form.querySelectorAll<HTMLButtonElement>('button[formaction]'), button => button.formAction)]);
   const task = createSubmissionTask<StructuredSubmissionResult>();
-  const described = new Map<HTMLInputElement, string | null>();
-  const clear = () => {
-    scope.querySelector('[data-typehtml-error-summary]')?.remove();
-    for (const [field, previous] of described) {
-      field.removeAttribute('aria-invalid');
-      if (previous === null) field.removeAttribute('aria-describedby');
-      else field.setAttribute('aria-describedby', previous);
-    }
-    described.clear();
-  };
-  const summaryFor = (title: string) => {
-    const summary = document.createElement('section');
-    summary.tabIndex = -1;
-    summary.setAttribute('role', 'alert');
-    summary.setAttribute('data-typehtml-error-summary', '');
-    const heading = document.createElement('h2');
-    heading.textContent = title;
-    summary.append(heading);
-    return summary;
-  };
+  const mount = document.createElement('div');
+  scope.prepend(mount);
+  const feedback = createNativeFormFeedback(form, mount, { title: 'Check the submitted form'${canonical ? ", rowKeys: { lines: 'key' }" : ''} });${canonical ? "\n  const resolveAction = createContractActionResolver(formActions, 'greeting.create');" : ''}
   form.addEventListener('submit', event => {
-    const recovery = captureFormRecovery(form);
-    const sent = submitNativeForm(event, task, { allowAction: url => actions.has(url), failureDetails: true });
-    if (sent === undefined) return;
-    void sent.then(result => {
-      if (result.status === 'success') { location.assign(result.location); return; }
-      const state = recovery.plan(result.state);
-      clear();
-      for (const [name, value] of Object.entries(state.rawValues)) {
-        const field = form.elements.namedItem(name);
-        if (typeof value === 'string' && field instanceof HTMLInputElement) field.value = value;
-      }
-      const summary = summaryFor('Check the submitted form');
-      const list = document.createElement('ul');
-      for (const [index, issue] of state.issues.entries()) {
-        const item = document.createElement('li');
-        item.textContent = issue.message;
-        const field = issue.field === null ? null : form.elements.namedItem(issue.field);
-        if (field instanceof HTMLInputElement && field.id) {
-          const link = document.createElement('a');
-          link.href = '#' + encodeURIComponent(field.id);
-          link.textContent = issue.message;
-          item.replaceChildren(link);
-          item.id = form.id + '-browser-error-' + index;
-          if (!described.has(field)) described.set(field, field.getAttribute('aria-describedby'));
-          const existing = field.getAttribute('aria-describedby');
-          field.setAttribute('aria-describedby', existing ? existing + ' ' + item.id : item.id);
-          field.setAttribute('aria-invalid', 'true');
-        }
-        list.append(item);
-      }
-      summary.append(list);
-      scope.prepend(summary);
-      recovery.focusSummary(scope);
-    }).catch(() => {
-      clear();
-      scope.prepend(summaryFor('Submission interrupted. Review the form before trying again.'));
-      recovery.focusSummary(scope);
-    });
+    const sent = feedback.submit(event, task, { allowAction: url => actions.has(url), failureDetails: true${canonical ? ', resolveAction' : ''} });
+    void sent?.then(result => {
+      if (result.status === 'success') location.assign(result.location);
+    }).catch(() => feedback.showMessage('Submission interrupted. Review the form before trying again.'));
   });
   form.dataset.enhanced = 'ready';
 }
 `;
+}
 
 const CONTRACT_SCENARIOS = `const paired = defineContractBrowserVerification(formContract, {
   source: 'form.json', outDir: 'generated', baseline: 'baselines/form.json',
