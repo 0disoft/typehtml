@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.8.0 — In-process verification for canonical starters
+
+- Use `init --profile contract --with-verify` to add `verify:fast` on Node.js
+  and Bun. It checks generated files and TypeScript, exercises both native
+  actions against the app handler, and verifies captured HTML with Doctor.
+- Submission suites can verify canonical actions that share a POST path.
+  They use the rendered action selector and check the action identity and
+  contract digest in each 422 and 303 response.
+- Add `--with-browser` alongside `--with-verify` to also generate the existing
+  Playwright workflow for Chromium, Firefox, and WebKit.
+
 ## 1.7.0 — Output consumer evidence and action replay
 
 - Test synthetic canonical action outputs against a baseline Standard Schema
