@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.9.0 — Output consumer evidence in CI
+
+- Write versioned evidence from a canonical output consumer test, with both
+  action digests, tracked source digests and redacted sample statuses.
+- Use `typehtml-verify/5` to require fresh evidence for named comparisons.
+  Consumer failures fail CI. Missing or stale evidence is incomplete.
+  Static comparison policies retain their existing results.
+
 ## 1.8.0 — In-process verification for canonical starters
 
 - Use `init --profile contract --with-verify` to add `verify:fast` on Node.js
