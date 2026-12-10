@@ -21,7 +21,7 @@ See [Developer tools](DEVELOPER_TOOLS.md) for `createFormHelpers`, `createFormMe
 | `@0disoft/typehtml/adapters/react` | Injected host React hooks and native-to-React props | Host React; no bundled React dependency |
 | `@0disoft/typehtml/adapters/svelte` | Injected host writable store connection | Host Svelte; no bundled Svelte dependency |
 | `@0disoft/typehtml/adapters/capture` | Explicit Hono/Astro/SvelteKit rendered-state collection | Node.js 22+ / Bun 1.4+ |
-| `@0disoft/typehtml/sqlite/idempotency` | Durable generic idempotency and same-database atomic writes | Bun 1.4+ |
+| `@0disoft/typehtml/sqlite/idempotency` | Durable generic idempotency and atomic canonical router registration with `registerSqliteAtomicAction` | Bun 1.4+ |
 | `@0disoft/typehtml/reference/order` | Explicit Bun SQLite/Hono order reference | Bun 1.4+ |
 
 The public core is server-side code, not a browser bundle. The separate order reference is application-specific and does not turn the generic handler into a transaction coordinator.

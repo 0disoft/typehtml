@@ -557,8 +557,56 @@ Concurrent requests and a different input under the same key return
 `IDEMPOTENCY_BUSY` and `IDEMPOTENCY_CONFLICT` respectively. A completed request
 can replay even when the client missed the success response. The router uses
 the generic claim/completion protocol, so a crash between a business write
-and completion can still leave a blocked key. For a single-transaction
-SQLite guarantee, call `executeAtomic` from the host hook.
+and completion can still leave a blocked key. Use the SQLite registration
+helper below when both records belong to one database.
+
+### Register a same-database SQLite action
+
+On Bun, call `registerSqliteAtomicAction` in the router's registration
+callback for each action that needs one transaction. The host creates and
+migrates its business tables.
+
+```ts
+import { createContractFormRouter } from '@0disoft/typehtml';
+import { registerSqliteAtomicAction, SqliteIdempotencyStore } from '@0disoft/typehtml/sqlite/idempotency';
+import { contract, purchaseForm, guards } from './host.js';
+
+const store = new SqliteIdempotencyStore('./app.sqlite');
+const post = createContractFormRouter(contract, guards, action => ({
+  buy: registerSqliteAtomicAction(action, purchaseForm, {
+    idempotency: {
+      store,
+      principalScope: ({ tenantId, userId }) => JSON.stringify(['purchases', tenantId, userId]),
+    },
+    authorize({ principal }, db) {
+      return db.query('SELECT 1 FROM purchase_permissions WHERE tenant_id = ? AND user_id = ?')
+        .get(principal.tenantId, principal.userId) !== null;
+    },
+    execute({ principal, input }, db) {
+      const row = db.query<{ receiptId: number }, [string, string]>(
+        'INSERT INTO purchases (tenant_id, product) VALUES (?, ?) RETURNING id AS receiptId',
+      ).get(principal.tenantId, input.product);
+      if (row === null) throw new Error('purchase did not return a receipt');
+      return row;
+    },
+    project: receipt => receipt,
+    success: ({ receiptId }) => ({ location: '/purchase/' + receiptId }),
+  }),
+}));
+```
+
+Keep `principalScope` and `identifyInput` pure. Keep authorization read-only
+and use the supplied connection for synchronous business SQL. The helper
+owns the transaction and checks current permissions even on replay. The
+receipt commits with the business write. The router runs projection,
+output validation, and response hooks after commit.
+
+To migrate or roll back between generic and SQLite atomic registration, keep
+the database, form and action IDs, principal scope, input fingerprint and
+receipt shape compatible. The helper uses the existing replay table and
+leaves pending, unknown and expired keys blocked. Retries after a rolled-back
+atomic write can reuse its key. Use a transactional outbox for effects such
+as email or external HTTP calls.
 
 ### Durable Bun SQLite storage and atomic database writes
 

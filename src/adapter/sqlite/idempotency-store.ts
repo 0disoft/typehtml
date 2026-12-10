@@ -1,5 +1,11 @@
 import { Database } from 'bun:sqlite';
 import { isAsyncFunction } from 'node:util/types';
+import { FormHttpError, type FormContext } from '../../form/boundary.ts';
+import { boundAction } from '../../form/contract-runtime.ts';
+import { prepareContractActionIdentity, type ContractRouteRequestIdentityOptions } from '../../form/contract-idempotency.ts';
+import type { ContractRouteActionOptions, PrepareRouteAction } from '../../form/contract-router.ts';
+import type { DefinedSchemaForm } from '../../form/schema-form.ts';
+import type { AnyStandardSchema, InferStandardInput, InferStandardOutput } from '../../form/standard-schema.ts';
 import {
   assertIdempotencyClaim, assertIdempotencyIdentity, createIdempotencyKey, encodeIdempotencyValue, IdempotencyError,
   type IdempotencyClaim, type IdempotencyClaimResult, type IdempotencyIdentity, type IdempotencyJson, type IdempotencyStore,
@@ -10,6 +16,53 @@ interface Row { input_digest: string; token: string; expires_at: number; state: 
 function isDeclaredAsync(callback: Function): boolean {
   // util/types does not recognize bound async functions, but their intrinsic tag is retained.
   return isAsyncFunction(callback) || Object.prototype.toString.call(callback) === '[object AsyncFunction]';
+}
+
+export type SqliteAtomicActionOptions<Input, Output, Principal extends object, Result extends IdempotencyJson, Projected = Output> =
+  Omit<ContractRouteActionOptions<Input, Output, Principal, NoInfer<Result>, Projected>, 'authorize' | 'execute' | 'idempotency'> & {
+    readonly authorize: (context: FormContext<Input, Principal>, db: Database) => boolean;
+    readonly execute: (context: FormContext<Input, Principal>, db: Database) => Result;
+    readonly idempotency: ContractRouteRequestIdentityOptions<Input, Principal> & Readonly<{
+      store: SqliteIdempotencyStore;
+      ttlMs?: number;
+    }>;
+  };
+
+/** Register one canonical router action with same-database authorization, SQL and receipt storage. */
+export function registerSqliteAtomicAction<Principal extends object, Input extends AnyStandardSchema, Output extends AnyStandardSchema, Result extends IdempotencyJson>(
+  register: PrepareRouteAction<Principal>,
+  form: DefinedSchemaForm<DefinedSchemaForm['fields'], Input, Output>,
+  options: SqliteAtomicActionOptions<InferStandardOutput<Input>, InferStandardOutput<Output>, NoInfer<Principal>, Result, InferStandardInput<Output>>,
+): ReturnType<PrepareRouteAction<Principal>> {
+  const identity = boundAction(form);
+  if (identity === undefined) throw new TypeError('atomic SQLite actions require a bound contract action');
+  if (form.protocol?.requestKey !== 'required') throw new TypeError('atomic SQLite actions require a declared request key');
+  const { idempotency, authorize, execute, ...response } = options;
+  if (typeof authorize !== 'function' || typeof execute !== 'function' || isDeclaredAsync(authorize) || isDeclaredAsync(execute)) {
+    throw new TypeError('atomic SQLite action callbacks must be synchronous functions');
+  }
+  const { store, ttlMs } = idempotency;
+  if (!(store instanceof SqliteIdempotencyStore)) throw new TypeError('atomic SQLite actions require a SqliteIdempotencyStore');
+  const identify = prepareContractActionIdentity(identity, idempotency);
+  return register(form, {
+    ...response,
+    // Authorization runs under the SQLite write lock, including for completed keys.
+    authorize: () => true,
+    execute(context) {
+      const signal = context.request.signal;
+      const transactionContext = Object.freeze({ ...context, signal });
+      const requestIdentity = identify(transactionContext);
+      try {
+        return store.executeAtomic({ ...requestIdentity, signal, ttlMs,
+          authorize: authorize.bind(options, transactionContext),
+          execute: execute.bind(options, transactionContext),
+        }).value;
+      } catch (error) {
+        if (error instanceof IdempotencyError && error.code === 'IDEMPOTENCY_FORBIDDEN') throw new FormHttpError(404, 'NOT_FOUND');
+        throw error;
+      }
+    },
+  });
 }
 
 /** Durable token-fenced storage. Keys are never silently recycled; expired rows remain uniqueness tombstones. */

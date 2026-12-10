@@ -27,7 +27,7 @@ interface RegisteredAction<Principal extends object> {
   readonly uploadStore?: TemporaryUploadStore;
   readonly run: (request: Request, url: URL, principal: Readonly<Principal>, wire: Awaited<ReturnType<typeof readSchemaTransport>>) => Promise<Response>;
 }
-type PrepareRouteAction<Principal extends object> = <Input extends AnyStandardSchema, Output extends AnyStandardSchema, Result>(
+export type PrepareRouteAction<Principal extends object> = <Input extends AnyStandardSchema, Output extends AnyStandardSchema, Result>(
   form: DefinedSchemaForm<DefinedSchemaForm['fields'], Input, Output>,
   options: ContractRouteActionOptions<InferStandardOutput<Input>, InferStandardOutput<Output>, Principal, Result, InferStandardInput<Output>>,
 ) => RouteAction;
