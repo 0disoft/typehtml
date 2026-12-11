@@ -133,6 +133,50 @@ describe('SQLite sessions and credentials', () => {
     }
   });
 
+  it.each(['GET', 'POST'] as const)('rolls back failed %s login replacement before issuing a cookie', async (method) => {
+    const filename = await databasePath();
+    const loaded = await loadBoundaryContract(CONTRACT);
+    const order = new SqliteOrderStore(':memory:');
+    const sessions = new SqliteSessionStore(filename);
+    const database = new Database(filename, { strict: true });
+    try {
+      const old = sessions.create(principal);
+      const authenticated = { ...principal, subjectId: 'new-subject' };
+      const app = createOrderApp({ loaded, sessions, allowedOrigins: ['http://app.test'],
+        coordinator: new OrderCoordinator({ loaded, bindings: createOrderBindings(), storage: order }),
+        demo: { principal, productId: 'p_100' },
+        credentials: method === 'POST' ? { verify: async () => authenticated } : undefined,
+      });
+      const login = () => app.request('/login', { method,
+        headers: { cookie: `bc_session=${old.id}`, accept: 'text/html', origin: 'http://app.test',
+          'content-type': 'application/x-www-form-urlencoded' },
+        ...(method === 'POST' ? { body: new URLSearchParams({ tenantId: 'tenant_1', subjectId: 'new-subject', password: 'fixture' }) } : {}),
+      });
+      const count = database.query('SELECT count(*) AS total FROM auth_sessions');
+      for (const operation of ['DELETE', 'INSERT'] as const) {
+        database.exec(`CREATE TRIGGER fail_session_write BEFORE ${operation} ON auth_sessions
+          BEGIN SELECT RAISE(ABORT, 'session write failed'); END`);
+        const failure = await login();
+        expect(failure.status).toBe(500);
+        expect(failure.headers.get('set-cookie')).toBeNull();
+        expect(count.get()).toEqual({ total: 1 });
+        expect(sessions.get(old.id)).toEqual(old);
+        database.exec('DROP TRIGGER fail_session_write');
+      }
+      const success = await login();
+      expect(success.status).toBe(303);
+      const id = success.headers.get('set-cookie')?.match(/^bc_session=([^;]+)/)?.[1];
+      expect(id).toBeDefined();
+      expect(sessions.get(id!)?.principal.subjectId).toBe(method === 'POST' ? authenticated.subjectId : principal.subjectId);
+      expect(sessions.get(old.id)).toBeNull();
+      expect(count.get()).toEqual({ total: 1 });
+    } finally {
+      database.close();
+      sessions.close();
+      order.close();
+    }
+  });
+
   it('rejects credentials revoked while password verification is in flight', async () => {
     const credentials = new SqliteCredentialStore(await databasePath());
     await credentials.seed('tenant_1', 'subject_1', 'correct horse');

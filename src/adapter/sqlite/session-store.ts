@@ -106,6 +106,13 @@ export class SqliteSessionStore implements SessionStore {
     return { id, principal: { ...principal, sessionId: id }, csrfToken };
   }
 
+  replace(previousId: string, principal: Principal): Session {
+    return this.db.transaction(() => {
+      this.revoke(previousId);
+      return this.create(principal);
+    }).immediate();
+  }
+
   rotate(id: string): Session | null {
     return this.db.transaction(() => {
       const current = this.get(id);

@@ -11,6 +11,8 @@ export type Session = Readonly<{
 export interface SessionStore {
   get(id: string): Session | null;
   create(principal: Principal): Session;
+  /** Atomically issue a login session and revoke the previous one, if it still exists. */
+  replace?(previousId: string, principal: Principal): Session;
   rotate(id: string): Session | null;
   revoke(id: string): void;
 }

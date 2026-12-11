@@ -100,6 +100,30 @@ async function begin(app: ReturnType<typeof createOrderApp>, cookie: string, csr
 }
 
 describe('Hono order adapter', () => {
+  it('cleans up an undelivered login session when a legacy store fails to revoke the previous session', async () => {
+    const { app, sessions, session, cookie, store } = await setup();
+    const create = sessions.create.bind(sessions);
+    const revoke = sessions.revoke.bind(sessions);
+    const issued: string[] = [];
+    sessions.create = (owner) => {
+      const replacement = create(owner);
+      issued.push(replacement.id);
+      return replacement;
+    };
+    sessions.revoke = (id) => {
+      if (id === session.id) throw new Error('could not revoke previous session');
+      revoke(id);
+    };
+    try {
+      const response = await app.request('/login', { headers: { cookie, accept: 'text/html' } });
+      expect(response.status).toBe(500);
+      expect(response.headers.get('set-cookie')).toBeNull();
+      expect(issued).toHaveLength(1);
+      expect(sessions.get(issued[0]!)).toBeNull();
+      expect(sessions.get(session.id)).toBe(session);
+    } finally { store.close(); }
+  });
+
   it('honors contract page, action, and receipt routes throughout the flow', async () => {
     const { store, loaded, sessions, session, cookie } = await setup();
     const value = structuredClone(loaded.value) as any;

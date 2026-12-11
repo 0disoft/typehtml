@@ -104,9 +104,7 @@ export function createOrderApp(options: OrderAppOptions) {
   app.get('/login', (c) => {
     assertAccept(c.req.raw);
     if (credentials !== undefined) return html(c, 200, renderLogin());
-    const session = sessions.create(demo.principal);
-    const previous = sessionFromRequest(c.req.raw, sessions);
-    if (previous !== null) sessions.revoke?.(previous.id);
+    const session = issueLoginSession(c.req.raw, sessions, demo.principal);
     c.header('Set-Cookie', serializeSessionCookie(session.id, secureCookies));
     return c.redirect(`${contract.page.path}?productId=${encodeURIComponent(demo.productId)}`, 303);
   });
@@ -129,9 +127,7 @@ export function createOrderApp(options: OrderAppOptions) {
     }
     const principal = await credentials.verify(tenantId, subjectId, password);
     if (principal === null) return html(c, 401, renderLogin('아이디 또는 비밀번호가 올바르지 않습니다.'));
-    const session = sessions.create(principal);
-    const previous = sessionFromRequest(c.req.raw, sessions);
-    if (previous !== null) sessions.revoke?.(previous.id);
+    const session = issueLoginSession(c.req.raw, sessions, principal);
     c.header('Set-Cookie', serializeSessionCookie(session.id, secureCookies));
     return c.redirect(`${contract.page.path}?productId=${encodeURIComponent(demo.productId)}`, 303);
   });
@@ -298,6 +294,23 @@ function formConstraints(loaded: LoadedBoundaryContract): FormConstraints {
 function requireSession(c: Context<AppEnv>, sessions: SessionStore): Session {
   const session = sessionFromRequest(c.req.raw, sessions);
   if (session === null) throw new OrderFailure(401, 'UNAUTHENTICATED');
+  return session;
+}
+
+function issueLoginSession(request: Request, sessions: SessionStore, principal: Principal): Session {
+  const previous = sessionFromRequest(request, sessions);
+  if (previous === null) return sessions.create(principal);
+  if (sessions.replace !== undefined) return sessions.replace(previous.id, principal);
+
+  const session = sessions.create(principal);
+  try { sessions.revoke?.(previous.id); }
+  catch (error) {
+    try { sessions.revoke(session.id); }
+    catch (cleanup) {
+      throw new AggregateError([error, cleanup], 'session replacement and cleanup failed', { cause: error });
+    }
+    throw error;
+  }
   return session;
 }
 
