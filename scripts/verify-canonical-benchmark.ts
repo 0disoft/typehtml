@@ -113,7 +113,8 @@ export async function runCanonicalBenchmark(baselineDist: string, candidateDist:
   const load = (dist: string, file: string) => import(pathToFileURL(resolve(dist, file)).href);
   const baseline: typeof verifyWorkspace = (await load(baselineDist, 'verify-workspace.js')).verifyWorkspace;
   const candidate: typeof verifyWorkspace = (await load(candidateDist, 'verify-workspace.js')).verifyWorkspace;
-  const measure: typeof measureVerification = (await load(candidateDist, 'verify-metrics.js')).measureVerification;
+  const measureBefore: typeof measureVerification = (await load(baselineDist, 'verify-metrics.js')).measureVerification;
+  const measureAfter: typeof measureVerification = (await load(candidateDist, 'verify-metrics.js')).measureVerification;
   const root = await mkdtemp(join(tmpdir(), 'typehtml-canonical-bench-'));
   const workspace = join(root, 'workspace.json');
   const environment = 'canonical-benchmark';
@@ -135,19 +136,17 @@ export async function runCanonicalBenchmark(baselineDist: string, candidateDist:
         assert.equal((await baseline(workspace, priorOptions)).exitCode, 0);
         assert.equal((await candidate(workspace, nextOptions)).exitCode, 0);
       }
-      const before: number[] = [];
+      const before: Measured[] = [];
       const after: Measured[] = [];
       for (let index = -1; index < samples; index++) {
         if (mode === 'one-action-change') await materialize(join(root, projects[0]!.root), index % 2 === 0 ? 1 : 0);
         async function prior() {
-          const started = performance.now();
-          const result = await baseline(workspace, incremental ? priorOptions : undefined);
-          const elapsedMs = performance.now() - started;
-          if (index >= 0) before.push(elapsedMs);
-          return result;
+          const result = await measureBefore(() => baseline(workspace, incremental ? priorOptions : undefined));
+          if (index >= 0) before.push(result);
+          return result.result;
         }
         async function next() {
-          const result = await measure(() => candidate(workspace, incremental ? nextOptions : undefined));
+          const result = await measureAfter(() => candidate(workspace, incremental ? nextOptions : undefined));
           if (index >= 0) after.push(result);
           return result.result;
         }
@@ -162,8 +161,8 @@ export async function runCanonicalBenchmark(baselineDist: string, candidateDist:
         }
       }
       console.log(JSON.stringify({ mode, projects: projects.length, formsPerProject: forms.length, engines, fieldsPerForm: fieldCount, samples,
-        baselineMs: stats(before), candidateMs: stats(after.map(({ elapsedMs }) => elapsedMs)),
-        candidatePhases: phaseStats(after),
+        baselineMs: stats(before.map(({ elapsedMs }) => elapsedMs)), candidateMs: stats(after.map(({ elapsedMs }) => elapsedMs)),
+        baselinePhases: phaseStats(before), candidatePhases: phaseStats(after),
         doctorBindingsReused: after.at(-1)?.result.incremental?.projects[0]?.doctorBindingsReused ?? 0,
       }));
     }
