@@ -161,6 +161,10 @@ export class SqliteSessionStore implements SessionStore {
 
 type CredentialRow = { password_hash: string };
 
+const credentialHashOptions = { algorithm: 'argon2id', memoryCost: 65536, timeCost: 2 } as const;
+// Public dummy digest with the same Argon2id parameters as hashes produced by seed().
+const missingCredentialHash = '$argon2id$v=19$m=65536,t=2,p=1$/rNgD6RESN3L90vYVAcEznTBj3/EtqkBqAabQRsaSD4$jU8dF6ezsnmmGylqNb1vHNgOavNUgljeBWS/IABmqc4';
+
 export class SqliteCredentialStore implements CredentialStore {
   private readonly db: Database;
 
@@ -181,7 +185,7 @@ export class SqliteCredentialStore implements CredentialStore {
   }
 
   async seed(tenantId: string, subjectId: string, password: string, active = true): Promise<void> {
-    const passwordHash = await Bun.password.hash(password, { algorithm: 'argon2id' });
+    const passwordHash = await Bun.password.hash(password, credentialHashOptions);
     this.db
       .query(`
         INSERT INTO auth_credentials (tenant_id, subject_id, password_hash, active)
@@ -195,14 +199,13 @@ export class SqliteCredentialStore implements CredentialStore {
     const row = this.db
       .query('SELECT password_hash FROM auth_credentials WHERE tenant_id = ? AND subject_id = ? AND active = 1')
       .get(tenantId, subjectId) as CredentialRow | null;
-    if (row === null) return null;
     let matches = false;
     try {
-      matches = await Bun.password.verify(password, row.password_hash);
+      matches = await Bun.password.verify(password, row?.password_hash ?? missingCredentialHash);
     } catch {
       matches = false;
     }
-    if (!matches) return null;
+    if (row === null || !matches) return null;
     const current = this.db
       .query('SELECT password_hash FROM auth_credentials WHERE tenant_id = ? AND subject_id = ? AND active = 1')
       .get(tenantId, subjectId) as CredentialRow | null;

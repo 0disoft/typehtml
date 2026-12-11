@@ -150,6 +150,31 @@ describe('SQLite sessions and credentials', () => {
     }
   });
 
+  it('verifies missing and inactive credentials with the same Argon2id work parameters and rejects them', async () => {
+    const credentials = new SqliteCredentialStore(':memory:');
+    const password = spyOn(Bun.password, 'verify');
+    try {
+      await credentials.seed('tenant_1', 'active', 'example-password');
+      await credentials.seed('tenant_1', 'inactive', 'example-password', false);
+      expect(await credentials.verify('tenant_1', 'active', 'incorrect')).toBeNull();
+      expect(await credentials.verify('tenant_1', 'missing', 'incorrect')).toBeNull();
+      expect(await credentials.verify('tenant_1', 'inactive', 'incorrect')).toBeNull();
+      expect(password).toHaveBeenCalledTimes(3);
+      const hashes = password.mock.calls.map(([, hash]) => String(hash));
+      expect(hashes[1]).toBe(hashes[2]);
+      expect(hashes[1]).not.toBe(hashes[0]);
+      expect(hashes.map(hash => hash.split('$').slice(1, 4))).toEqual(
+        Array.from({ length: 3 }, () => ['argon2id', 'v=19', 'm=65536,t=2,p=1']),
+      );
+
+      password.mockResolvedValueOnce(true);
+      expect(await credentials.verify('tenant_1', 'missing', 'example-password')).toBeNull();
+    } finally {
+      password.mockRestore();
+      credentials.close();
+    }
+  });
+
   it('shares a session and CSRF token across two instances', async () => {
     const path = await databasePath();
     const a = new SqliteSessionStore(path);
