@@ -1,10 +1,12 @@
 import { expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { z } from 'zod';
 import { registerSqliteAtomicAction, SqliteIdempotencyStore } from '../../src/adapter/sqlite/idempotency-store.ts';
-import { bindContractAction, createContractFormRouter, defineFormContract, type FormContext } from '../../src/index.ts';
+import { bindContractAction, createContractFormRouter, createTemporaryUploadStore, defineFormContract, type FormContext, type UploadedFile } from '../../src/index.ts';
 
 const origin = 'https://purchases.invalid';
 const key = 'checkout-request-001';
@@ -127,6 +129,74 @@ test('an action with durable replay requires request keys in its canonical decla
     })).toThrow('require a declared request key');
   } finally {
     store.close();
+  }
+});
+
+test('replays identical uploaded bytes across connections and conflicts on changed bytes with the same metadata', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'typehtml-router-upload-key-'));
+  const filename = join(directory, 'purchases.sqlite');
+  const uploadDirectory = join(directory, 'uploads');
+  const database = new Database(filename, { strict: true });
+  const first = new SqliteIdempotencyStore(filename);
+  let reopened: SqliteIdempotencyStore | undefined;
+  try {
+    database.exec('CREATE TABLE purchases (id INTEGER PRIMARY KEY, invoice BLOB NOT NULL) STRICT');
+    const contract = defineFormContract({ ...definition, actions: { save: action }, multipart: {}, uploads: { invoice: { required: true } } });
+    const bound = bindContractAction(contract, 'save', { input: z.object({ product: z.string(),
+      invoice: z.custom<UploadedFile>(value => typeof value === 'object' && value !== null && 'kind' in value && value.kind === 'typehtml-upload/1'),
+    }).transform(async ({ product, invoice }) => {
+      const bytes = await new Response(invoice.stream()).arrayBuffer();
+      return { product, invoice, digest: createHash('sha256').update(Buffer.from(bytes)).digest('hex') };
+    }) });
+    const observed: UploadedFile[] = [];
+    const uploadStore = createTemporaryUploadStore({ directory: uploadDirectory });
+    const createRoute = (store: SqliteIdempotencyStore) => createContractFormRouter(contract, { ...common, uploadStore }, register => ({
+      save: register<typeof bound.input, typeof bound.output, { receipt: number }>(bound, {
+        authorize({ input }) { observed.push(input.invoice); return true; },
+        async execute({ input }) {
+          const bytes = new Uint8Array(await new Response(input.invoice.stream()).arrayBuffer());
+          const row = database.query<{ receipt: number }, [Uint8Array]>('INSERT INTO purchases (invoice) VALUES (?) RETURNING id AS receipt').get(bytes);
+          if (row === null) throw new Error('no upload receipt was created');
+          return { receipt: row.receipt };
+        },
+        project: result => result, success: ({ receipt }) => ({ location: '/receipt/' + receipt }),
+        idempotency: { store, principalScope: principal => principal.id, identifyInput: ({ product, digest }) => ({ product, digest }) },
+      }),
+    }));
+    const post = (bytes: number[]) => {
+      const body = new FormData();
+      body.set('_bc_csrf', token);
+      body.set('_bc_request', key);
+      body.set('product', 'paper');
+      body.set('invoice', new Blob([Uint8Array.from(bytes)], { type: 'application/octet-stream' }), 'invoice.bin');
+      return new Request(origin + action.path, { method: 'POST', body, headers: { Origin: origin, 'x-user': 'buyer' } });
+    };
+    const bytes = [0, 255, 8];
+    const original = await createRoute(first)(post(bytes));
+    expect(original.status).toBe(303);
+    expect(original.headers.get('location')).toBe('/receipt/1');
+    expect(await readdir(uploadDirectory)).toEqual([]);
+    first.close();
+
+    reopened = new SqliteIdempotencyStore(filename);
+    const route = createRoute(reopened);
+    const replay = await route(post(bytes));
+    expect(replay.status).toBe(303);
+    expect(replay.headers.get('location')).toBe('/receipt/1');
+    expect(await readdir(uploadDirectory)).toEqual([]);
+
+    const conflict = await route(post([0, 254, 8]));
+    expect(conflict.status).toBe(409);
+    expect(await conflict.text()).toContain('IDEMPOTENCY_CONFLICT');
+    expect(database.query('SELECT id, hex(invoice) AS bytes FROM purchases').all()).toEqual([{ id: 1, bytes: '00FF08' }]);
+    expect(observed.map(({ name, type, size }) => [name, type, size])).toEqual(Array.from({ length: 3 }, () => ['invoice.bin', 'application/octet-stream', 3]));
+    for (const file of observed) expect(() => file.stream()).toThrow('lifetime');
+    expect(await readdir(uploadDirectory)).toEqual([]);
+  } finally {
+    first.close();
+    reopened?.close();
+    database.close();
+    await rm(directory, { recursive: true, force: true });
   }
 });
 
