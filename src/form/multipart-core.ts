@@ -4,8 +4,8 @@ import { recordRejectedField } from '../runtime/wire-rejection.ts';
 import { captureUploadedFile, type TemporaryUpload, type TemporaryUploadStore, type UploadedFile } from './upload-capability.ts';
 import { UPLOAD_LIMITS, type UploadFields } from './uploads.ts';
 import { assertMultipartTransport, type MultipartLimits } from './multipart-limits.ts';
+import { waitForUploadCleanup } from './upload-cleanup.ts';
 
-const MAX_CLEANUP_WAIT_MS = 1000;
 const keyEncoder = new TextEncoder();
 
 export interface MultipartReadResult {
@@ -172,16 +172,10 @@ export async function readMultipartForm(request: Request, limits: MultipartLimit
     return Object.freeze({ entries: Object.freeze(entries), files: captured, dispose });
   } catch (error) {
     stop(error);
-    const cleanup = dispose();
     const cleanupFailure = (cause: unknown) => new AggregateError([error, cause], 'multipart read and cleanup failed', { cause: error });
-    let cleanupTimer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const finished = await Promise.race([cleanup.then(() => true), new Promise<false>((resolve) => {
-        cleanupTimer = setTimeout(() => resolve(false), MAX_CLEANUP_WAIT_MS);
-      })]);
-      if (!finished) void cleanup.catch((cause) => onLateCleanupError?.(cleanupFailure(cause)));
+      await waitForUploadCleanup(dispose(), (cause) => onLateCleanupError?.(cleanupFailure(cause)));
     } catch (cause) { throw cleanupFailure(cause); }
-    finally { if (cleanupTimer !== undefined) clearTimeout(cleanupTimer); }
     if (signal.aborted && signal.reason instanceof WireError) throw signal.reason;
     if (error instanceof WireError) throw error;
     if (error instanceof UploadStorageError) throw error;

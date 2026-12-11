@@ -8,6 +8,7 @@ import { consumeRateLimit, RateLimitError, RateLimitUnavailableError } from './r
 import { successLocation } from './location.ts';
 import { CONTRACT_SUBMISSION_MEDIA_TYPE, prepareStructuredSubmission, STRUCTURED_SUBMISSION_MEDIA_TYPE, structuredSuccess, type StructuredSubmissionOptions } from './submission-response.ts';
 import { ACTION_HEADER_NAMES, type FormActionIdentity } from './action-identity.ts';
+import { waitForUploadCleanup } from './upload-cleanup.ts';
 
 export { successLocation } from './location.ts';
 
@@ -101,17 +102,26 @@ function failure(status: number, code: string, extra?: HeadersInit): Response {
 function invoke<Args extends unknown[], Value>(hook: (...args: Args) => Value, receiver: unknown, args: Args): Value {
   return Reflect.apply(hook, receiver, args);
 }
-async function withRequestCleanup<Value>(run: (register: (dispose?: () => Promise<void>) => void) => Promise<Value>): Promise<Value> {
+async function withRequestCleanup<Value>(run: (register: (dispose?: () => Promise<void>) => void) => Promise<Value>,
+  reportError: (error: unknown) => void,
+): Promise<Value> {
   let cleanup: (() => Promise<void>) | undefined;
   let failed = false;
   let primary: unknown;
   try { return await run((dispose) => { cleanup = dispose; }); }
   catch (error) { failed = true; primary = error; throw error; }
   finally {
-    try { await cleanup?.(); }
-    catch (error) {
-      if (failed) throw new AggregateError([primary, error], 'form operation and cleanup failed', { cause: primary });
-      throw error;
+    if (cleanup !== undefined) {
+      const cleanupFailure = (error: unknown) => failed
+        ? new AggregateError([primary, error], 'form operation and cleanup failed', { cause: primary }) : error;
+      try {
+        const finished = await waitForUploadCleanup(cleanup(), (error) => reportError(cleanupFailure(error)));
+        if (!finished) reportError(cleanupFailure(new Error('temporary upload cleanup timed out')));
+      } catch (error) {
+        if (failed) throw cleanupFailure(error);
+        // The action may already have persisted its result. Preserve its response.
+        reportError(error);
+      }
     }
   }
 }
@@ -160,7 +170,7 @@ export function createBoundaryRequestHandler<Principal extends object>(
           }
         }
         return run({ request, url, principal, reportError, registerCleanup, representation });
-      });
+      }, reportError);
     } catch (error) {
       if (error instanceof RateLimitUnavailableError || error instanceof IdempotencyError && error.status === 503) {
         reportError(error);

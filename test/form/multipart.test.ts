@@ -381,6 +381,48 @@ describe('multipart schema form request lifetime', () => {
     expect(observed).toBeInstanceOf(UploadStorageError); expect((observed as UploadStorageError).cause).toBe(reason); expect(executed).toBe(0);
   });
 
+  test.each(['failure', 'timeout', 'protocol-timeout'] as const)('preserves the form outcome during upload cleanup %s', async (mode) => {
+    await withStore(async (store, directory) => {
+      const cleanupError = new Error('temporary store failed during disposal');
+      const { promise: pause, resolve: resume } = Promise.withResolvers<void>();
+      const { promise: diagnosed, resolve: diagnose } = Promise.withResolvers<void>();
+      const errors: unknown[] = [];
+      let executions = 0;
+      const uploadStore: TemporaryUploadStore = { async open(metadata, signal) {
+        const upload = await store.open(metadata, signal);
+        return { ...upload, async dispose() {
+          if (mode !== 'failure') await pause;
+          await upload.dispose();
+          throw cleanupError;
+        } };
+      } };
+      const handle = createSchemaFormHandler(uploadForm, { uploadStore, allowedOrigins: ['https://app.test'],
+        authenticate: () => ({}), csrfToken: () => 'token', authorize: () => true,
+        execute: () => { executions++; return 'saved'; }, project: (value) => value, success: () => ({ location: '/done' }),
+        onError: (error) => {
+          errors.push(error);
+          const disposal = mode === 'protocol-timeout' && error instanceof AggregateError ? error.errors[1] : error;
+          if (disposal instanceof AggregateError && disposal.errors.includes(cleanupError)) diagnose();
+        },
+      });
+      try {
+        const response = await handle(mode === 'protocol-timeout' ? uploadRequest([uploadParts[1]!]) : uploadRequest());
+        if (mode === 'protocol-timeout') {
+          expect(response.status).toBe(400);
+          expect(await response.text()).toContain('MISSING_CSRF');
+          expect(executions).toBe(0);
+        } else {
+          expect(response.status).toBe(303);
+          expect(response.headers.get('location')).toBe('/done');
+          expect(executions).toBe(1);
+        }
+        if (mode === 'timeout') expect(errors).toEqual([expect.objectContaining({ message: 'temporary upload cleanup timed out' })]);
+      } finally { resume(); }
+      await diagnosed;
+      expect(await readdir(directory)).toEqual([]);
+    });
+  });
+
   test('an operation failure plus cleanup failure retains both causes after actual file deletion', async () => {
     await withStore(async (store, directory) => {
       const primary = new Error('business failure'); const cleanup = new Error('cleanup reporting failure'); let observed: unknown;
