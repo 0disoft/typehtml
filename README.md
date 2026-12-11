@@ -4,7 +4,7 @@ Typed contracts for native HTML forms and server boundaries.
 
 `@0disoft/typehtml` connects typed input schemas, native forms, and server handlers. Use a flat JSON contract or a Standard Schema validator with explicit transport fields. It provides bounded URL-encoded and opt-in multipart parsing, typed decoded input, public output validation, and a Doctor CLI that finds form/contract mismatches. It uses ordinary HTML and standard `Request`/`Response` routes.
 
-This checkout contains **`1.18.0`**. The public npm package is `@0disoft/typehtml`.
+This checkout contains **`1.19.0`**. The public npm package is `@0disoft/typehtml`.
 
 For a v1 project, select `--profile contract`. The same declaration drives the
 runtime, the native form, generated browser action identities, and Doctor. Add
@@ -20,9 +20,9 @@ when your app renders recovered values and errors.
 For an existing project:
 
 ```sh
-npm install @0disoft/typehtml@1.18.0
+npm install @0disoft/typehtml@1.19.0
 # Or:
-bun add @0disoft/typehtml@1.18.0
+bun add @0disoft/typehtml@1.19.0
 ```
 
 ## Start a project
@@ -30,7 +30,7 @@ bun add @0disoft/typehtml@1.18.0
 Requirements: Node.js 22+ or Bun 1.4+ for the package and CLI. Choose a Node.js 22+ compiled ESM or Bun 1.4+ starter with --runtime node|bun, independently of the package manager.
 
 ```sh
-npx --yes --package=@0disoft/typehtml@1.18.0 typehtml init ./my-typehtml-app --runtime node --package-manager npm
+npx --yes --package=@0disoft/typehtml@1.19.0 typehtml init ./my-typehtml-app --runtime node --package-manager npm
 cd my-typehtml-app
 npm install
 npm run generate
@@ -120,7 +120,7 @@ The [developer tools guide](docs/DEVELOPER_TOOLS.md) covers opt-in field-name ty
 ## Support and responsibilities
 
 - Native POST forms with flat JSON contracts, or Standard Schema validators with explicit string/integer/boolean, repeated-array, fixed nested-path and bounded dynamic-row transport fields.
-- Opt-in multipart files with streaming byte/count/deadline limits and request-owned private temporary storage; see [uploads](docs/UPLOADS.md).
+- Opt-in multipart files with streaming byte, count and deadline limits. Node and Bun provide temporary disk storage by default. The Fetch router accepts a host-provided private temporary store. [Uploads](docs/UPLOADS.md)
 - Strict duplicate/unknown-key rejection, bounded body reads, origin/CSRF checks, explicit authentication and authorization hooks, and validated public output.
 - Selected static form snapshots: explicit form bindings, effective submitter targets, declared rich field supply/cardinality, upload structure, request limits and bounded integer constraint witnesses.
 - Node.js 22+ and Bun 1.4+ for the core and CLI. The SQLite order reference is a separate Bun-only entry point.

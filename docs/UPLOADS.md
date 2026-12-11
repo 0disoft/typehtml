@@ -32,3 +32,22 @@ The default store uses private temporary directories and generated storage names
 `uploadStore` optionally implements `TemporaryUploadStore.open(metadata, signal)` returning `write`, `finish`, and `dispose`. Custom stores must provide private temporary storage, respect cancellation and settle their I/O; the library cannot stop arbitrary non-cooperative host code. Storage failures produce a generic 500 and preserve the original `cause` for `onError`. Cleanup attempts every acquired upload and preserves both primary and cleanup exceptions.
 
 Upload names may use fixed nested paths. They cannot overlap text leaves or a dynamic collection domain. Dynamic-row file declarations and resumable/direct-to-object-store upload protocols are not implemented. Doctor can check declared control/encoding structure; it cannot verify uploaded bytes, MIME authenticity, malware scanning, or durable storage policy.
+
+## Fetch runtimes
+
+Use a canonical `typehtml-form/2` contract with `multipart` limits and declared
+`uploads`. Run `typehtml generate --form form.json --out-dir generated --with-fetch`
+to generate the typed Fetch module. Pass your private store as `uploadStore`
+when calling `createContractFormRouter` from `@0disoft/typehtml/fetch`.
+The Fetch router requires the store for every multipart contract.
+URL-encoded contracts use their existing options.
+
+The Fetch entry point exports `TemporaryUploadStore`, `TemporaryUpload`,
+`UploadMetadata`, `UploadedFile` and `UploadStorageError`. A store's
+`open(metadata, signal)` acquires an upload handle. Its `write(bytes, signal)`
+streams chunks into private temporary storage. Its `finish()` provides a
+readable capability, and its `dispose()` closes any readers and removes the
+temporary data. Respect cancellation in both `open` and `write`, and clean up
+any resources acquired by an `open` that fails before returning a handle.
+Await durable writes inside the authorized action. A returned upload refuses
+to open a stream after request cleanup starts.

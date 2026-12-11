@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.19.0 — Stream uploads in Fetch runtimes
+
+- Pass a private `TemporaryUploadStore` to the Fetch canonical router to accept multipart submissions with the same streaming limits and request cleanup as Node and Bun.
+- Generate a typed Fetch module for multipart canonical contracts with `generate --with-fetch`. The generated contract uses the same manifest and digests across runtimes.
+- The Node and Bun entry points continue to provide temporary disk storage by default.
+
 ## 1.18.0 — Share compilation across actions
 
 - Compile immutable input lookups once for actions with identical effective field and collection rules. Each action keeps its own address, declaration and behavior digests.

@@ -167,8 +167,7 @@ Capture fresh evidence for changed actions before reusing it as a release gate.
 ## Run a canonical form in a Fetch runtime
 
 Import server functions from `@0disoft/typehtml/fetch`. Generate the Fetch
-module from the same URL-encoded `typehtml-form/2` contract used by Node,
-Bun and Doctor.
+module from the same `typehtml-form/2` contract used by Node, Bun and Doctor.
 
 ```sh
 typehtml generate --form form.json --out-dir generated --with-fetch
@@ -219,9 +218,13 @@ For a handwritten TypeScript declaration, use `await defineFormContract(declarat
 For JSON supplied at runtime by the host, use `await parseFormContract(bytesOrText)`.
 All three paths compute the same canonical digests for the same declaration.
 
-Use the existing Node or Bun entry points for multipart file uploads, the
-packaged idempotency adapters, and the Bun SQLite reference runtime.
-In the Fetch path, the host owns storage and durable business operations.
+For multipart uploads, declare `multipart` and `uploads` on the canonical
+contract and pass `uploadStore` to the Fetch router. The host supplies a
+private `TemporaryUploadStore` and can copy files to durable storage during
+authorized execution. [Request-owned uploads](UPLOADS.md#fetch-runtimes)
+
+Use the existing Node or Bun entry points for the packaged idempotency
+adapters and the Bun SQLite reference runtime.
 Declaring a request key makes the key available to the action. Durable
 replay requires a host implementation.
 
