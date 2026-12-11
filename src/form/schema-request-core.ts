@@ -1,9 +1,10 @@
 import type { DefinedSchemaForm } from './schema-form.ts';
 import { getPreparedFormTransport, decodeGroupedFormTransport, resolveTransportField, type PreparedFormTransport } from './transport.ts';
 import { readUrlEncodedEntries, WireError, type FormEntry } from '../runtime/wire.ts';
-import type { MultipartReadResult } from './multipart.ts';
+import { readMultipartForm, type MultipartReadResult } from './multipart-core.ts';
+import { assertMultipartTransport } from './multipart-limits.ts';
 import { decodeUploadFields } from './uploads.ts';
-import { cloneUploadInput, type UploadedFile } from './upload-capability.ts';
+import { cloneUploadInput, type TemporaryUploadStore, type UploadedFile } from './upload-capability.ts';
 import { fieldPath, groupFormEntries, rawFormValues, type GroupedFormEntries } from './fields.ts';
 import { validateStandard, standardIssuesToInputIssues, type InferStandardOutput } from './standard-schema.ts';
 import type { BoundaryValidation, RawFormValues } from './boundary.ts';
@@ -86,6 +87,23 @@ export function schemaEntryPolicy(form: DefinedSchemaForm) {
 
 export async function readUrlEncodedSchemaTransport(form: DefinedSchemaForm, request: Request): Promise<SchemaWireRequest> {
   return { entries: await readUrlEncodedEntries(request, form.limits, {}, schemaEntryPolicy(form)) };
+}
+
+export async function readSchemaWire(form: DefinedSchemaForm, request: Request, getStore?: () => TemporaryUploadStore,
+  onLateCleanupError?: (error: unknown) => void,
+): Promise<SchemaWireRequest> {
+  if (form.multipart === undefined) return readUrlEncodedSchemaTransport(form, request);
+  if (getStore === undefined) throw new TypeError('multipart forms require an uploadStore');
+  const multipart = await readMultipartForm(request, form.multipart, form.limits, schemaEntryPolicy(form), form.uploads, getStore(), onLateCleanupError);
+  return { entries: multipart.entries, multipart };
+}
+
+export function createSchemaTransport(form: DefinedSchemaForm, getStore?: () => TemporaryUploadStore) {
+  const multipart = form.multipart;
+  return {
+    ...(multipart === undefined ? {} : { assertTransport: (request: Request) => assertMultipartTransport(request, multipart) }),
+    read: (request: Request, reportError: (error: unknown) => void) => readSchemaWire(form, request, getStore, reportError),
+  };
 }
 
 export function parseSchemaRequest<Form extends DefinedSchemaForm>(form: Form, request: Request, acceptRequestKey: boolean,

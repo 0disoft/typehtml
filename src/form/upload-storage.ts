@@ -6,13 +6,8 @@ import { Readable } from 'node:stream';
 
 import type { TemporaryUploadStore, TemporaryUpload, UploadMetadata } from './upload-capability.ts';
 
-export { captureUploadedFile, cloneUploadInput, type UploadMetadata, type UploadedFile, type TemporaryUpload, type TemporaryUploadStore } from './upload-capability.ts';
-
-export function snapshotTemporaryUploadStore(providedStore?: TemporaryUploadStore): TemporaryUploadStore | undefined {
-  const open = providedStore?.open;
-  if (providedStore !== undefined && typeof open !== 'function') throw new TypeError('uploadStore must implement open');
-  return providedStore === undefined ? undefined : Object.freeze({ open: (metadata: Parameters<TemporaryUploadStore['open']>[0], signal: AbortSignal) => Reflect.apply(open!, providedStore, [metadata, signal]) });
-}
+export { captureUploadedFile, cloneUploadInput, snapshotTemporaryUploadStore,
+  type UploadMetadata, type UploadedFile, type TemporaryUpload, type TemporaryUploadStore } from './upload-capability.ts';
 
 /** Node/Bun disk storage: memory use is bounded by stream buffers, not upload size. */
 export function createTemporaryUploadStore(options: Readonly<{ directory?: string }> = {}): TemporaryUploadStore {

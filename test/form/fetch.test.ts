@@ -26,15 +26,22 @@ test('Fetch compilation retains action types and matches the Node contract and w
     .toEqual({ ok: true, value: { reason: '사무용품' } });
 });
 
-test('Fetch rejects file transport and invalid capabilities at registration', async () => {
-  const multipart = { ...definition, multipart: {}, uploads: { invoice: {} } };
-  await expect(portable.parseFormContract(JSON.stringify(multipart))).rejects.toThrow('require URL-encoded');
-  expect(() => portable.createContractFormRouter(defineFormContract(multipart), {
-    allowedOrigins: [origin], authenticate: () => ({}), csrfToken: () => 'fixture',
-  }, () => { throw new Error('unsupported transport reached action binding'); })).toThrow('require URL-encoded');
-  const contract = await portable.defineFormContract(definition);
+test('Fetch compiles multipart contracts and checks storage capabilities at registration', async () => {
+  const multipart = { ...definition, multipart: {}, uploads: { invoice: { required: true } } } as const;
+  const form = await portable.defineFormContract(multipart);
+  expect(await portable.parseFormContract(JSON.stringify(multipart))).toEqual(defineFormContract(multipart));
+  expect(form).toEqual(defineFormContract(multipart));
+  portable.bindContractAction(form, 'send', { validateDecoded(input) {
+    expectTypeOf(input).toBeUnknown();
+    return { value: input };
+  } });
   const common = { allowedOrigins: [origin], authenticate: () => ({}), csrfToken: () => 'fixture' };
-  expect(() => Reflect.apply(portable.createContractFormRouter, undefined, [contract, { ...common, uploadStore: {} }]))
+  const configure = () => { throw new Error('invalid storage reached action binding'); };
+  expect(() => portable.createContractFormRouter(form, common, configure)).toThrow('require an uploadStore');
+  expect(() => Reflect.apply(portable.createContractFormRouter, undefined, [form, { ...common, uploadStore: {} }, configure]))
+    .toThrow('uploadStore must implement open');
+  const contract = await portable.defineFormContract(definition);
+  expect(() => Reflect.apply(portable.createContractFormRouter, undefined, [contract, { ...common, uploadStore: {} }, configure]))
     .toThrow('upload storage is unavailable');
   const keyed = await portable.defineFormContract({ ...definition, protocol: { requestKey: 'required' } });
   const bound = portable.bindContractAction(keyed, 'send', { validateDecoded: value => ({ value }) });

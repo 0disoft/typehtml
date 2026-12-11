@@ -28,9 +28,6 @@ export async function createArtifactBundle(sourcePath: string, sourceLabel: stri
   }
   if (snapshot.format === FORM_CONTRACT_FORMAT) {
     const form = contractFromSnapshot(snapshot);
-    if (withFetch && form.definition.multipart !== undefined) {
-      throw new TypeError('--with-fetch requires a URL-encoded contract');
-    }
     const header = `// GENERATED from ${sourceLabel}; do not edit.\n// Source SHA256: ${snapshot.sourceSha256}\n`;
     const entries = Object.values(form.actions);
     const actions = Object.fromEntries(entries.map(({ formId, actionId, contractSha256, wire }) => [actionId, { formId, actionId, contractSha256, path: wire.path }]));

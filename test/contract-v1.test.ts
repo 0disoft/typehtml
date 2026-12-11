@@ -256,9 +256,12 @@ test('Fetch generation is additive, checks freshness and preserves unrelated fil
     await generateFiles(fetchGeneration);
     expect(await readFile(path, 'utf8')).toBe(generated);
 
-    await writeFile(contractPath, JSON.stringify({ ...contract.definition, multipart: {} }));
-    await expect(generateFiles(fetchGeneration)).rejects.toThrow('URL-encoded contract');
-    expect(await readFile(path, 'utf8')).toBe(generated);
+    await writeFile(contractPath, JSON.stringify({ ...contract.definition, multipart: {}, uploads: { attachment: { required: true } } }));
+    expect((await generateFiles(fetchGeneration)).status).toBe('written');
+    const multipart = await readFile(path, 'utf8');
+    expect(multipart).toContain('"multipart": {');
+    expect(multipart).toContain('"attachment": {');
+    expect((await generateFiles({ ...fetchGeneration, check: true })).status).toBe('current');
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 

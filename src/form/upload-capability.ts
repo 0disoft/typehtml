@@ -21,13 +21,22 @@ export interface TemporaryUploadStore {
   readonly open: (metadata: UploadMetadata, signal: AbortSignal) => Promise<TemporaryUpload>;
 }
 
+export function snapshotTemporaryUploadStore(providedStore?: TemporaryUploadStore): TemporaryUploadStore | undefined {
+  const open = providedStore?.open;
+  if (providedStore !== undefined && typeof open !== 'function') throw new TypeError('uploadStore must implement open');
+  return providedStore === undefined ? undefined : Object.freeze({ open: (metadata: UploadMetadata, signal: AbortSignal) => Reflect.apply(open!, providedStore, [metadata, signal]) });
+}
+
 const ownedUploads = new WeakSet<object>();
 /** Mark a host temporary-store result without granting capabilities to request data. */
-export function captureUploadedFile(file: UploadedFile, metadata: UploadMetadata, size: number): UploadedFile {
+export function captureUploadedFile(file: UploadedFile, metadata: UploadMetadata, size: number, isDisposed?: () => boolean): UploadedFile {
   if (file === null || typeof file !== 'object' || typeof file.stream !== 'function') throw new TypeError('temporary store must return an upload stream capability');
   const stream = file.stream;
   const captured: UploadedFile = Object.freeze({ ...metadata, kind: 'typehtml-upload/1', size,
-    stream: () => Reflect.apply(stream, file, []),
+    stream() {
+      if (isDisposed?.()) throw new Error('upload is outside its request lifetime');
+      return Reflect.apply(stream, file, []);
+    },
   });
   ownedUploads.add(captured);
   return captured;

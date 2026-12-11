@@ -3,7 +3,8 @@ import { decodeStrictJson } from './contract/strict-json-data.ts';
 import { assertFetchCsrfToken, sha256Utf8 } from './runtime/fetch-crypto.ts';
 import { compileContractDefinition, finishContractDefinition, type DefinedFormContract, type FormContractDefinition } from './form/contract-definition.ts';
 import { createContractRouter, type ContractRouterGuards, type PrepareRouteAction, type RouteAction } from './form/contract-router-core.ts';
-import { readUrlEncodedSchemaTransport } from './form/schema-request-core.ts';
+import { createSchemaTransport } from './form/schema-request-core.ts';
+import { snapshotTemporaryUploadStore, type TemporaryUploadStore } from './form/upload-capability.ts';
 
 export { bindContractAction, defineContractFormView } from './form/bind-contract.ts';
 export { contractAction, FORM_CONTRACT_FORMAT, type CompiledFormAction, type DefinedFormContract,
@@ -16,21 +17,13 @@ export { createFormHelpers } from './form/helpers.ts';
 export { encodeRowKey, getKeyedRowProps, keyedFieldName, rowOrderName } from './form/row-address.ts';
 export { validateSchemaFormInput } from './form/validation.ts';
 export { CONTRACT_SUBMISSION_MEDIA_TYPE } from './form/submission-response.ts';
+export { UploadStorageError } from './form/multipart-core.ts';
+export type { TemporaryUploadStore, TemporaryUpload, UploadedFile, UploadMetadata } from './form/upload-capability.ts';
 
-export type FetchFormContractDefinition = Omit<FormContractDefinition, 'multipart' | 'uploads'> & {
-  readonly multipart?: never;
-  readonly uploads?: never;
-};
-
-function requireUrlEncoded(definition: Pick<FormContractDefinition, 'multipart' | 'uploads'>): void {
-  if (definition.multipart !== undefined || Object.keys(definition.uploads ?? {}).length > 0) {
-    throw new TypeError('Fetch form contracts require URL-encoded transport');
-  }
-}
+export type FetchFormContractDefinition = FormContractDefinition;
 
 async function compile(definition: unknown): Promise<DefinedFormContract> {
   const draft = compileContractDefinition(definition);
-  requireUrlEncoded(draft.definition);
   const digest = (value: unknown) => sha256Utf8(canonicalJson(value));
   const [behaviorSha256, actionDigests] = await Promise.all([
     digest(draft.definition),
@@ -54,19 +47,24 @@ export async function parseFormContract(input: string | Uint8Array): Promise<Def
 }
 
 export type FetchContractFormRouterOptions<Principal extends object> = ContractRouterGuards<Principal> & {
-  readonly uploadStore?: never;
+  /** Required for multipart contracts. The host owns the private temporary storage. */
+  readonly uploadStore?: TemporaryUploadStore;
 };
 export type PrepareFetchRouteAction<Principal extends object> = PrepareRouteAction<Principal, false>;
 
-/** Route a URL-encoded canonical POST using only Fetch, streams and Web Crypto. */
+/** Route a canonical POST using Fetch, streams and Web Crypto. */
 export function createContractFormRouter<const D extends FormContractDefinition, Principal extends object>(
   contract: DefinedFormContract<D>, common: FetchContractFormRouterOptions<Principal>,
   configure: (action: PrepareFetchRouteAction<Principal>) => Readonly<Record<Extract<keyof D['actions'], string>, RouteAction>>,
 ): (request: Request) => Promise<Response> {
-  requireUrlEncoded(contract.definition);
-  if (common.uploadStore !== undefined) throw new TypeError('upload storage is unavailable in Fetch form routers');
+  const provided = common.uploadStore;
+  if (contract.definition.multipart === undefined && provided !== undefined) {
+    throw new TypeError('upload storage is unavailable for URL-encoded Fetch form routers');
+  }
+  const store = snapshotTemporaryUploadStore(provided);
+  if (contract.definition.multipart !== undefined && store === undefined) throw new TypeError('multipart Fetch form routers require an uploadStore');
   return createContractRouter<D, Principal, false>(contract, common, configure, {
     assertCsrf: assertFetchCsrfToken,
-    transport: form => ({ read: request => readUrlEncodedSchemaTransport(form, request) }),
+    transport: form => createSchemaTransport(form, store === undefined ? undefined : () => store),
   });
 }
