@@ -154,6 +154,55 @@ editing the contract and use `typehtml compare --action send --format v3` with
 the baseline and candidate manifests to review the effective declaration.
 Capture fresh evidence for changed actions before reusing it as a release gate.
 
+## Run a canonical form in a Fetch runtime
+
+Import server functions from `@0disoft/typehtml/fetch`. Use
+`await defineFormContract(declaration)` for a TypeScript declaration with
+inferred action input types. Use `await parseFormContract(bytesOrText)` for
+an existing `form.json` supplied by the host or bundler. Both compute the
+same canonical SHA-256 digests as the Node/Bun entry point. Keep using the
+TypeHTML CLI on Node or Bun to generate Doctor and browser artifacts.
+
+```ts
+import { bindContractAction, createContractFormRouter, parseFormContract } from '@0disoft/typehtml/fetch';
+import source from './form.json';
+import { authenticate, csrfToken, save } from './application.js';
+
+const contract = await parseFormContract(JSON.stringify(source));
+const send = bindContractAction(contract, 'send', {
+  validateDecoded: value => ({ value }),
+});
+const handle = createContractFormRouter(contract, {
+  allowedOrigins: ['https://forms.example'],
+  authenticate,
+  csrfToken,
+}, action => ({
+  send: action(send, {
+    authorize: ({ principal }) => principal.canSubmit,
+    execute: ({ input, principal, request }) => save(input, principal, request.signal),
+    project: receipt => ({ receipt }),
+    success: () => ({ location: '/thanks' }),
+    structuredSubmission: {},
+  }),
+}));
+
+export default { fetch: handle };
+```
+
+This example uses a single `send` action with a declared receipt output.
+With multiple actions, bind and configure all declared actions. The
+router accepts URL-encoded canonical POSTs, including native and structured
+responses, action-specific validation and keyed rows. Supply a host-owned
+session and CSRF token or a `verifyCsrf` hook for your token scheme. The
+default synchronizer comparison uses Web Crypto. Bound any external work
+as appropriate for the runtime and pass `request.signal` to it.
+
+Use the existing Node or Bun entry points for multipart file uploads, the
+packaged idempotency adapters, and the Bun SQLite reference runtime.
+In the Fetch path, the host owns storage and durable business operations.
+Declaring a request key makes the key available to the action. Durable
+replay requires a host implementation.
+
 ## Define a Standard Schema form
 
 `fields` is the explicit URL-encoded transport allowlist and codec profile. `input` validates the decoded object and may transform it; business hooks receive the validator's output type. `output` validates the explicitly projected public result. Unknown request keys are rejected before a validator can silently strip them.
