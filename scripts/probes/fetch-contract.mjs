@@ -1,19 +1,28 @@
-// Run in a disposable consumer with the packed archive, Miniflare, esbuild and Bun.
+// Run through scripts/fetch-contract-smoke.ts in a disposable consumer.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { resolve } from 'node:path';
 import { encodeRowKey, keyedFieldName, rowOrderName, CONTRACT_SUBMISSION_MEDIA_TYPE } from '@0disoft/typehtml/fetch';
 
-const resolveTools = process.env.TYPEHTML_WORKER_TOOLS === undefined
-  ? createRequire(import.meta.url) : createRequire(resolve(process.env.TYPEHTML_WORKER_TOOLS, 'package.json'));
+const resolveTools = createRequire(import.meta.url);
 const { Miniflare, convertV4MiniflareOptions } = resolveTools('miniflare');
 const { build } = resolveTools('esbuild');
+const cli = './node_modules/@0disoft/typehtml/dist/cli.js';
+const generateArgs = [cli, 'generate', '--form', 'form.json', '--out-dir', 'generated', '--with-fetch'];
+assert.equal(JSON.parse(execFileSync(process.execPath, generateArgs, { encoding: 'utf8' })).status, 'written');
+assert.equal(JSON.parse(execFileSync(process.execPath, [...generateArgs, '--check'], { encoding: 'utf8' })).status, 'current');
+const tsc = './node_modules/typescript/bin/tsc';
+execFileSync(process.execPath, [tsc, '--project', 'tsconfig.json'], { stdio: 'inherit' });
+
 const original = await readFile('fetch-contract-fixture.mjs', 'utf8');
-await writeFile('fetch-contract-node.mjs', original.replace('@0disoft/typehtml/fetch', '@0disoft/typehtml'));
+const server = await build({
+  stdin: { contents: original.replace('@0disoft/typehtml/fetch', '@0disoft/typehtml')
+    .replace('form-definition.fetch.ts', 'form-definition.ts'), resolveDir: process.cwd(), loader: 'js' },
+  bundle: true, format: 'esm', platform: 'node', packages: 'external', write: false,
+});
+await writeFile('fetch-contract-node.mjs', server.outputFiles[0].text);
 const { default: node, origin, token, row, definition } = await import('./fetch-contract-node.mjs');
-await writeFile('form.json', JSON.stringify(definition));
 
 const form = (action, reason, csrf = token, item = false) => {
   const body = new URLSearchParams({ _bc_action: action, _bc_csrf: csrf, reason });
@@ -87,6 +96,6 @@ try {
   const aborted = workerReport.find(({ name }) => name === 'cancel pending body');
   assert.match(aborted.body, /BODY_READ_ABORTED/);
   assert.deepEqual(aborted.headers.slice(-2), ['true', 'true']);
-  console.log(JSON.stringify({ status: 'passed', cases: workerReport.map(({ name, status }) => ({ name, status })),
+  console.log(JSON.stringify({ status: 'passed', domTypes: 'passed', cases: workerReport.map(({ name, status }) => ({ name, status })),
     compatibilityDate, compatibilityFlags, bundleBytes: bundle.outputFiles[0].contents.length }));
 } finally { await worker.dispose(); }

@@ -1,0 +1,17 @@
+import { bindContractAction, type DecodedContractInput } from '@0disoft/typehtml/fetch';
+import { formContract } from './generated/form-definition.fetch.ts';
+
+type Equal<Left, Right> = (<T>() => T extends Left ? 1 : 2) extends (<T>() => T extends Right ? 1 : 2) ? true : false;
+type Assert<T extends true> = T;
+
+const contract = await formContract;
+type Save = DecodedContractInput<typeof contract, 'save'>;
+type Preview = DecodedContractInput<typeof contract, 'preview'>;
+export type ActionIds = Assert<Equal<keyof typeof contract.actions, 'save' | 'preview'>>;
+export type SaveReason = Assert<Equal<Save['reason'], string>>;
+export type PreviewReason = Assert<Equal<Preview['reason'], string | undefined>>;
+export type RowQuantity = Assert<Equal<Save['items'][number]['quantity'], number>>;
+
+bindContractAction(contract, 'save', {
+  validateDecoded: input => ({ value: { reason: input.reason.trim(), rows: input.items.map(row => row.quantity + 1) } }),
+});

@@ -1,23 +1,11 @@
 import * as api from '@0disoft/typehtml/fetch';
+import { formContract } from './generated/form-definition.fetch.ts';
 
 export const origin = 'https://fetch-contract.test';
 export const token = 'synthetic-csrf';
 export const row = '소모품';
-const output = { type: 'object', additionalProperties: false, required: ['receipt'], properties: { receipt: { type: 'string' } } };
-export const definition = {
-  format: 'typehtml-form/2', formId: 'purchase', primaryActionId: 'save',
-  fields: { reason: { type: 'string' } },
-  collections: { items: { maxItems: 2, rowKey: 'id', fields: {
-    id: { type: 'string', required: true, minLength: 1, maxLength: 64 },
-    quantity: { type: 'integer', required: true, minimum: 1 },
-  } } },
-  limits: { maxBytes: 512, readTimeoutMs: 250 },
-  actions: {
-    preview: { path: '/purchase', label: 'Preview', output, formNoValidate: true },
-    save: { path: '/purchase', label: 'Send', output, validation: { requiredFields: ['reason'], minRows: { items: 1 } } },
-  },
-};
-const contract = await api.defineFormContract(definition);
+const contract = await formContract;
+export const { definition } = contract;
 const bind = id => api.bindContractAction(contract, id, { validateDecoded: value => ({ value }) });
 const save = bind('save');
 const preview = bind('preview');

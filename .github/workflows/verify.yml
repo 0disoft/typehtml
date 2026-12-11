@@ -72,6 +72,7 @@ jobs:
       matrix:
         include:
           - check: package-install
+          - check: fetch-workerd
           - check: next-production
           - check: sveltekit-production
           - check: browser-chrome
@@ -114,6 +115,7 @@ jobs:
           trap 'printf "%s duration: %ss\n\nArchive SHA-256: \`%s\`\n" "$CHECK" "$((SECONDS - started))" "$TYPEHTML_SMOKE_SHA256" >> "$GITHUB_STEP_SUMMARY"' EXIT
           case "$CHECK" in
             package-install) bun run package:smoke ;;
+            fetch-workerd) bun scripts/fetch-contract-smoke.ts ;;
             next-production) bun scripts/next-route-smoke.ts --production ;;
             sveltekit-production) bun scripts/next-route-smoke.ts --sveltekit ;;
             browser-*)
