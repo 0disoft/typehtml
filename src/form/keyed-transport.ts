@@ -24,7 +24,6 @@ export function contractEntryPolicy(transport: PreparedFormTransport, uploads: r
 /** Resolve order before mapping names. Keys never create object paths. */
 export function decodeKeyedEntries(transport: PreparedFormTransport, entries: readonly FormEntry[]) {
   const rows = new Map<string, Map<string, { index: number; key: string }>>();
-  const names = new Map<string, string>();
   for (const { key: name, value: token } of entries) {
     const group = rowOrderCollection(name);
     if (group === undefined) continue;
@@ -55,17 +54,30 @@ export function decodeKeyedEntries(transport: PreparedFormTransport, entries: re
       if (value !== found.key) throw new WireError(400, 'ROW_KEY_MISMATCH');
       seen.add(indexed);
     }
-    names.set(indexed, name);
     business.push({ key: indexed, value });
   }
-  for (const [group, order] of rows) for (const { index, key } of order.values()) {
+  for (const [group, order] of rows) {
     const member = transport.collections[group]!.rowKey;
-    const indexed = `${group}[${index}].${member}`;
-    if (!seen.has(indexed)) throw new WireError(400, 'MISSING_ROW_KEY');
-    // Required but omitted fields still need an address in a 422.
-    for (const field of Object.keys(transport.collections[group]!.fields)) names.set(`${group}[${index}].${field}`, keyedFieldName(group, key, field));
+    for (const { index } of order.values()) {
+      if (!seen.has(`${group}[${index}].${member}`)) throw new WireError(400, 'MISSING_ROW_KEY');
+    }
   }
-  return { business, names };
+  let names: Map<string, string> | undefined;
+  return { business, get names(): ReadonlyMap<string, string> {
+    if (names === undefined) {
+      names = new Map();
+      // Only invalid responses and Doctor need stable names, including for omitted fields.
+      for (const [group, order] of rows) {
+        const fields = Object.keys(transport.collections[group]!.fields);
+        for (const [token, { index }] of order) {
+          const indexed = `${group}[${index}].`;
+          const stable = `${group}{${token}}.`;
+          for (const field of fields) names.set(indexed + field, stable + field);
+        }
+      }
+    }
+    return names;
+  } };
 }
 
 export function stableInvalidState(raw: RawFormValues, issues: readonly InputIssue[], names: ReadonlyMap<string, string>) {

@@ -16,6 +16,8 @@ import { formatVerifyText } from '../src/verify-format.ts';
 import { IncrementalBindings } from '../src/doctor/incremental.ts';
 import { verifyWorkspace } from '../src/verify-workspace.ts';
 import { measureVerification } from '../src/verify-metrics.ts';
+import { decodeKeyedEntries } from '../src/form/keyed-transport.ts';
+import { getPreparedFormTransport } from '../src/form/transport.ts';
 
 const origin = 'https://typehtml-v1.invalid';
 const csrf = 'fixture-csrf-value';
@@ -134,6 +136,26 @@ test('rejects index addresses and inconsistent row order before executing a v1 h
     expect((await save(request('/save', data))).status).toBe(400);
   }
   expect(calls).toHaveLength(0);
+});
+
+test('reuses the validated row token for stable addresses of omitted fields', () => {
+  const transport = getPreparedFormTransport(primary.fields, primary.collections);
+  const key = '품목-둘째';
+  const token = encodeRowKey(key);
+  const entries = [{ key: rowOrderName('items'), value: token }, { key: keyedFieldName('items', key, 'key'), value: key }];
+  const original = TextEncoder.prototype.encode;
+  let encodings = 0;
+  const observed = spyOn(TextEncoder.prototype, 'encode').mockImplementation(function (this: TextEncoder, value) {
+    if (value === key) encodings++;
+    return original.call(this, value);
+  });
+  try {
+    const decoded = decodeKeyedEntries(transport, entries);
+    expect(decoded.business).toEqual([{ key: 'items[0].key', value: key }]);
+    expect(encodings).toBe(1);
+    expect(decoded.names.get('items[0].qty')).toBe(`items{${token}}.qty`);
+    expect(encodings).toBe(1);
+  } finally { observed.mockRestore(); }
 });
 
 test('recovers a lost v1 response with the original scope and rejects a v0 enhanced request', async () => {
