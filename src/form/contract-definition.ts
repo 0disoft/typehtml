@@ -1,6 +1,6 @@
 import { canonicalJson } from '../contract/canonical-json.ts';
 import { decodeStrictJson } from '../contract/strict-json-data.ts';
-import { validateObjectSchema } from '../contract/validate.ts';
+import { validateObjectSchema } from '../contract/schema-validation.ts';
 import type { ObjectSchema } from '../contract/types.ts';
 import { validateFormAddress } from './form-options.ts';
 import { compileWireDefinition, finishWireDefinition, wireAtAddress, type DefinedWireForm, type WireFormDefinition } from './wire-definition.ts';

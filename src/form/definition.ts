@@ -2,7 +2,7 @@ import type { FieldSchema, InputContract, ObjectSchema } from '../contract/types
 import { canonicalJson } from '../contract/canonical-json.ts';
 import { sha256Hex } from '../contract/behavior.ts';
 import { decodeStrictJson } from '../contract/strict-json.ts';
-import { validateInputContract, validateObjectSchema } from '../contract/validate.ts';
+import { validateInputContract, validateObjectSchema } from '../contract/schema-validation.ts';
 import type { FormReadLimits } from '../runtime/wire.ts';
 import { prepareFormLimits, validateFormAddress } from './form-options.ts';
 
