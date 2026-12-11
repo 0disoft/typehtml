@@ -1,10 +1,12 @@
 import { expect, expectTypeOf, test } from 'bun:test';
+import { deepStrictEqual } from 'node:assert';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { bindContractAction, createContractFormRouter, defineContractFormView, defineFormContract,
+import { bindContractAction, createContractFormRouter, defineContractFormView, defineFormContract, defineWireForm,
   encodeRowKey, keyedFieldName, rowOrderName, validateSchemaFormInput, type DecodedContractInput, type FormActionValidation,
 } from '../../src/index.ts';
+import { defineFormContract as defineFetchFormContract } from '../../src/fetch.ts';
 import { CONTRACT_SUBMISSION_MEDIA_TYPE, sendStructuredSubmission } from '../../src/browser.ts';
 import { compareFormFiles } from '../../src/contract/form-diff.ts';
 import { runDoctorEvidence } from '../../src/doctor/analyze.ts';
@@ -57,6 +59,34 @@ test('normalizes a scoped row rule and leaves shared and sibling action transpor
   const reordered = defineFormContract(withRule({ items: ['product.name', 'quantity'] }));
   expect(reordered.behaviorSha256).toBe(contract.behaviorSha256);
   expect(reordered.actions.submit.contractSha256).toBe(submit.contractSha256);
+});
+
+test('shares immutable preparation for equal rules while keeping action addresses and digests distinct', async () => {
+  const form = { ...definition, actions: {
+    ...definition.actions,
+    copy: { ...definition.actions.submit, path: '/purchase/copy', validation: {
+      ...definition.actions.submit.validation, requiredRowFields: { items: ['product.name', 'quantity', 'id'] },
+    } },
+    other: { ...shared.actions.submit, path: '/purchase/other', validation: { requiredRowFields: { items: ['quantity'] } } },
+    preview: { ...shared.actions.draft, path: '/purchase/preview', validation: { minRows: { items: 0 } } },
+  } } as const;
+  const node = defineFormContract(form);
+  const { submit, copy, draft, preview, other } = node.actions;
+  expect(copy.wire.prepared).toBe(submit.wire.prepared);
+  expect(preview.wire.prepared).toBe(draft.wire.prepared);
+  expect(other.wire.prepared).not.toBe(submit.wire.prepared);
+  expect<readonly string[]>(copy.declaration.validation.requiredRowFields.items).toEqual(['id', 'product.name', 'quantity']);
+  expect(copy.wire).toMatchObject({ id: 'copy', path: '/purchase/copy' });
+  expect(copy.contractSha256).not.toBe(submit.contractSha256);
+  expect(copy.wire.behaviorSha256).not.toBe(submit.wire.behaviorSha256);
+  for (const { wire } of Object.values(node.actions)) {
+    deepStrictEqual(wire, defineWireForm(wire.definition));
+  }
+  expect(await defineFetchFormContract(form)).toEqual(node);
+
+  expect(() => defineFormContract({ ...form, actions: { ...form.actions,
+    invalid: { ...form.actions.copy, validation: { requiredRowFields: { items: ['id', 'id'] } } },
+  } })).toThrow('requiredRowFields.items must contain distinct declared member field names');
 });
 
 test('rejects invalid groups, member lists, and fields that cannot satisfy the new rule', () => {

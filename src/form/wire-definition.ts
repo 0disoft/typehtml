@@ -102,6 +102,12 @@ export function compileWireDefinition(definition: WireFormDefinition) {
   return { definition: normalized, rich: Object.freeze(rich) };
 }
 
+/** Apply a validated contract action address to an immutable wire draft. */
+export function wireAtAddress(draft: ReturnType<typeof compileWireDefinition>, id: string, path: string): ReturnType<typeof compileWireDefinition> {
+  if (draft.definition.id === id && draft.definition.path === path) return draft;
+  return { definition: Object.freeze({ ...draft.definition, id, path }), rich: draft.rich };
+}
+
 export function finishWireDefinition(draft: ReturnType<typeof compileWireDefinition>, behaviorSha256: string): DefinedWireForm {
   const { definition, rich } = draft;
   const form = Object.freeze({ id: definition.id, path: definition.path, definition, prepared: rich.transport, behaviorSha256 });

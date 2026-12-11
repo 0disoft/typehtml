@@ -3,7 +3,7 @@ import { decodeStrictJson } from '../contract/strict-json-data.ts';
 import { validateObjectSchema } from '../contract/validate.ts';
 import type { ObjectSchema } from '../contract/types.ts';
 import { validateFormAddress } from './form-options.ts';
-import { compileWireDefinition, finishWireDefinition, type DefinedWireForm, type WireFormDefinition } from './wire-definition.ts';
+import { compileWireDefinition, finishWireDefinition, wireAtAddress, type DefinedWireForm, type WireFormDefinition } from './wire-definition.ts';
 import type { FormActionIdentity } from './action-identity.ts';
 import { compileActionValidation, type ActionCollections, type ActionFields, type FormActionValidation } from './contract-validation.ts';
 
@@ -61,6 +61,10 @@ interface CompiledActionData {
   readonly behavior: Readonly<Record<string, unknown>>;
 }
 
+function validationKey({ fields, collections }: Pick<WireFormDefinition, 'fields' | 'collections'>): string {
+  return canonicalJson({ fields, ...(collections === undefined ? {} : { collections }) });
+}
+
 export function compileContractDefinition(definition: unknown) {
   const data = decodeStrictJson(canonicalJson(definition), { integerOnly: true }) as unknown as FormContractDefinition;
   assertKeys(data, ['format', 'formId', 'primaryActionId', 'actions', 'fields', 'collections', 'uploads', 'multipart', 'limits', 'protocol'], 'form contract');
@@ -68,7 +72,8 @@ export function compileContractDefinition(definition: unknown) {
   if (format !== FORM_CONTRACT_FORMAT) throw new TypeError('unsupported form contract format');
   validateFormAddress({ id: formId, path: '/' });
   if (formId.length > 80 || actions === null || typeof actions !== 'object' || Array.isArray(actions) || !Object.hasOwn(actions, primaryActionId)) throw new TypeError('expected a declared primary action');
-  if (Object.keys(actions).length > 8) throw new TypeError('a form supports at most eight actions');
+  const actionEntries = Object.entries(actions);
+  if (actionEntries.length > 8) throw new TypeError('a form supports at most eight actions');
   const normalizedActions: Record<string, FormContractAction> = Object.create(null);
   const compiledActions: CompiledActionData[] = [];
   const names = new Set<string>();
@@ -77,7 +82,8 @@ export function compileContractDefinition(definition: unknown) {
     ...(Object.keys(transport.collections ?? {}).length === 0 ? {} : { limits: { maxKeyBytes: 512, ...transport.limits } }),
   };
   let sharedWire: ReturnType<typeof compileWireDefinition> | undefined;
-  for (const [actionId, action] of Object.entries(actions)) {
+  let validationWires: Map<string, ReturnType<typeof compileWireDefinition>> | undefined;
+  for (const [actionId, action] of actionEntries) {
     assertKeys(action, ['path', 'label', 'formNoValidate', 'output', 'validation'], 'form action');
     validateFormAddress({ id: actionId, path: action.path });
     if (actionId.length > 80 || names.has(actionId.toLowerCase())) throw new TypeError('form actions must have distinct case-insensitive IDs');
@@ -89,9 +95,24 @@ export function compileContractDefinition(definition: unknown) {
     const declaration = freeze({ path: action.path, label: action.label, ...(action.formNoValidate === undefined ? {} : { formNoValidate: action.formNoValidate }),
       output, ...(validation === undefined ? {} : { validation: validation.declaration }),
     });
-    const wire = validation === undefined && baseWire.definition.id === actionId
-      ? baseWire
-      : compileWireDefinition({ ...sharedOptions, ...validation?.transport, id: actionId, path: action.path });
+    let wire = baseWire;
+    if (validation !== undefined) {
+      if (actionEntries.length === 1) {
+        wire = compileWireDefinition({ ...sharedOptions, ...validation.transport, id: actionId, path: action.path });
+      } else {
+        // Only the effective input declarations can differ within one contract.
+        validationWires ??= new Map([[validationKey(baseWire.definition), baseWire]]);
+        const key = validationKey(validation.transport);
+        const cached = validationWires.get(key);
+        if (cached === undefined) {
+          wire = compileWireDefinition({ ...sharedOptions, ...validation.transport, id: actionId, path: action.path });
+          validationWires.set(key, wire);
+        } else {
+          wire = cached;
+        }
+      }
+    }
+    wire = wireAtAddress(wire, actionId, action.path);
     const behavior = { format, formId, primaryActionId, wire: wire.definition, output: declaration.output, formNoValidate: declaration.formNoValidate === true };
     normalizedActions[actionId] = declaration;
     compiledActions.push({ actionId, wire, declaration, behavior });
