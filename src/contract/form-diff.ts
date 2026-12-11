@@ -25,7 +25,6 @@ type FormDeclaration = Readonly<{
   uploads?: WireFormDefinition['uploads']; output?: FormContractAction['output'] | OutputContract; rich?: DefinedWireForm; form: ReplayForm;
   identity?: Readonly<{ formId: string; primaryActionId: string; contractSha256: string; formNoValidate: boolean }>;
   canonical?: DefinedFormContract;
-  hasActionRowMinimums?: boolean;
 }>;
 type DeclaredForm = FormDeclaration & Readonly<{ source: InputDigest & { behaviorSha256: string } }>;
 
@@ -60,7 +59,6 @@ function compileDeclaration(snapshot: ContractSnapshot, actionId?: string): Form
     if (actionId === undefined && Object.keys(form.actions).length !== 1) throw new TypeError('select an action ID when comparing a multi-action contract');
     const action = contractAction(form, actionId ?? form.definition.primaryActionId);
     return { ...wireDeclaration(action.wire), format, output: action.declaration.output, canonical: form,
-      hasActionRowMinimums: action.declaration.validation?.minRows !== undefined,
       identity: { formId: action.formId, primaryActionId: form.definition.primaryActionId, contractSha256: action.contractSha256, formNoValidate: action.declaration.formNoValidate === true },
     };
   }
@@ -129,6 +127,7 @@ function addComparisons(before: DeclaredForm, after: DeclaredForm, version: Comp
     return { status: 'compatible' as const, changes, shapes, evidence, replayTargets };
   }
   const withReplay = version === 'v4' || version === 'v5' || version === 'v6';
+  const canonical = before.identity === undefined ? undefined : { id: before.id, primary: before.id === before.identity.primaryActionId };
   const add: AddFormChange = (path, effect, message, decoded = 'unchanged', counts, targets) => {
     if (targets?.length) replayTargets.set(changes.length, targets);
     changes.push({ path, effect, message });
@@ -154,7 +153,7 @@ function addComparisons(before: DeclaredForm, after: DeclaredForm, version: Comp
         'unchanged', undefined, limitReplayTargets('multipart', key, next));
     }
   } else if (!equal(before.multipart, after.multipart)) {
-    if (version === 'v3' && before.rich !== undefined && after.rich !== undefined) compareMultipartFileLimit(before.rich, after.rich, add, equal);
+    if (version === 'v3' && before.rich !== undefined && after.rich !== undefined) compareMultipartFileLimit(before.rich, after.rich, add, equal, canonical);
     else add('/multipart', 'unknown', 'Multipart limits changed. Review existing uploads.');
   }
   for (const key of Object.keys(before.limits).sort() as (keyof FormReadLimits)[]) {
@@ -194,8 +193,7 @@ function addComparisons(before: DeclaredForm, after: DeclaredForm, version: Comp
       }
     }
     if ((version === 'v3' || withReplay) && before.rich !== undefined && after.rich !== undefined) {
-      const canonicalActionId = before.hasActionRowMinimums || after.hasActionRowMinimums ? before.id : undefined;
-      compareRichDeclarations(before.rich, after.rich, add, equal, pointer, version === 'v3', canonicalActionId,
+      compareRichDeclarations(before.rich, after.rich, add, equal, pointer, version === 'v3', canonical,
         version === 'v6' && keyedReplayActions(before, after) !== undefined);
     } else {
       if (!equal(before.collections, after.collections)) add('/collections', 'unknown', 'Collection declarations changed.', 'unknown');

@@ -6,6 +6,7 @@ import { compareFormFiles, formDiffFailsGate } from '../../src/contract/form-dif
 import { bindTypedSchemaForm } from '../../src/form/schema-form.ts';
 import { readSchemaRequest } from '../../src/form/schema-request.ts';
 import { defineWireForm, type WireFormDefinition } from '../../src/form/wire-manifest.ts';
+import { bindContractAction, defineFormContract, getKeyedRowProps, type FormContractDefinition } from '../../src/index.ts';
 
 const identity = { '~standard': { version: 1 as const, vendor: 'test', validate: (value: unknown) => ({ value }) } };
 const base = { id: 'order.save', path: '/save', fields: { owner: { type: 'string', required: true, minLength: 1 } } } as const;
@@ -57,6 +58,66 @@ async function decode(definition: WireFormDefinition, request: Request) {
   try { return await input.validate(); }
   finally { await input.dispose?.(); }
 }
+
+const canonicalAction = { path: '/save', label: 'Save', output: 'opaque' } as const;
+const canonical = {
+  format: 'typehtml-form/2', formId: 'order', primaryActionId: 'save', fields: {},
+  actions: { save: canonicalAction, draft: { ...canonicalAction, label: 'Draft' } },
+} as const satisfies FormContractDefinition;
+
+async function decodeCanonical(definition: FormContractDefinition, action: string, body: URLSearchParams | FormData) {
+  const form = bindContractAction(defineFormContract(definition), action, { input: identity, output: identity });
+  const request = new Request('https://example.test/save', { method: 'POST', body });
+  const input = await readSchemaRequest(form, request, false);
+  try { return await input.validate(); }
+  finally { await input.dispose?.(); }
+}
+
+test('v3 counts required keyed-row entries at the exact canonical budget', async () => fixture(async ({ before, after }) => {
+  const rows = { maxItems: 1, rowKey: 'key', fields: { key } };
+  const previous = { ...canonical, collections: { rows }, limits: { maxEntries: 3 } };
+  const narrowed = { ...previous, collections: { rows: { ...rows, maxItems: 0 } } };
+  const { order, identity: rowKey } = getKeyedRowProps('rows', '0', 'key');
+  const request = new URLSearchParams([['_bc_csrf', 'fixture'], [order.name, order.value], [rowKey.name, rowKey.value]]);
+  await writeFile(before, JSON.stringify(previous));
+  await writeFile(after, JSON.stringify(narrowed));
+
+  expect(await decodeCanonical(previous, 'save', request)).toMatchObject({ ok: true });
+  await expect(decodeCanonical(narrowed, 'save', request)).rejects.toMatchObject({ code: 'INVALID_ROW_ORDER' });
+  expect((await compareFormFiles(before, after, 'v3', 'save')).changes).toMatchObject([
+    { path: '/collections/rows/items', wireEffect: 'breaking', counts: { witnessCount: 1 } },
+  ]);
+
+  const capped = { ...previous, limits: { maxEntries: 2 } };
+  await writeFile(before, JSON.stringify(capped));
+  await writeFile(after, JSON.stringify({ ...narrowed, limits: capped.limits }));
+  await expect(decodeCanonical(capped, 'save', request)).rejects.toMatchObject({ code: 'TOO_MANY_ENTRIES' });
+  const report = await compareFormFiles(before, after, 'v3', 'save');
+  expect(report.changes).toMatchObject([{ path: '/collections/rows/items', wireEffect: 'unknown' }]);
+  expect(report.changes[0]).not.toHaveProperty('counts.witnessCount');
+  expect(formDiffFailsGate(report, 'breaking')).toBe(false);
+}));
+
+test('v3 accounts for the secondary canonical action selector in file count witnesses', async () => fixture(async ({ before, after }) => {
+  const previous = { ...canonical, uploads: { files: { multiple: true, maxFiles: 2 } },
+    limits: { maxEntries: 3 }, multipart: { maxFiles: 2 } };
+  const narrowed = { ...previous, uploads: { files: { multiple: true, maxFiles: 1 } }, multipart: { maxFiles: 1 } };
+  await writeFile(before, JSON.stringify(previous));
+  await writeFile(after, JSON.stringify(narrowed));
+  const body = new FormData();
+  body.append('_bc_csrf', 'fixture');
+  body.append('files', new Blob(['x']), 'a.txt');
+  body.append('files', new Blob(['x']), 'b.txt');
+  expect(await decodeCanonical(previous, 'save', body)).toMatchObject({ ok: true });
+  expect((await compareFormFiles(before, after, 'v3', 'save')).changes).toMatchObject([
+    { path: '/multipart/maxFiles', wireEffect: 'breaking' }, { path: '/uploads/files/files', wireEffect: 'breaking' },
+  ]);
+  body.append('_bc_action', 'draft');
+  await expect(decodeCanonical(previous, 'draft', body)).rejects.toMatchObject({ code: 'TOO_MANY_ENTRIES' });
+  expect((await compareFormFiles(before, after, 'v3', 'draft')).changes).toMatchObject([
+    { path: '/multipart/maxFiles', wireEffect: 'unknown' }, { path: '/uploads/files/files', wireEffect: 'unknown' },
+  ]);
+}));
 
 test('v3 reports previous accepted row counts for tighter lower and upper bounds', async () => fixture(async (compare) => {
   const before = withRows(1, 3);
