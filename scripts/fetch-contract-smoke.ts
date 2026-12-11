@@ -22,7 +22,8 @@ try {
   run([process.execPath, 'add', '--ignore-scripts', `./${packageFile}`, 'miniflare@5.20261127.1-beta', 'esbuild@0.28.1', 'typescript@7.0.2'], 300_000);
   const probes = join(root, 'scripts/probes');
   await Promise.all([
-    ...['fetch-contract.mjs', 'fetch-contract-fixture.mjs'].map(file => copyFile(join(probes, file), join(consumer, file))),
+    ...['fetch-contract.mjs', 'fetch-contract-fixture.mjs', 'fetch-multipart.json', 'fetch-multipart-fixture.mjs']
+      .map(file => copyFile(join(probes, file), join(consumer, file))),
     copyFile(join(probes, 'fetch-contract.json'), join(consumer, 'form.json')),
     copyFile(join(probes, 'fetch-contract-types.ts.fixture'), join(consumer, 'fetch-contract-types.ts')),
     writeFile(join(consumer, 'tsconfig.json'), JSON.stringify({

@@ -9,20 +9,29 @@ const resolveTools = createRequire(import.meta.url);
 const { Miniflare, convertV4MiniflareOptions } = resolveTools('miniflare');
 const { build } = resolveTools('esbuild');
 const cli = './node_modules/@0disoft/typehtml/dist/cli.js';
-const generateArgs = [cli, 'generate', '--form', 'form.json', '--out-dir', 'generated', '--with-fetch'];
-assert.equal(JSON.parse(execFileSync(process.execPath, generateArgs, { encoding: 'utf8' })).status, 'written');
-assert.equal(JSON.parse(execFileSync(process.execPath, [...generateArgs, '--check'], { encoding: 'utf8' })).status, 'current');
+for (const [form, directory] of [['form.json', 'generated'], ['fetch-multipart.json', 'generated-multipart']]) {
+  const generateArgs = [cli, 'generate', '--form', form, '--out-dir', directory, '--with-fetch'];
+  assert.equal(JSON.parse(execFileSync(process.execPath, generateArgs, { encoding: 'utf8' })).status, 'written');
+  assert.equal(JSON.parse(execFileSync(process.execPath, [...generateArgs, '--check'], { encoding: 'utf8' })).status, 'current');
+}
 const tsc = './node_modules/typescript/bin/tsc';
 execFileSync(process.execPath, [tsc, '--project', 'tsconfig.json'], { stdio: 'inherit' });
 
 const original = await readFile('fetch-contract-fixture.mjs', 'utf8');
-const server = await build({
-  stdin: { contents: original.replace('@0disoft/typehtml/fetch', '@0disoft/typehtml')
-    .replace('form-definition.fetch.ts', 'form-definition.ts'), resolveDir: process.cwd(), loader: 'js' },
-  bundle: true, format: 'esm', platform: 'node', packages: 'external', write: false,
-});
-await writeFile('fetch-contract-node.mjs', server.outputFiles[0].text);
+async function buildServer(contents, path) {
+  const server = await build({
+    stdin: { contents, resolveDir: process.cwd(), loader: 'js' },
+    bundle: true, format: 'esm', platform: 'node', packages: 'external', write: false,
+  });
+  await writeFile(path, server.outputFiles[0].text);
+}
+await Promise.all([
+  buildServer(original.replace('@0disoft/typehtml/fetch', '@0disoft/typehtml')
+    .replaceAll('form-definition.fetch.ts', 'form-definition.ts'), 'fetch-contract-node.mjs'),
+  buildServer(original, 'fetch-contract-portable.mjs'),
+]);
 const { default: node, origin, token, row, definition } = await import('./fetch-contract-node.mjs');
+const { default: portable } = await import('./fetch-contract-portable.mjs');
 
 const descriptionKey = keyedFieldName('items', row, 'description');
 const form = (action, reason, csrf = token, item) => {
@@ -60,11 +69,24 @@ const cases = [
   ['cancel pending body', '/probe/stream/cancel', {}, 400],
   ['body read timeout', '/probe/stream/timeout', {}, 408],
 ];
+const multipartCases = [
+  ['success', 303, null, 1],
+  ['size', 413, 'FILE_TOO_LARGE', 1],
+  ['count', 413, 'TOO_MANY_FILES', 1],
+  ['cancel', 400, 'BODY_READ_ABORTED', 1],
+  ['timeout', 408, 'BODY_READ_TIMEOUT', 1],
+  ['storage', 500, 'INTERNAL_ERROR', 1],
+  ['selector', 400, 'ACTION_MISMATCH', 1],
+  ['csrf', 403, 'CSRF_INVALID', 1],
+  ['forbidden', 404, 'NOT_FOUND', 1],
+  ['unauthenticated', 401, 'UNAUTHENTICATED', 0],
+];
+cases.push(...multipartCases.map(([mode, status]) => ['multipart ' + mode, '/probe/multipart/' + mode, {}, status]));
 const selected = ['content-type', 'location', 'typehtml-form', 'typehtml-action', 'typehtml-contract', 'vary', 'x-stream-released', 'x-stream-cancelled'];
 await writeFile('fetch-contract-cases.json', JSON.stringify({ origin, cases, selected }));
 await writeFile('fetch-contract-bun.mjs', `
 import { readFile } from 'node:fs/promises';
-import app from './fetch-contract-node.mjs';
+const { default: app } = await import(process.argv[2]);
 const { origin, cases, selected } = JSON.parse(await readFile('fetch-contract-cases.json', 'utf8'));
 const answers = await Promise.all(cases.map(async ([name, path, init]) => {
   const response = await app.fetch(new Request(origin + path, init));
@@ -89,13 +111,18 @@ const run = dispatch => Promise.all(cases.map(async ([name, path, init]) => {
 try {
   const globals = await worker.dispatchFetch(origin + '/probe/globals');
   assert.deepEqual(await globals.json(), { node: 'undefined', buffer: 'undefined' });
-  const [nodeReport, workerReport] = await Promise.all([
+  const [nodeReport, nodeFetchReport, workerReport] = await Promise.all([
     run((url, init) => node.fetch(new Request(url, init))),
+    run((url, init) => portable.fetch(new Request(url, init))),
     run((url, init) => worker.dispatchFetch(url, init)),
   ]);
-  const bunReport = JSON.parse(execFileSync('bun', ['fetch-contract-bun.mjs'], { encoding: 'utf8' }));
+  const bunReport = module => JSON.parse(execFileSync('bun', ['fetch-contract-bun.mjs', module], { encoding: 'utf8' }));
+  const bunNodeReport = bunReport('./fetch-contract-node.mjs');
+  const bunFetchReport = bunReport('./fetch-contract-portable.mjs');
   for (const [index, reference] of nodeReport.entries()) {
-    assert.deepEqual(bunReport[index], reference, 'Bun: ' + reference.name);
+    assert.deepEqual(nodeFetchReport[index], reference, 'Node Fetch: ' + reference.name);
+    assert.deepEqual(bunNodeReport[index], reference, 'Bun: ' + reference.name);
+    assert.deepEqual(bunFetchReport[index], reference, 'Bun Fetch: ' + reference.name);
     assert.deepEqual(workerReport[index], reference, 'workerd: ' + reference.name);
   }
   assert.deepEqual(workerReport.map(({ status }) => status), cases.map(([, , , status]) => status));
@@ -104,6 +131,18 @@ try {
   const aborted = workerReport.find(({ name }) => name === 'cancel pending body');
   assert.match(aborted.body, /BODY_READ_ABORTED/);
   assert.deepEqual(aborted.headers.slice(-2), ['true', 'true']);
+  for (const [mode, , code, acquired] of multipartCases) {
+    const result = JSON.parse(workerReport.find(({ name }) => name === 'multipart ' + mode).body);
+    assert.equal(result.opened, acquired, mode);
+    assert.equal(result.disposed, acquired, mode);
+    assert.equal(result.released, true, mode);
+    assert.equal(result.bytes, mode === 'success' ? '12345678' : null, mode);
+    assert.equal(result.canReadAfterResponse, mode === 'success' ? false : null, mode);
+    assert.equal(result.location, mode === 'success' ? '/done/attachment' : null, mode);
+    assert.equal(result.originalStorageCause, mode === 'storage' ? true : null, mode);
+    if (code !== null) assert.ok(result.response.includes(code), mode + ': ' + result.response);
+    if (mode === 'cancel' || mode === 'timeout') assert.equal(result.cancelled, true, mode);
+  }
   console.log(JSON.stringify({ status: 'passed', domTypes: 'passed', cases: workerReport.map(({ name, status }) => ({ name, status })),
     compatibilityDate, compatibilityFlags, bundleBytes: bundle.outputFiles[0].contents.length }));
 } finally { await worker.dispose(); }

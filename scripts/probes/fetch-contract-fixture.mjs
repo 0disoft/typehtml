@@ -1,10 +1,13 @@
 import * as api from '@0disoft/typehtml/fetch';
 import { formContract } from './generated/form-definition.fetch.ts';
+import { formContract as multipartContract } from './generated-multipart/form-definition.fetch.ts';
+import { createMultipartProbe } from './fetch-multipart-fixture.mjs';
 
 export const origin = 'https://fetch-contract.test';
 export const token = 'synthetic-csrf';
 export const row = '소모품';
 const contract = await formContract;
+const multipart = createMultipartProbe(api, await multipartContract, origin, token);
 export const { definition } = contract;
 const bind = id => api.bindContractAction(contract, id, { validateDecoded: value => ({ value }) });
 const save = bind('save');
@@ -59,6 +62,7 @@ export default {
       actions: Object.fromEntries(Object.entries(contract.actions).map(([id, action]) => [id, [action.contractSha256, action.wire.behaviorSha256]])),
     }, { headers: { 'Content-Type': 'application/json' } });
     if (path.startsWith('/probe/stream/')) return streamCase(path.split('/').at(-1));
+    if (path.startsWith('/probe/multipart/')) return multipart(path.split('/').at(-1));
     return route(request);
   },
 };
