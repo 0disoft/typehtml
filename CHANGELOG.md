@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.16.0 — Require row fields per action
+
+- Use `validation.requiredRowFields` to require collection members on a selected action. For example, a draft can omit an item description while final submission requires it for every submitted row.
+- Literal rules refine the selected action's decoded row types. Native forms and Doctor use the effective action declarations, and structured errors retain stable row identities after a reorder.
+
 ## 1.15.0 — Generate typed Fetch contracts
 
 - Opt in to `generate --with-fetch` to emit a typed, asynchronous Fetch contract alongside the existing Node/Bun and Doctor files.
