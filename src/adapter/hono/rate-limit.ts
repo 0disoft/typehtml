@@ -12,7 +12,7 @@ export type ActionRateLimitContext = Readonly<{
 
 /** A service may supply a shared account limiter without changing the coordinator. */
 export interface ActionRateLimiter {
-  consume(context: ActionRateLimitContext): RateLimitDecision | Promise<RateLimitDecision>;
+  consume(context: ActionRateLimitContext, signal?: AbortSignal): RateLimitDecision | Promise<RateLimitDecision>;
 }
 
 type Bucket = { posts: number[]; begins: number[] };

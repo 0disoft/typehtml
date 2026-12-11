@@ -24,7 +24,7 @@ const product: Product = {
 const ORIGIN = 'http://localhost';
 const FORM = 'application/x-www-form-urlencoded';
 
-async function setup(options: Partial<Pick<OrderAppOptions, 'rateLimiter' | 'requestLimit'>> = {}) {
+async function setup(options: Partial<Pick<OrderAppOptions, 'rateLimiter' | 'requestLimit' | 'rateLimitTimeoutMs'>> = {}) {
   const now = () => 1_000_000;
   const store = new SqliteOrderStore(':memory:', { now });
   store.seedMembership('tenant_1', 'subject_1', true);
@@ -227,6 +227,56 @@ describe('Hono order adapter', () => {
     time = 60_000;
     await begin(app, cookie, session.csrfToken);
     expect(store.countIntents()).toBe(2);
+  });
+
+  it.each(['ingress', 'begin', 'submit'] as const)('returns 503 and aborts a stalled %s limiter before any order write', async (phase) => {
+    let signal: AbortSignal | undefined;
+    let calls = 0;
+    const blocked = new Promise<never>(() => {});
+    const stall = (operation?: AbortSignal) => { signal = operation; calls++; return blocked; };
+    const { app, cookie, session, store, loaded } = await setup({ rateLimitTimeoutMs: 60,
+      requestLimit: phase === 'ingress' ? (_, operation) => stall(operation) : undefined,
+      rateLimiter: { consume: (context, operation) => context.phase === phase ? stall(operation) : { allow: true } },
+    });
+    try {
+      const intent = phase === 'submit' ? await begin(app, cookie, session.csrfToken) : undefined;
+      const response = await post(app, intent === undefined ? '/actions/orders/begin-draft' : loaded.contract.http.path, cookie,
+        formBody({ _bc_csrf: session.csrfToken, productId: 'p_100',
+          ...(intent === undefined ? {} : { _bc_request: intent, quantity: '2' }) }));
+      expect(response.status).toBe(503);
+      expect(await response.text()).toContain('RATE_LIMIT_UNAVAILABLE');
+      expect(signal?.aborted).toBe(true);
+      expect(calls).toBe(1);
+      expect(store.countIntents()).toBe(intent === undefined ? 0 : 1);
+      if (intent !== undefined) {
+        const page = await app.request(`${loaded.contract.page.path}?intent=${encodeURIComponent(intent)}`, { headers: { cookie, accept: 'text/html' } });
+        expect(page.status).toBe(200);
+        expect(await page.text()).toContain('_bc_request');
+      }
+    } finally { store.close(); }
+  });
+
+  it('propagates an exact client abort to the action limiter without issuing an intent', async () => {
+    const { promise: started, resolve: entered } = Promise.withResolvers<AbortSignal | undefined>();
+    const { app, cookie, session, store } = await setup({ rateLimiter: { consume(_context, signal) {
+      entered(signal);
+      return new Promise<never>(() => {});
+    } } });
+    const controller = new AbortController();
+    try {
+      const pending = app.fetch(new Request(`${ORIGIN}/actions/orders/begin-draft`, { method: 'POST', signal: controller.signal,
+        headers: { cookie, accept: 'text/html', 'content-type': FORM, origin: ORIGIN },
+        body: formBody({ _bc_csrf: session.csrfToken, productId: 'p_100' }),
+      }));
+      const operation = await started;
+      const reason = new Error('client disconnected while limiting');
+      controller.abort(reason);
+      const response = await pending;
+      expect(operation?.reason).toBe(reason);
+      expect(response.status).toBe(400);
+      expect(await response.text()).toContain('REQUEST_ABORTED');
+      expect(store.countIntents()).toBe(0);
+    } finally { controller.abort(); store.close(); }
   });
 
   it('applies the host ingress hook before reading a rejected request body', async () => {

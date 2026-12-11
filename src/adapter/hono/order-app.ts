@@ -6,6 +6,7 @@ import { OrderFailure, type OrderCoordinator } from '../../runtime/order-coordin
 import { assertFormTransport, formReadOptions, readUrlEncodedEntries, readUrlEncodedForm, WireError } from '../../runtime/wire.ts';
 import { acceptsHtml, assertRequestOrigin, prepareOriginPolicy, NegotiationError } from '../../runtime/negotiation.ts';
 import type { Principal } from '../../runtime/order.ts';
+import { assertRateLimit, RateLimitError, RateLimitUnavailableError } from '../../form/rate-limit.ts';
 import { InMemoryActionRateLimiter, type ActionRateLimiter, type RateLimitDecision } from './rate-limit.ts';
 import {
   renderErrorPage,
@@ -35,7 +36,9 @@ export type OrderAppOptions = Readonly<{
   demo?: Readonly<{ principal: Principal; productId: string }>;
   rateLimiter?: ActionRateLimiter;
   /** Optional ingress/IP hook; only the host can determine a trusted client address. */
-  requestLimit?: (request: Request) => RateLimitDecision | Promise<RateLimitDecision>;
+  requestLimit?: (request: Request, signal?: AbortSignal) => RateLimitDecision | Promise<RateLimitDecision>;
+  /** Deadline for each ingress or action rate-limit check, in milliseconds. */
+  rateLimitTimeoutMs?: number;
   secureCookies?: boolean;
 }>;
 
@@ -54,13 +57,21 @@ export function createOrderApp(options: OrderAppOptions) {
   const demo = Object.freeze({ ...configuredDemo, principal: Object.freeze({ ...configuredDemo.principal }) });
   const constraints = formConstraints(loaded);
   const rateLimiter = options.rateLimiter ?? new InMemoryActionRateLimiter();
+  const rateLimitTimeoutMs = options.rateLimitTimeoutMs ?? 30_000;
+  if (!Number.isSafeInteger(rateLimitTimeoutMs) || rateLimitTimeoutMs < 1 || rateLimitTimeoutMs > 2_147_483_647) {
+    throw new RangeError('invalid rate limit timeout');
+  }
+  const checkRateLimit = (request: Request, consume: (signal?: AbortSignal) => RateLimitDecision | Promise<RateLimitDecision>) =>
+    withRequestCancellation(request.signal, (signal) => assertRateLimit({ consume: (_key, operationSignal) => consume(operationSignal) },
+      contract.id, signal, { timeoutMs: rateLimitTimeoutMs }));
   const secureCookies = options.secureCookies ?? (allowedOrigins.length > 0 && allowedOrigins.every((origin) => new URL(origin).protocol === 'https:'));
   const app = new Hono<AppEnv>();
 
   app.use('*', async (c, next) => {
     try {
       if (c.req.method === 'POST' && requestLimit !== undefined) {
-        assertRateLimit(await Reflect.apply(requestLimit, options, [c.req.raw]));
+        const request = c.req.raw;
+        await checkRateLimit(request, (signal) => Reflect.apply(requestLimit, options, [request, signal]));
       }
       await next();
     } finally {
@@ -82,6 +93,11 @@ export function createOrderApp(options: OrderAppOptions) {
     if (error instanceof WireError) return html(c, error.status, renderErrorPage(error.status, error.code));
     if (error instanceof NegotiationError) return html(c, error.status, renderErrorPage(error.status, error.code));
     if (error instanceof CsrfError) return html(c, 403, renderErrorPage(403, error.code));
+    if (error instanceof RateLimitError) {
+      c.header('Retry-After', String(error.retryAfterSeconds));
+      return html(c, error.status, renderErrorPage(error.status, error.code));
+    }
+    if (error instanceof RateLimitUnavailableError) return html(c, error.status, renderErrorPage(error.status, error.code));
     return html(c, 500, renderErrorPage(500, 'INTERNAL_ERROR'));
   });
 
@@ -192,8 +208,8 @@ export function createOrderApp(options: OrderAppOptions) {
     if (Object.keys(parsed.fields).some((key) => key !== 'productId')) throw new OrderFailure(400, 'UNKNOWN_FIELD');
     const productId = parsed.fields.productId;
     if (productId === undefined) throw new OrderFailure(400, 'PRODUCT_REQUIRED');
-    assertRateLimit(await rateLimiter.consume({ principal: session.principal, actionId: contract.id, phase: 'begin' }));
-    const result = await runOrderWrite(c.req.raw.signal, (signal) => coordinator.beginDraft(session.principal, productId, signal));
+    await checkRateLimit(c.req.raw, (signal) => rateLimiter.consume({ principal: session.principal, actionId: contract.id, phase: 'begin' }, signal));
+    const result = await withRequestCancellation(c.req.raw.signal, (signal) => coordinator.beginDraft(session.principal, productId, signal));
     return c.redirect(result.location, 303);
   });
 
@@ -207,11 +223,11 @@ export function createOrderApp(options: OrderAppOptions) {
       formReadOptions(contract.http, contract.protocol, true),
     );
     assertCsrfToken(parsed.csrf, session.csrfToken);
-    assertRateLimit(await rateLimiter.consume({ principal: session.principal, actionId: contract.id, phase: 'submit' }));
+    await checkRateLimit(c.req.raw, (signal) => rateLimiter.consume({ principal: session.principal, actionId: contract.id, phase: 'submit' }, signal));
     const intentId = parsed.requestKey;
     if (intentId === null) throw new OrderFailure(400, 'MISSING_REQUEST_KEY');
     try {
-      const result = await runOrderWrite(c.req.raw.signal, (signal) => coordinator.submitIntent(session.principal, intentId, parsed.fields, signal));
+      const result = await withRequestCancellation(c.req.raw.signal, (signal) => coordinator.submitIntent(session.principal, intentId, parsed.fields, signal));
       return c.redirect(result.location, 303);
     } catch (error) {
       if (error instanceof OrderFailure && error.status === 422 && error.formState !== null) {
@@ -261,19 +277,11 @@ export function createOrderApp(options: OrderAppOptions) {
   }
 }
 
-async function runOrderWrite<T>(signal: AbortSignal, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+async function withRequestCancellation<T>(signal: AbortSignal, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
   try { return await run(signal); }
   catch (error) {
     if (signal.aborted && Object.is(error, signal.reason)) throw new WireError(400, 'REQUEST_ABORTED', 'REQUEST_ABORTED', { cause: error });
     throw error;
-  }
-}
-
-function assertRateLimit(decision: RateLimitDecision): void {
-  if (!decision.allow) {
-    const seconds = decision.retryAfterSeconds;
-    if (!Number.isSafeInteger(seconds) || seconds <= 0) throw new Error('INVALID_RATE_LIMIT_RESULT');
-    throw new OrderFailure(429, 'RATE_LIMITED', { retryAfterSeconds: seconds });
   }
 }
 
