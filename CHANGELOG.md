@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.12.0 — Shared HTML parsing for Doctor capture evidence
+
+- Analyze a newly parsed HTML capture and check its redaction evidence
+  using one scripting-enabled parse. Keep the separate `noscript` parse,
+  exact file digests, source rechecks, and existing report formats.
+
 ## 1.11.0 — Coordinated browser submission and feedback
 
 - Use `submitFormWithFeedback` from the browser, React, or Svelte entry point
