@@ -24,6 +24,7 @@ type FormDeclaration = Readonly<{
   requestKey: boolean; multipart?: WireFormDefinition['multipart']; collections?: WireFormDefinition['collections'];
   uploads?: WireFormDefinition['uploads']; output?: FormContractAction['output'] | OutputContract; rich?: DefinedWireForm; form: ReplayForm;
   identity?: Readonly<{ formId: string; primaryActionId: string; contractSha256: string; formNoValidate: boolean }>;
+  hasActionRowMinimums?: boolean;
 }>;
 type DeclaredForm = FormDeclaration & Readonly<{ source: InputDigest & { behaviorSha256: string } }>;
 
@@ -58,6 +59,7 @@ function compileDeclaration(snapshot: ContractSnapshot, actionId?: string): Form
     if (actionId === undefined && Object.keys(form.actions).length !== 1) throw new TypeError('select an action ID when comparing a multi-action contract');
     const action = contractAction(form, actionId ?? form.definition.primaryActionId);
     return { ...wireDeclaration(action.wire), format, output: action.declaration.output,
+      hasActionRowMinimums: action.declaration.validation?.minRows !== undefined,
       identity: { formId: action.formId, primaryActionId: form.definition.primaryActionId, contractSha256: action.contractSha256, formNoValidate: action.declaration.formNoValidate === true },
     };
   }
@@ -191,7 +193,8 @@ function addComparisons(before: DeclaredForm, after: DeclaredForm, version: Comp
       }
     }
     if ((version === 'v3' || withReplay) && before.rich !== undefined && after.rich !== undefined) {
-      compareRichDeclarations(before.rich, after.rich, add, equal, pointer, version === 'v3');
+      const canonicalActionId = before.hasActionRowMinimums || after.hasActionRowMinimums ? before.id : undefined;
+      compareRichDeclarations(before.rich, after.rich, add, equal, pointer, version === 'v3', canonicalActionId);
     } else {
       if (!equal(before.collections, after.collections)) add('/collections', 'unknown', 'Collection declarations changed.', 'unknown');
       if (!equal(before.uploads, after.uploads)) add('/uploads', 'unknown', 'File field declarations changed.', 'unknown');

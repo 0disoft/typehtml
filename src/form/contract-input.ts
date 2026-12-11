@@ -1,4 +1,5 @@
 import type { DefinedFormContract, FormContractDefinition } from './contract.ts';
+import type { ActionFields } from './contract-validation.ts';
 import type { FormCollection, FormCollections } from './collections.ts';
 import type { FormField, FormFields, ScalarFormField } from './fields.ts';
 
@@ -43,20 +44,25 @@ type UnsupportedFields<F> = F extends FormFields
     : true
   : false;
 
-type DecodedFields<D extends FormContractDefinition,
+type DecodedFields<D extends FormContractDefinition, F extends FormFields,
   C extends FormCollections = D extends { readonly collections: infer Groups extends FormCollections } ? Groups : {}> =
-  true extends UnsupportedFields<D['fields']> | UnsupportedFields<MemberFields<C>> ? unknown
+  true extends UnsupportedFields<F> | UnsupportedFields<MemberFields<C>> ? unknown
     : 'collections' extends keyof D
       ? undefined extends D['collections'] ? unknown
-        : string extends keyof C ? unknown : ObjectFromPaths<FieldLeaves<D['fields']> & CollectionLeaves<C>>
-      : ObjectFromPaths<FieldLeaves<D['fields']>>;
+        : string extends keyof C ? unknown : ObjectFromPaths<FieldLeaves<F> & CollectionLeaves<C>>
+      : ObjectFromPaths<FieldLeaves<F>>;
+
+type DecodedAction<D extends FormContractDefinition, K extends keyof D['actions']> =
+  K extends keyof D['actions'] ? DecodedFields<D, ActionFields<D['fields'], D['actions'][K]>> : never;
 
 /**
  * Successful canonical transport decoding, before the application's validator.
+ * Omit the action ID to describe input from any declared action.
  * Widened declarations, file uploads and explicitly indexed paths fall back to unknown.
  */
-export type DecodedContractInput<C extends DefinedFormContract> =
+export type DecodedContractInput<C extends DefinedFormContract,
+  K extends Extract<keyof C['actions'], string> = Extract<keyof C['actions'], string>> =
   C extends DefinedFormContract<infer D>
-    ? 'uploads' extends keyof D ? [keyof NonNullable<D['uploads']>] extends [never] ? DecodedFields<D> : unknown
-      : DecodedFields<D>
+    ? 'uploads' extends keyof D ? [keyof NonNullable<D['uploads']>] extends [never] ? DecodedAction<D, K> : unknown
+      : DecodedAction<D, K>
     : never;

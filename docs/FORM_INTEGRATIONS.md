@@ -71,15 +71,16 @@ through the standard form definition path.
 
 ## Use the decoded type of a canonical contract
 
-Use `DecodedContractInput<typeof formContract>` for the value produced by the
-canonical `typehtml-form/2` decoder. This also works with the `formContract`
-export from a generated `form-definition.ts`.
+Use `DecodedContractInput<typeof formContract, 'save'>` for the value produced
+by the canonical `typehtml-form/2` decoder for a particular action. With no
+action ID, the type describes input accepted by any declared action. This also
+works with the `formContract` export from a generated `form-definition.ts`.
 
 ```ts
 import { bindContractAction, type DecodedContractInput } from '@0disoft/typehtml';
 import { formContract } from './generated/form-definition.ts';
 
-type Decoded = DecodedContractInput<typeof formContract>;
+type Decoded = DecodedContractInput<typeof formContract, 'save'>;
 
 // This example assumes a declared output and a required string field named title.
 const save = bindContractAction(formContract, 'save', {
@@ -104,6 +105,52 @@ Choose either the existing `input` Standard Schema validator or
 the bound handler or `validateSchemaFormInput`, under the same validation
 timeout and cancellation rules. Use `SchemaFormInput<typeof save>` for the
 result after the callback's transformation, which the action receives.
+
+## Declare validation for each action
+
+Keep a field optional in the shared declaration when one action may submit
+without it. An action's `validation.requiredFields` adds presence requirements
+for the listed fixed fields and requires a nonempty value for listed strings.
+An action's `validation.minRows` overrides the shared minimum for each listed
+collection. Counts are inclusive from zero through the collection's existing
+maximum.
+
+```ts
+const contract = defineFormContract({
+  format: 'typehtml-form/2',
+  formId: 'purchase',
+  primaryActionId: 'send',
+  fields: { reason: { type: 'string', maxLength: 180 } },
+  collections: {
+    items: {
+      minItems: 1, maxItems: 10, rowKey: 'id',
+      fields: { id: { type: 'string', required: true, minLength: 1, maxLength: 64 } },
+    },
+  },
+  actions: {
+    preview: { path: '/purchase', label: 'Preview', formNoValidate: true,
+      output: 'opaque', validation: { minRows: { items: 0 } } },
+    send: { path: '/purchase', label: 'Send request',
+      output: 'opaque', validation: { requiredFields: ['reason'] } },
+  },
+});
+```
+
+Here the preview accepts a blank or missing reason and zero rows. Sending
+requires a nonempty reason and inherits the one-row minimum. Both actions
+still validate any supplied values and rows. Existing shared required fields,
+codecs, row identity, maximum counts and request limits apply to both actions.
+Use the action-specific `validateDecoded` callback or an input schema that
+accepts the selected action's decoded shape. Row minima remain runtime bounds
+on ordinary arrays.
+
+The shared native view renders field attributes from the primary action.
+`formNoValidate` on Preview lets it submit that form even when the primary
+action's browser constraints are unmet. The server selects and validates the
+action for both a native POST and a structured submission. Regenerate after
+editing the contract and use `typehtml compare --action send --format v3` with
+the baseline and candidate manifests to review the effective declaration.
+Capture fresh evidence for changed actions before reusing it as a release gate.
 
 ## Define a Standard Schema form
 

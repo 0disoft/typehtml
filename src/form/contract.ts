@@ -6,6 +6,9 @@ import type { ObjectSchema } from '../contract/types.ts';
 import { validateFormAddress } from './form-options.ts';
 import { defineWireForm, type DefinedWireForm, type WireFormDefinition } from './wire-manifest.ts';
 import type { FormActionIdentity } from './action-identity.ts';
+import { compileActionValidation, type ActionCollections, type ActionFields, type FormActionValidation } from './contract-validation.ts';
+
+export type { FormActionValidation } from './contract-validation.ts';
 
 export const FORM_CONTRACT_FORMAT = 'typehtml-form/2';
 
@@ -13,6 +16,7 @@ export interface FormContractAction {
   readonly path: string;
   readonly label: string;
   readonly formNoValidate?: boolean;
+  readonly validation?: FormActionValidation;
   readonly output: 'opaque' | ObjectSchema;
 }
 
@@ -28,11 +32,13 @@ export interface CompiledFormAction<Action extends FormContractAction = FormCont
   readonly wire: Wire;
 }
 
-type ContractWire<D extends FormContractDefinition> = DefinedWireForm<D['fields'], NonNullable<D['collections']>, NonNullable<D['uploads']>>;
+type ContractWire<D extends FormContractDefinition, K extends keyof D['actions']> = DefinedWireForm<
+  ActionFields<D['fields'], D['actions'][K]>, ActionCollections<NonNullable<D['collections']>, D['actions'][K]>, NonNullable<D['uploads']>
+>;
 export interface DefinedFormContract<D extends FormContractDefinition = FormContractDefinition> {
   readonly definition: D;
   readonly behaviorSha256: string;
-  readonly actions: { readonly [K in keyof D['actions']]: CompiledFormAction<D['actions'][K], ContractWire<D>> };
+  readonly actions: { readonly [K in keyof D['actions']]: CompiledFormAction<D['actions'][K], ContractWire<D, K>> };
 }
 
 const compiled = new WeakSet<object>();
@@ -63,23 +69,31 @@ export function defineFormContract(definition: FormContractDefinition): DefinedF
   const normalizedActions: Record<string, FormContractAction> = Object.create(null);
   const compiledActions: Record<string, CompiledFormAction> = Object.create(null);
   const names = new Set<string>();
+  const sharedOptions = {
+    ...transport,
+    ...(Object.keys(transport.collections ?? {}).length === 0 ? {} : { limits: { maxKeyBytes: 512, ...transport.limits } }),
+  };
+  let sharedWire: DefinedWireForm | undefined;
   for (const [actionId, action] of Object.entries(actions)) {
-    assertKeys(action, ['path', 'label', 'formNoValidate', 'output'], 'form action');
+    assertKeys(action, ['path', 'label', 'formNoValidate', 'output', 'validation'], 'form action');
     validateFormAddress({ id: actionId, path: action.path });
     if (actionId.length > 80 || names.has(actionId.toLowerCase())) throw new TypeError('form actions must have distinct case-insensitive IDs');
     if (typeof action.label !== 'string' || action.label.trim() === '' || (action.formNoValidate !== undefined && typeof action.formNoValidate !== 'boolean')) throw new TypeError('invalid form action appearance');
     names.add(actionId.toLowerCase());
+    const output = action.output === 'opaque' ? 'opaque' as const : validateObjectSchema(action.output, '/actions/output');
+    const baseWire = sharedWire ??= defineWireForm({ ...sharedOptions, id: actionId, path: action.path });
+    const validation = action.validation === undefined ? undefined : compileActionValidation(action.validation, baseWire.definition);
     const declaration = freeze({ path: action.path, label: action.label, ...(action.formNoValidate === undefined ? {} : { formNoValidate: action.formNoValidate }),
-      output: action.output === 'opaque' ? 'opaque' as const : validateObjectSchema(action.output, '/actions/output'),
+      output, ...(validation === undefined ? {} : { validation: validation.declaration }),
     });
-    const wire = defineWireForm({ ...transport, id: actionId, path: action.path,
-      ...(Object.keys(transport.collections ?? {}).length === 0 ? {} : { limits: { maxKeyBytes: 512, ...transport.limits } }),
-    });
+    const wire = validation === undefined && baseWire.id === actionId
+      ? baseWire
+      : defineWireForm({ ...sharedOptions, ...validation?.transport, id: actionId, path: action.path });
     const contractSha256 = digest({ format, formId, primaryActionId, wire: wire.definition, output: declaration.output, formNoValidate: declaration.formNoValidate === true });
     normalizedActions[actionId] = declaration;
     compiledActions[actionId] = Object.freeze({ formId, actionId, contractSha256, wire, declaration });
   }
-  const { format: _format, id: _id, path: _path, ...normalizedTransport } = compiledActions[primaryActionId]!.wire.definition;
+  const { format: _format, id: _id, path: _path, ...normalizedTransport } = sharedWire!.definition;
   const normalized = freeze({ format, formId, primaryActionId, actions: normalizedActions, ...normalizedTransport });
   const contract = Object.freeze({ definition: normalized, behaviorSha256: digest(normalized), actions: Object.freeze(compiledActions) });
   compiled.add(contract);

@@ -4,6 +4,8 @@ import { decodeFormTransport, getActiveTransportFields, type NormalizedTransport
 import type { UploadedFile } from '../form/upload-storage.ts';
 import { decodeUploadFields, uploadCountBounds } from '../form/uploads.ts';
 import type { DefinedWireForm } from '../form/wire-manifest.ts';
+import { ACTION_FIELD } from '../form/action-selector.ts';
+import { renderKeyedRows } from '../form/keyed-transport.ts';
 import type { ReplayTarget } from './form-diff-replay.ts';
 
 type Counts = Readonly<{ min: number; max: number }>;
@@ -43,7 +45,7 @@ function containsIndex(name: string): boolean {
 }
 
 /** Confirm a bounded example reaches the old declared decoders within the transport budgets. */
-function hasCountWitness(form: DefinedWireForm, target: CountTarget): boolean {
+function hasCountWitness(form: DefinedWireForm, target: CountTarget, canonicalActionId?: string): boolean {
   const { prepared, definition } = form;
   const { limits, multipart, uploads = {} } = definition;
   const maxParts = Math.min(MAX_WITNESS_PARTS, limits.maxEntries, multipart?.maxParts ?? Infinity);
@@ -52,6 +54,7 @@ function hasCountWitness(form: DefinedWireForm, target: CountTarget): boolean {
   if (Object.values(prepared.collections).some(({ fields }) => Object.keys(fields).some(containsIndex))) return false;
   const protocol: FormEntry[] = [{ key: '_bc_csrf', value: 'fixture' }];
   if (definition.protocol !== undefined) protocol.push({ key: '_bc_request', value: 'fixture-request-1' });
+  if (canonicalActionId !== undefined) protocol.push({ key: ACTION_FIELD, value: canonicalActionId });
   const active = Object.fromEntries(Object.entries(prepared.collections).map(([name, group]) => [
     name, Array.from({ length: target.kind === 'collection' && target.name === name ? target.count : group.minItems }, (_, index) => index),
   ]));
@@ -66,9 +69,13 @@ function hasCountWitness(form: DefinedWireForm, target: CountTarget): boolean {
     for (let index = 0; index < field.minOccurrences; index++) entries.push({ key: field.name, value: sample });
   }
   // Do not use a sample that silently loses an activated row or overflows the wire limits.
-  const parts = [...protocol, ...entries];
-  if (parts.length > maxParts || parts.some(({ key, value }) => key.length > limits.maxKeyBytes || value.length > limits.maxValueBytes)) return false;
   if (!decodeFormTransport(prepared, entries).validation.ok) return false;
+  const keyed = canonicalActionId === undefined ? undefined
+    : renderKeyedRows(prepared, Object.fromEntries(entries.map(({ key, value }) => [key, value])), active);
+  const parts = keyed === undefined ? [...protocol, ...entries] : [
+    ...protocol, ...keyed.order, ...entries.map(({ key, value }) => ({ key: keyed.names.get(key) ?? key, value })),
+  ];
+  if (parts.length > maxParts || parts.some(({ key, value }) => key.length > limits.maxKeyBytes || value.length > limits.maxValueBytes)) return false;
   if (multipart === undefined) {
     return target.kind !== 'upload' &&
       new URLSearchParams(parts.map(({ key, value }) => [key, value])).toString().length <= limits.maxBytes;
@@ -101,7 +108,7 @@ function hasCountWitness(form: DefinedWireForm, target: CountTarget): boolean {
 }
 
 function compareCounts(path: string, kind: 'collection' | 'upload', name: string, before: Counts, after: Counts, form: DefinedWireForm,
-  comparable: boolean, add: AddFormChange, syntheticWitness: boolean): void {
+  comparable: boolean, add: AddFormChange, syntheticWitness: boolean, canonicalActionId?: string): void {
   if (before.min === after.min && before.max === after.max) return;
   const counts = { before, after };
   if (!comparable) {
@@ -117,7 +124,7 @@ function compareCounts(path: string, kind: 'collection' | 'upload', name: string
   const targets: Extract<ReplayTarget, { count: number }>[] = [];
   if (lower) targets.push({ kind, name, count: before.min, narrowing: 'lower' });
   if (upper) targets.push({ kind, name, count: Math.max(before.min, after.max + 1), narrowing: 'upper' });
-  const witnessCount = syntheticWitness ? targets.find((target) => hasCountWitness(form, target))?.count : undefined;
+  const witnessCount = syntheticWitness ? targets.find((target) => hasCountWitness(form, target, canonicalActionId))?.count : undefined;
   if (witnessCount === undefined) {
     add(path, 'unknown', 'The count interval narrowed. No previous submission was established within the other declaration limits.',
       'unchanged', counts, syntheticWitness ? undefined : targets);
@@ -134,7 +141,7 @@ function pairs<T>(before: Readonly<Record<string, T>>, after: Readonly<Record<st
 
 export function compareRichDeclarations(before: DefinedWireForm, after: DefinedWireForm, add: AddFormChange,
   equal: (a: unknown, b: unknown) => boolean, pointer: (name: string) => string,
-  syntheticWitness = true,
+  syntheticWitness = true, canonicalActionId?: string,
 ): void {
   for (const [name, oldGroup, newGroup] of pairs(before.prepared.collections, after.prepared.collections)) {
     const path = `/collections/${pointer(name)}`;
@@ -147,7 +154,7 @@ export function compareRichDeclarations(before: DefinedWireForm, after: DefinedW
     if (!sameKey) add(`${path}/rowKey`, 'unknown', 'The row identity field changed. Review uniqueness and restored row IDs.', 'unknown');
     if (!sameFields) add(`${path}/fields`, 'unknown', 'Collection member declarations changed.', 'unknown');
     compareCounts(`${path}/items`, 'collection', name, { min: oldGroup.minItems, max: oldGroup.maxItems },
-      { min: newGroup.minItems, max: newGroup.maxItems }, before, sameKey && sameFields, add, syntheticWitness);
+      { min: newGroup.minItems, max: newGroup.maxItems }, before, sameKey && sameFields, add, syntheticWitness, canonicalActionId);
   }
 
   for (const [name, oldField, newField] of pairs(before.definition.uploads ?? {}, after.definition.uploads ?? {})) {
