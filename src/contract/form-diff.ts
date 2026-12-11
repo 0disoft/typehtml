@@ -9,12 +9,12 @@ import type { FormField } from '../form/fields.ts';
 import type { InputDigest, InputDigestSink } from './behavior.ts';
 import { compareMultipartFileLimit, compareRichDeclarations, type AddFormChange, type CountEvidence } from './form-diff-rich.ts';
 import { createTransportReplay, limitReplayTargets, type ReplayForm, type ReplayTarget, type ReplayUnknownReason, type TransportWitness } from './form-diff-replay.ts';
-import { FORM_CONTRACT_FORMAT, contractAction, type FormContractAction } from '../form/contract.ts';
+import { FORM_CONTRACT_FORMAT, contractAction, type DefinedFormContract, type FormContractAction } from '../form/contract.ts';
 import { contractFromSnapshot } from '../form/contract-projection.ts';
 import { describeOutputChanges, type OutputChangeDetail } from './form-diff-output.ts';
 import type { OutputContract } from './types.ts';
 
-type ComparisonProfile = 'v1' | 'v2' | 'v3' | 'v4' | 'v5';
+type ComparisonProfile = 'v1' | 'v2' | 'v3' | 'v4' | 'v5' | 'v6';
 type Effect = 'breaking' | 'compatible' | 'unknown';
 type Change = Readonly<{ path: string; effect: Effect; message: string; outputChanges?: readonly OutputChangeDetail[] }>;
 type DecodedShape = 'changed' | 'unchanged' | 'unknown';
@@ -24,6 +24,7 @@ type FormDeclaration = Readonly<{
   requestKey: boolean; multipart?: WireFormDefinition['multipart']; collections?: WireFormDefinition['collections'];
   uploads?: WireFormDefinition['uploads']; output?: FormContractAction['output'] | OutputContract; rich?: DefinedWireForm; form: ReplayForm;
   identity?: Readonly<{ formId: string; primaryActionId: string; contractSha256: string; formNoValidate: boolean }>;
+  canonical?: DefinedFormContract;
   hasActionRowMinimums?: boolean;
 }>;
 type DeclaredForm = FormDeclaration & Readonly<{ source: InputDigest & { behaviorSha256: string } }>;
@@ -58,7 +59,7 @@ function compileDeclaration(snapshot: ContractSnapshot, actionId?: string): Form
     const form = contractFromSnapshot(snapshot);
     if (actionId === undefined && Object.keys(form.actions).length !== 1) throw new TypeError('select an action ID when comparing a multi-action contract');
     const action = contractAction(form, actionId ?? form.definition.primaryActionId);
-    return { ...wireDeclaration(action.wire), format, output: action.declaration.output,
+    return { ...wireDeclaration(action.wire), format, output: action.declaration.output, canonical: form,
       hasActionRowMinimums: action.declaration.validation?.minRows !== undefined,
       identity: { formId: action.formId, primaryActionId: form.definition.primaryActionId, contractSha256: action.contractSha256, formNoValidate: action.declaration.formNoValidate === true },
     };
@@ -127,7 +128,7 @@ function addComparisons(before: DeclaredForm, after: DeclaredForm, version: Comp
   if (sameDeclaration) {
     return { status: 'compatible' as const, changes, shapes, evidence, replayTargets };
   }
-  const withReplay = version === 'v4' || version === 'v5';
+  const withReplay = version === 'v4' || version === 'v5' || version === 'v6';
   const add: AddFormChange = (path, effect, message, decoded = 'unchanged', counts, targets) => {
     if (targets?.length) replayTargets.set(changes.length, targets);
     changes.push({ path, effect, message });
@@ -194,7 +195,8 @@ function addComparisons(before: DeclaredForm, after: DeclaredForm, version: Comp
     }
     if ((version === 'v3' || withReplay) && before.rich !== undefined && after.rich !== undefined) {
       const canonicalActionId = before.hasActionRowMinimums || after.hasActionRowMinimums ? before.id : undefined;
-      compareRichDeclarations(before.rich, after.rich, add, equal, pointer, version === 'v3', canonicalActionId);
+      compareRichDeclarations(before.rich, after.rich, add, equal, pointer, version === 'v3', canonicalActionId,
+        version === 'v6' && keyedReplayActions(before, after) !== undefined);
     } else {
       if (!equal(before.collections, after.collections)) add('/collections', 'unknown', 'Collection declarations changed.', 'unknown');
       if (!equal(before.uploads, after.uploads)) add('/uploads', 'unknown', 'File field declarations changed.', 'unknown');
@@ -239,23 +241,34 @@ type FormDiffV1 = ReturnType<typeof formatDiffV1>;
 type FormDiffV2 = ReturnType<typeof formatDiffV2>;
 type FormDiffV3 = ReturnType<typeof formatDiffV3>;
 type FormDiffV4 = Awaited<ReturnType<typeof compareV4>>;
-type FormDiffV5 = Awaited<ReturnType<typeof compareV5>>;
+type FormDiffV5 = Awaited<ReturnType<typeof compareStrict<5>>>;
+type FormDiffV6 = Awaited<ReturnType<typeof compareStrict<6>>>;
 
 const reasonOrder = ['budget-exhausted', 'no-confirmed-rejection', 'before-rejected', 'no-candidate', 'out-of-scope'] as const;
 
+function keyedReplayActions(before: DeclaredForm, after: DeclaredForm) {
+  if (before.canonical === undefined || after.canonical === undefined || before.multipart !== undefined || after.multipart !== undefined ||
+      before.id !== after.id || before.path !== after.path || before.requestKey !== after.requestKey ||
+      before.identity?.formId !== after.identity?.formId || before.identity?.primaryActionId !== after.identity?.primaryActionId) return;
+  return { before: before.canonical, after: after.canonical };
+}
+
 async function compareWithReplay(before: DeclaredForm, after: DeclaredForm,
   { changes, shapes, evidence, replayTargets }: ReturnType<typeof addComparisons>, strictAttribution: boolean,
+  includeCanonical = false,
 ) {
   const witnesses = new Map<number, TransportWitness>();
   const reasons = new Map<number, ReplayUnknownReason>();
+  const canonical = includeCanonical ? keyedReplayActions(before, after) : undefined;
   let replay: ReturnType<typeof createTransportReplay> | undefined;
   for (const [index, change] of changes.entries()) {
     if (change.effect !== 'unknown') continue;
-    const targets = shapes[index] === 'unchanged' && before.format === after.format && before.identity === undefined ? replayTargets.get(index) : undefined;
+    const targets = shapes[index] === 'unchanged' && before.format === after.format && (before.identity === undefined || canonical !== undefined)
+      ? replayTargets.get(index) : undefined;
     const unsuccessful = new Set<ReplayUnknownReason>();
     const counts = evidence[index];
     for (const target of targets ?? []) {
-      replay ??= createTransportReplay(before.form, after.form, strictAttribution);
+      replay ??= createTransportReplay(before.form, after.form, strictAttribution, canonical);
       const result = await replay(target);
       if (result.status === 'unknown') {
         unsuccessful.add(result.reason);
@@ -285,15 +298,15 @@ async function compareV4(before: DeclaredForm, after: DeclaredForm, comparison: 
   return { ...result, format: 'typehtml-form-diff/4' as const };
 }
 
-async function compareV5(before: DeclaredForm, after: DeclaredForm, comparison: DeclaredComparison) {
-  const { result, reasons } = await compareWithReplay(before, after, comparison, true);
-  return { ...result, format: 'typehtml-form-diff/5' as const, changes: result.changes.map((change, index) => {
+async function compareStrict<Version extends 5 | 6>(version: Version, before: DeclaredForm, after: DeclaredForm, comparison: DeclaredComparison) {
+  const { result, reasons } = await compareWithReplay(before, after, comparison, true, version === 6);
+  return { ...result, format: `typehtml-form-diff/${version}` as const, changes: result.changes.map((change, index) => {
     const reason = reasons.get(index);
     return reason === undefined ? change : { ...change, replay: { reason } };
   }) };
 }
 
-type DetailedComparison = FormDiffV2 | FormDiffV3 | Promise<FormDiffV4> | Promise<FormDiffV5>;
+type DetailedComparison = FormDiffV2 | FormDiffV3 | Promise<FormDiffV4> | Promise<FormDiffV5> | Promise<FormDiffV6>;
 
 function compareDeclared(before: DeclaredForm, after: DeclaredForm, version: 'v2' | 'v3'): FormDiffV2 | FormDiffV3;
 function compareDeclared(before: DeclaredForm, after: DeclaredForm, version: Exclude<ComparisonProfile, 'v1'>): DetailedComparison;
@@ -301,7 +314,8 @@ function compareDeclared(before: DeclaredForm, after: DeclaredForm, version: Com
 function compareDeclared(before: DeclaredForm, after: DeclaredForm, version: ComparisonProfile): FormDiffV1 | DetailedComparison {
   const comparison = addComparisons(before, after, version);
   if (version === 'v4') return compareV4(before, after, comparison);
-  if (version === 'v5') return compareV5(before, after, comparison);
+  if (version === 'v5') return compareStrict(5, before, after, comparison);
+  if (version === 'v6') return compareStrict(6, before, after, comparison);
   const { status, changes, shapes, evidence } = comparison;
   if (version === 'v3') return formatDiffV3(status, changes, shapes, evidence);
   return version === 'v1' ? formatDiffV1(status, changes) : formatDiffV2(status, changes, shapes);
@@ -314,7 +328,8 @@ export function compareFormFiles(beforePath: string, afterPath: string, version:
 export function compareFormFiles(beforePath: string, afterPath: string, version: 'v3'): Promise<FormDiffV3>;
 export function compareFormFiles(beforePath: string, afterPath: string, version: 'v4'): Promise<FormDiffV4>;
 export function compareFormFiles(beforePath: string, afterPath: string, version: 'v5'): Promise<FormDiffV5>;
-export function compareFormFiles(beforePath: string, afterPath: string, version: ComparisonProfile, actionId?: string): Promise<FormDiffV1 | FormDiffV2 | FormDiffV3 | FormDiffV4 | FormDiffV5>;
+export function compareFormFiles(beforePath: string, afterPath: string, version: 'v6', actionId?: string): Promise<FormDiffV6>;
+export function compareFormFiles(beforePath: string, afterPath: string, version: ComparisonProfile, actionId?: string): Promise<FormDiffV1 | FormDiffV2 | FormDiffV3 | FormDiffV4 | FormDiffV5 | FormDiffV6>;
 export async function compareFormFiles(beforePath: string, afterPath: string, version: ComparisonProfile = 'v1', actionId?: string) {
   const [before, after] = await Promise.all([readDeclaredForm(beforePath, undefined, undefined, actionId), readDeclaredForm(afterPath, undefined, undefined, actionId)]);
   return compareDeclared(before, after, version);
@@ -349,7 +364,7 @@ export async function inspectFormComparison(beforePath: string, afterPath: strin
 
 
 export function formDiffFailsGate(
-  report: FormDiffV1 | FormDiffV2 | FormDiffV3 | FormDiffV4 | FormDiffV5, gate?: 'breaking' | 'any-risk',
+  report: FormDiffV1 | FormDiffV2 | FormDiffV3 | FormDiffV4 | FormDiffV5 | FormDiffV6, gate?: 'breaking' | 'any-risk',
 ): boolean {
   return gate === 'breaking' && report.status === 'breaking' || gate === 'any-risk' &&
     (report.status !== 'compatible' || 'decodedShape' in report && report.decodedShape !== 'unchanged');

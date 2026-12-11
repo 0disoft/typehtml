@@ -1,4 +1,5 @@
 import { WireError, type FormEntry, type FormEntryPolicy } from '../runtime/wire.ts';
+import { recordRejectedField } from '../runtime/wire-rejection.ts';
 import type { InputIssue } from '../runtime/input.ts';
 import type { RawFormValues } from './boundary.ts';
 import type { PreparedFormTransport } from './transport.ts';
@@ -31,7 +32,8 @@ export function decodeKeyedEntries(transport: PreparedFormTransport, entries: re
     const key = decodeRowKey(token);
     if (declaration === undefined || key === undefined) throw new WireError(400, 'INVALID_ROW_ORDER');
     const order = rows.get(group) ?? new Map();
-    if (order.has(token) || order.size >= declaration.maxItems) throw new WireError(400, 'INVALID_ROW_ORDER');
+    if (order.has(token)) throw new WireError(400, 'INVALID_ROW_ORDER');
+    if (order.size >= declaration.maxItems) throw recordRejectedField(new WireError(400, 'INVALID_ROW_ORDER'), group);
     if (!rows.has(group)) rows.set(group, order);
     order.set(token, { index: order.size, key });
   }

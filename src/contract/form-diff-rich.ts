@@ -1,5 +1,5 @@
 import type { FormEntry } from '../runtime/wire.ts';
-import type { ScalarFormField } from '../form/fields.ts';
+import type { FormField, ScalarFormField } from '../form/fields.ts';
 import { decodeFormTransport, getActiveTransportFields, type NormalizedTransportField } from '../form/transport.ts';
 import type { UploadedFile } from '../form/upload-storage.ts';
 import { decodeUploadFields, uploadCountBounds } from '../form/uploads.ts';
@@ -139,9 +139,28 @@ function pairs<T>(before: Readonly<Record<string, T>>, after: Readonly<Record<st
   ] as const);
 }
 
+/** Replay only presence and the nonempty string bound added by action validation. */
+function memberPresenceTargets(before: FormField, after: FormField, collection: string, member: string,
+  equal: (a: unknown, b: unknown) => boolean,
+): ReplayTarget[] {
+  const targets: ReplayTarget[] = [];
+  const { required: oldRequired, ...oldRule } = before;
+  const { required: newRequired, ...newRule } = after;
+  if (oldRule.type === 'string' && newRule.type === 'string') {
+    const { minLength: oldMin = 0, ...left } = oldRule;
+    const { minLength: newMin = 0, ...right } = newRule;
+    if (!equal(left, right) || oldMin !== newMin && (oldMin !== 0 || newMin !== 1)) return [];
+    if (oldMin !== newMin) targets.push({ kind: 'member', collection, member, sample: 'empty' });
+  } else if (!equal(oldRule, newRule)) return [];
+  if (!oldRequired && newRequired && !(oldRule.type === 'array' && (oldRule.minItems ?? 0) > 0)) {
+    targets.unshift({ kind: 'member', collection, member, sample: 'omit' });
+  }
+  return targets;
+}
+
 export function compareRichDeclarations(before: DefinedWireForm, after: DefinedWireForm, add: AddFormChange,
   equal: (a: unknown, b: unknown) => boolean, pointer: (name: string) => string,
-  syntheticWitness = true, canonicalActionId?: string,
+  syntheticWitness = true, canonicalActionId?: string, keyedReplay = false,
 ): void {
   for (const [name, oldGroup, newGroup] of pairs(before.prepared.collections, after.prepared.collections)) {
     const path = `/collections/${pointer(name)}`;
@@ -152,9 +171,19 @@ export function compareRichDeclarations(before: DefinedWireForm, after: DefinedW
     const sameKey = oldGroup.rowKey === newGroup.rowKey;
     const sameFields = equal(oldGroup.fields, newGroup.fields);
     if (!sameKey) add(`${path}/rowKey`, 'unknown', 'The row identity field changed. Review uniqueness and restored row IDs.', 'unknown');
-    if (!sameFields) add(`${path}/fields`, 'unknown', 'Collection member declarations changed.', 'unknown');
+    if (!sameFields) {
+      let otherChanges = !keyedReplay || !sameKey;
+      if (!otherChanges) for (const [member, oldField, newField] of pairs(oldGroup.fields, newGroup.fields)) {
+        if (equal(oldField, newField)) continue;
+        const targets = oldField === undefined || newField === undefined ? [] : memberPresenceTargets(oldField, newField, name, member, equal);
+        if (targets.length === 0) otherChanges = true;
+        else add(`${path}/fields/${pointer(member)}`, 'unknown', 'The member presence or nonempty requirement changed. No replay has established a rejection.',
+          'unchanged', undefined, targets);
+      }
+      if (otherChanges) add(`${path}/fields`, 'unknown', 'Collection member declarations changed.', 'unknown');
+    }
     compareCounts(`${path}/items`, 'collection', name, { min: oldGroup.minItems, max: oldGroup.maxItems },
-      { min: newGroup.minItems, max: newGroup.maxItems }, before, sameKey && sameFields, add, syntheticWitness, canonicalActionId);
+      { min: newGroup.minItems, max: newGroup.maxItems }, before, sameKey && (sameFields || keyedReplay), add, syntheticWitness, canonicalActionId);
   }
 
   for (const [name, oldField, newField] of pairs(before.definition.uploads ?? {}, after.definition.uploads ?? {})) {

@@ -156,8 +156,9 @@ The shared native view renders field attributes from the primary action.
 `formNoValidate` on Preview lets it submit that form even when the primary
 action's browser constraints are unmet. The server selects and validates the
 action for both a native POST and a structured submission. Regenerate after
-editing the contract and use `typehtml compare --action send --format v3` with
-the baseline and candidate manifests to review the effective declaration.
+editing the contract and use `typehtml compare --action send --format v6` with
+the baseline and candidate manifests to replay the selected action's declared
+URL-encoded inputs.
 For structured feedback, allowlist a row field as `items[].description` in
 `structuredSubmission.fields`. Returned errors identify the row by its stable
 key and still point to the same control after a reorder.

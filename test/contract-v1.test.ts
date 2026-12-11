@@ -298,6 +298,22 @@ test('verify/4 links generated output and actual POST identities for every actio
     const withFetch = await verifyProject(verify);
     expect(withFetch.exitCode).toBe(0);
     expect(withFetch.steps[0]?.inputs.some(input => input.path.endsWith('form-definition.fetch.ts'))).toBe(true);
+    const saveComparison = config.comparisons.find((step: { actionId: string }) => step.actionId === 'save');
+    saveComparison.profile = 'v6';
+    saveComparison.failOn = 'breaking';
+    const { items } = contract.definition.collections;
+    await writeFile(baseline, JSON.stringify({ ...contract.definition, collections: { items: {
+      ...items, fields: { ...items.fields, qty: { ...items.fields.qty, required: false } },
+    } } }));
+    await writeFile(verify, JSON.stringify(config));
+    const v6 = await verifyProject(verify);
+    expect(v6.exitCode).toBe(1);
+    expect(v6.steps.find(step => step.id === saveComparison.id)).toMatchObject({
+      kind: 'comparison', exitCode: 1, result: { format: 'typehtml-form-diff/6', changes: [
+        { path: '/collections/items/fields/qty', wireEffect: 'breaking', transportWitness: { after: { code: 'REQUIRED' } } },
+      ] },
+    });
+    await writeFile(baseline, JSON.stringify(contract.definition));
     const report = await readFile(evidence.reportPath, 'utf8');
     expect(report).not.toContain(csrf);
     await writeFile(evidence.reportPath, report.replace(contract.actions.save.contractSha256, 'a'.repeat(64)));

@@ -10,7 +10,7 @@ Usage:
   typehtml doctor --config <file> [--format json|text|sarif|json-v2] [--watch]
   typehtml capture --config <file> --out-dir <new-directory>
   typehtml catalog --config <file> --out-dir <new-directory>
-  typehtml compare --before <manifest> --after <manifest> [--action <id>] [--format v1|v2|v3|v4|v5] [--fail-on breaking|any-risk]
+  typehtml compare --before <manifest> --after <manifest> [--action <id>] [--format v1|v2|v3|v4|v5|v6] [--fail-on breaking|any-risk]
   typehtml verify --config <file> [--format json|text]
   typehtml verify --workspace <file> [--format json|text]
   typehtml verify --workspace <file> --incremental <checkpoint> --environment <key> [--format json|text]
@@ -73,9 +73,10 @@ async function main(): Promise<void> {
       if (version === 'v3') reportFormat = 'typehtml-form-diff/3';
       if (version === 'v4') reportFormat = 'typehtml-form-diff/4';
       if (version === 'v5') reportFormat = 'typehtml-form-diff/5';
+      if (version === 'v6') reportFormat = 'typehtml-form-diff/6';
       if (before === undefined || after === undefined || gate !== undefined && gate !== 'breaking' && gate !== 'any-risk' ||
-          version !== 'v1' && version !== 'v2' && version !== 'v3' && version !== 'v4' && version !== 'v5') {
-        const formats = version === 'v5' ? 'v1|v2|v3|v4|v5' : version === 'v4' ? 'v1|v2|v3|v4' : 'v1|v2';
+          version !== 'v1' && version !== 'v2' && version !== 'v3' && version !== 'v4' && version !== 'v5' && version !== 'v6') {
+        const formats = version === 'v6' ? 'v1|v2|v3|v4|v5|v6' : version === 'v5' ? 'v1|v2|v3|v4|v5' : version === 'v4' ? 'v1|v2|v3|v4' : 'v1|v2';
         throw new TypeError('usage: typehtml compare --before <manifest> --after <manifest> [--format ' + formats + '] [--fail-on breaking|any-risk]');
       }
       const { compareFormFiles, formDiffFailsGate } = await import('./contract/form-diff.ts');

@@ -107,6 +107,8 @@ changed runtime inputs trigger a full run. [Incremental workspace verification](
 
 Use `verify --workspace` to run existing app verifiers together and keep each app's evidence in the CI report. Use `compare --format v5` or opt in with `"profile": "v5"` on a named verify/3 comparison to see why a change remains unknown. [Workspace verification](docs/DEVELOPER_TOOLS.md#verify-multiple-apps-in-ci) · [Comparison profiles](docs/DEVELOPER_TOOLS.md#review-wire-changes-before-merging)
 
+Select `compare --action <id> --format v6` or `"profile": "v6"` in verify/4 or verify/5 to replay canonical URL-encoded submissions for a selected action. [Canonical comparison](docs/DEVELOPER_TOOLS.md#review-wire-changes-before-merging)
+
 Use `verify --format text` with a project or workspace config to see failed steps and their reasons. Add `"portable": true` to a capture config to move the snapshots and their inputs between checkouts. [Verification summaries](docs/DEVELOPER_TOOLS.md#read-verification-failures-in-ci) · [Portable captures](docs/FRAMEWORK_CAPTURE.md#move-capture-evidence-between-checkouts)
 
 Use `typehtml-verify/3` to link the same evidence by stable generation and comparison IDs. [Named verification steps](docs/DEVELOPER_TOOLS.md#name-verification-steps)

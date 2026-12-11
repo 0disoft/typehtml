@@ -440,6 +440,7 @@ typehtml compare --before previous.wire.json --after current.wire.json --format 
 typehtml compare --before previous.wire.json --after current.wire.json --format v3 --fail-on any-risk
 typehtml compare --before previous.wire.json --after current.wire.json --format v4 --fail-on any-risk
 typehtml compare --before previous.wire.json --after current.wire.json --format v5 --fail-on any-risk
+typehtml compare --before previous.form.json --after current.form.json --action send --format v6 --fail-on breaking
 ```
 
 The default report remains `typehtml-form-diff/1`. With `--format v2`, each
@@ -490,7 +491,22 @@ precedence from highest to lowest — budget exhausted, no confirmed rejection,
 before rejected, no candidate, out of scope. Gate selection works the same
 way as the earlier profiles. The `any-risk` gate includes unknown changes.
 
-The command reads two flat or rich static manifests. Reports exit with code 0 by default, code 1 when the chosen `--fail-on breaking` or `--fail-on any-risk` gate is triggered, and code 2 for invalid arguments or manifests.
+With `--format v6`, the `typehtml-form-diff/6` report also replays URL-encoded
+canonical actions from `typehtml-form/2`. Use `--action` for a multi-action
+contract. The sample uses the action selector, keyed names and row order
+fields of a native request. It can prove tighter row counts, newly required
+or nonempty row members, and lower body byte or entry count limits. For changes
+to individual row members, the report names the member in the JSON pointer.
+The report keeps the digest, counts and rejection code. It uses the same
+replay budget and reason codes as v5.
+
+Canonical replay requires the same action, form ID, primary action, path and
+request-key declaration. Changes to canonical multipart, key and value byte
+limits, regex declarations and timeouts have no replay evidence in this
+profile. Gates retain their documented meanings and v1 through v5 keep
+their existing behavior.
+
+The command reads flat, rich or canonical static manifests. Reports exit with code 0 by default, code 1 when the chosen `--fail-on breaking` or `--fail-on any-risk` gate is triggered, and code 2 for invalid arguments or manifests.
 
 ## Check rich native transport contracts
 
@@ -711,6 +727,11 @@ results and uses the same IDs in its contract links. Select `"profile": "v5"`
 on a named comparison to include [replay reasons](#review-wire-changes-before-merging)
 in that step. Comparisons still default to v2, and submission evidence and exit
 codes follow the verify/2 rules.
+
+In a `typehtml-verify/4` or `typehtml-verify/5` comparison step, set
+`"profile": "v6"` and the canonical `"actionId"` to enable keyed replay.
+With `"failOn": "breaking"`, a proven rejection fails that step with exit 1.
+The JSON report contains the witness or the reason it could not be established.
 
 ### Verify native browser submissions
 

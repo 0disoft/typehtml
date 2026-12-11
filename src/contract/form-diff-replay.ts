@@ -2,9 +2,14 @@ import { sourceSha256 } from './behavior.ts';
 import { SUPPORTED_CSRF_FIELD, SUPPORTED_REQUEST_KEY_FIELD } from './types.ts';
 import type { DefinedForm } from '../form/definition.ts';
 import type { ScalarFormField } from '../form/fields.ts';
+import type { DefinedFormContract } from '../form/contract-definition.ts';
+import { bindContractAction } from '../form/bind-contract.ts';
 import { bindSchemaForm } from '../form/schema-form.ts';
 import { readSchemaRequest } from '../form/schema-request.ts';
+import { parseSchemaRequest, readUrlEncodedSchemaTransport } from '../form/schema-request-core.ts';
 import { getActiveTransportFields } from '../form/transport.ts';
+import { ACTION_FIELD } from '../form/action-selector.ts';
+import { renderKeyedRows } from '../form/keyed-transport.ts';
 import type { TemporaryUploadStore } from '../form/upload-storage.ts';
 import { uploadCountBounds } from '../form/uploads.ts';
 import { urlEncodedLength } from '../form/url-encoded-size.ts';
@@ -24,6 +29,7 @@ const replayLimits = {
 } as const;
 type ReplayLimit = keyof typeof replayLimits;
 export type ReplayTarget = Readonly<{ kind: 'collection' | 'upload'; name: string; count: number; narrowing: 'lower' | 'upper' }> |
+  Readonly<{ kind: 'member'; collection: string; member: string; sample: 'omit' | 'empty' }> |
   Readonly<{ kind: 'limit'; path: ReplayLimit; threshold: number }>;
 
 export type ReplayUnknownReason = 'out-of-scope' | 'no-candidate' | 'budget-exhausted' | 'before-rejected' | 'no-confirmed-rejection';
@@ -67,10 +73,17 @@ function pattern(field: ScalarFormField): boolean {
   return field.type === 'string' && field.pattern !== undefined;
 }
 
-function prepareReplay(form: ReplayForm) {
+function prepareReplay(form: ReplayForm, canonical?: DefinedFormContract) {
   const requestKey = form.definition.protocol !== undefined;
   if ('prepared' in form) {
     if (form.prepared.fields.some(({ codec }) => pattern(codec))) return;
+    if (canonical !== undefined) {
+      const schema = canonical.actions[form.id]!.declaration.output === 'opaque'
+        ? bindContractAction(canonical, form.id, { input: identity, output: identity })
+        : bindContractAction(canonical, form.id, { input: identity });
+      return async (request: Request) =>
+        parseSchemaRequest(schema, request, requestKey, await readUrlEncodedSchemaTransport(schema, request)).validate();
+    }
     const schema = bindSchemaForm(form, { input: identity, output: identity });
     return async (request: Request) => {
       const input = await readSchemaRequest(schema, request, requestKey, discardUploads);
@@ -112,7 +125,25 @@ function emptyFileBytes(name: string): number {
   return PART_START.length + name.length + FILE_HEADER_END.length + PART_END.length;
 }
 
-function candidate(form: ReplayForm, target: ReplayTarget, mode: Mode) {
+function sampleKeyedRows(form: DefinedWireForm, fields: ReturnType<typeof getActiveTransportFields>,
+  active: Parameters<typeof renderKeyedRows>[2],
+) {
+  const keys: Record<string, string> = Object.create(null);
+  for (const field of fields) {
+    const { name, row } = field;
+    if (row === undefined || form.prepared.collections[row.collection]!.rowKey !== row.member) continue;
+    const key = sampleField(field, row.index);
+    if (key === undefined) return;
+    keys[name] = key;
+  }
+  try { return renderKeyedRows(form.prepared, keys, active); }
+  catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+    return; // The synthetic row keys do not form a valid keyed layout.
+  }
+}
+
+function candidate(form: ReplayForm, target: ReplayTarget, mode: Mode, keyed: boolean) {
   const rich = 'prepared' in form ? form : undefined;
   const { limits } = form.definition;
   const multipart = rich?.definition.multipart;
@@ -121,6 +152,7 @@ function candidate(form: ReplayForm, target: ReplayTarget, mode: Mode) {
   const uploads = Object.entries(rich?.definition.uploads ?? {}).map(([name, field]) => ({ name, ...uploadCountBounds(field) }));
   const text: TextPart[] = [{ key: SUPPORTED_CSRF_FIELD, value: 'fixture' }];
   if (form.definition.protocol !== undefined) text.push({ key: SUPPORTED_REQUEST_KEY_FIELD, value: 'typehtml-fixture-1' });
+  if (keyed) text.push({ key: ACTION_FIELD, value: form.id });
   const optional: { part: TextPart; copies: number }[] = [];
   function add(key: string, min: number, max: number, codec: ScalarFormField, value: string | undefined, rowKey = false) {
     if (value === undefined || !/^[ -~]*$/.test(value) || Buffer.byteLength(key) > limits.maxKeyBytes ||
@@ -142,9 +174,11 @@ function candidate(form: ReplayForm, target: ReplayTarget, mode: Mode) {
       else widths.set(row.collection, (widths.get(row.collection) ?? 0) + minOccurrences);
     }
     const rows = groups.map(([name, group]) => ({
-      name, maximum: group.maxItems, width: Math.max(1, widths.get(name) ?? 0),
-      count: target.kind === 'collection' && target.name === name ? target.count : group.minItems,
+      name, maximum: group.maxItems, width: Math.max(1, widths.get(name) ?? 0) + Number(keyed),
+      count: target.kind === 'collection' && target.name === name ? target.count
+        : target.kind === 'member' && target.collection === name ? Math.max(1, group.minItems) : group.minItems,
     }));
+    if (rows.some(({ count, maximum }) => count > maximum)) return;
     minimum += rows.reduce((total, row) => total + row.count * row.width, 0);
     if (minimum > maxParts) return;
     let room = maxParts - minimum;
@@ -156,9 +190,21 @@ function candidate(form: ReplayForm, target: ReplayTarget, mode: Mode) {
       wanted = Math.max(0, wanted - more * width);
       return [name, Array.from({ length: count + more }, (_, index) => index)];
     }));
-    for (const field of getActiveTransportFields(rich.prepared, active)) {
+    const fields = getActiveTransportFields(rich.prepared, active);
+    const layout = keyed ? sampleKeyedRows(rich, fields, active) : undefined;
+    if (keyed) {
+      if (layout === undefined || layout.order.some(({ key, value }) => key.length > limits.maxKeyBytes || value.length > limits.maxValueBytes)) return;
+      text.push(...layout.order);
+    }
+    for (const field of fields) {
+      const { row } = field;
+      const name = layout?.names.get(field.name) ?? field.name;
+      if (target.kind === 'member' && row?.collection === target.collection && row.member === target.member && row.index === 0) {
+        if (target.sample === 'empty' && !add(name, 1, 1, field.codec, '')) return;
+        continue;
+      }
       const rowKey = field.row !== undefined && rich.prepared.collections[field.row.collection]!.rowKey === field.row.member;
-      if (!add(field.name, field.minOccurrences, field.maxOccurrences ?? maxParts, field.codec,
+      if (!add(name, field.minOccurrences, field.maxOccurrences ?? maxParts, field.codec,
         sampleField(field, rowKey ? field.row!.index : undefined), rowKey)) return;
     }
   } else if ('input' in form) {
@@ -243,9 +289,11 @@ function candidate(form: ReplayForm, target: ReplayTarget, mode: Mode) {
   return { contentType, bytes: encode.encode(body), entries: text.length + files.length, files: files.length };
 }
 
-export function createTransportReplay(before: ReplayForm, after: ReplayForm, strictAttribution = false) {
-  const parseBefore = prepareReplay(before);
-  const parseAfter = prepareReplay(after);
+export function createTransportReplay(before: ReplayForm, after: ReplayForm, strictAttribution = false,
+  canonical?: Readonly<{ before: DefinedFormContract; after: DefinedFormContract }>,
+) {
+  const parseBefore = prepareReplay(before, canonical?.before);
+  const parseAfter = prepareReplay(after, canonical?.after);
   let budget = MAX_REPLAYS;
   async function outcome(parse: NonNullable<typeof parseBefore>, request: Request) {
     try {
@@ -263,12 +311,14 @@ export function createTransportReplay(before: ReplayForm, after: ReplayForm, str
     if (parseBefore === undefined || parseAfter === undefined || before.path !== after.path ||
         before.definition.protocol?.requestKey !== after.definition.protocol?.requestKey ||
         ('prepared' in before && before.definition.multipart !== undefined) !== ('prepared' in after && after.definition.multipart !== undefined)) return unknown('out-of-scope');
+    if (canonical !== undefined && (target.kind === 'upload' ||
+      target.kind === 'limit' && target.path !== '/limits/maxBytes' && target.path !== '/limits/maxEntries')) return unknown('out-of-scope');
     const modes: readonly Mode[] = target.kind === 'limit' ? ['minimal', 'text', 'files', 'rows'] : ['minimal'];
     const seen = new Set<string>();
     let acceptedBefore = false;
     for (const mode of modes) {
       if (!strictAttribution && budget <= 0) break;
-      const sample = candidate(before, target, mode);
+      const sample = candidate(before, target, mode, canonical !== undefined);
       if (sample === undefined) continue;
       const sha256 = sourceSha256(sample.bytes);
       if (seen.has(sha256)) continue;
@@ -281,22 +331,26 @@ export function createTransportReplay(before: ReplayForm, after: ReplayForm, str
       acceptedBefore = true;
       const rejected = await outcome(parseAfter, request());
       if (rejected.status !== 'rejected') continue;
-      const codes = target.kind === 'limit' ? [replayLimits[target.path]] : target.kind === 'upload' ?
+      const codes = target.kind === 'limit' ? [replayLimits[target.path]] : target.kind === 'member' ?
+        [target.sample === 'omit' ? 'REQUIRED' : 'MIN_LENGTH'] : target.kind === 'upload' ?
         target.narrowing === 'lower' ? ['MIN_FILES', 'REQUIRED'] : ['MAX_FILES'] :
-        target.narrowing === 'lower' ? ['MIN_ITEMS'] : ['UNKNOWN_FIELD', 'INVALID_KEY'];
+        target.narrowing === 'lower' ? ['MIN_ITEMS'] : canonical === undefined ? ['UNKNOWN_FIELD', 'INVALID_KEY'] : ['INVALID_ROW_ORDER'];
       const code = codes.find((code) => {
         if (!rejected.codes.includes(code)) return false;
         if (!strictAttribution || target.kind === 'limit') return true;
+        if (target.kind === 'member') return rejected.issues?.some(issue =>
+          issue.code === code && issue.field === `${target.collection}[0].${target.member}`);
         if (target.kind === 'upload') return rejected.issues?.some((issue) => issue.code === code && issue.field === target.name);
         if (target.narrowing === 'lower') return rejected.issues?.some((issue) =>
           issue.code === code && rejectedField(issue) === target.name);
+        if (canonical !== undefined) return rejected.field === target.name;
         const prefix = `${target.name}[`;
         return rejected.field?.startsWith(prefix) || rejected.unknownKeys?.some((key) => key.startsWith(prefix));
       });
       if (code === undefined || target.kind === 'collection' && target.narrowing === 'upper' &&
           rejected.unknownKeys !== undefined && !rejected.unknownKeys.some((key) => key.startsWith(target.name + '['))) continue;
       return { status: 'witness' as const, witness: { contentType: sample.contentType, bodySha256: sha256, bodyBytes: sample.bytes.byteLength,
-        entries: sample.entries, files: sample.files, ...(target.kind === 'limit' ? {} : { count: target.count }),
+        entries: sample.entries, files: sample.files, ...('count' in target ? { count: target.count } : {}),
         before: 'accepted' as const, after: { code, ...(rejected.httpStatus === undefined ? {} : { httpStatus: rejected.httpStatus }) } } };
     }
     return unknown(acceptedBefore ? 'no-confirmed-rejection' : seen.size > 0 ? 'before-rejected' : 'no-candidate');
