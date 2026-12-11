@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.15.0 — Generate typed Fetch contracts
+
+- Opt in to `generate --with-fetch` to emit a typed, asynchronous Fetch contract alongside the existing Node/Bun and Doctor files.
+- Set `"withFetch": true` on a verification generation step to reject a missing or stale Fetch module.
+- Verify the generated modules from the same package archive with DOM-only TypeScript, Node, Bun and local workerd.
+
 ## 1.14.0 — Canonical forms in Fetch runtimes
 
 - Use `@0disoft/typehtml/fetch` for URL-encoded canonical POST handlers with Web Crypto and Fetch streams.
