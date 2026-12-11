@@ -24,12 +24,14 @@ const server = await build({
 await writeFile('fetch-contract-node.mjs', server.outputFiles[0].text);
 const { default: node, origin, token, row, definition } = await import('./fetch-contract-node.mjs');
 
-const form = (action, reason, csrf = token, item = false) => {
+const descriptionKey = keyedFieldName('items', row, 'description');
+const form = (action, reason, csrf = token, item) => {
   const body = new URLSearchParams({ _bc_action: action, _bc_csrf: csrf, reason });
-  if (item) {
+  if (item !== undefined) {
     body.append(rowOrderName('items'), encodeRowKey(row));
     body.append(keyedFieldName('items', row, 'id'), row);
     body.append(keyedFieldName('items', row, 'quantity'), '2');
+    if (item.description !== undefined) body.append(descriptionKey, item.description);
   }
   return body.toString();
 };
@@ -37,14 +39,18 @@ const headers = { Origin: origin, 'Content-Type': 'application/x-www-form-urlenc
 const post = (body, extra = {}) => ({ method: 'POST', headers: { ...headers, ...extra }, body });
 const enhanced = { Accept: CONTRACT_SUBMISSION_MEDIA_TYPE };
 const preview = form('preview', '');
+const named = { description: 'Clips' };
 const exact = preview + 'x'.repeat(definition.limits.maxBytes - preview.length);
 const cases = [
   ['digests', '/probe/digests', {}, 200],
   ['preview blank', '/purchase', post(preview), 303],
   ['save missing reason and rows', '/purchase', post(form('save', '')), 422],
-  ['save keyed row', '/purchase', post(form('save', '물품 구매', token, true)), 303],
-  ['enhanced invalid', '/purchase', post(form('save', '', token, true), enhanced), 422],
-  ['enhanced success', '/purchase', post(form('save', '물품 구매', token, true), enhanced), 200],
+  ['preview missing description', '/purchase', post(form('preview', '', token, {})), 303],
+  ['save missing description', '/purchase', post(form('save', '물품 구매', token, {})), 422],
+  ['enhanced blank description', '/purchase', post(form('save', '물품 구매', token, { description: '' }), enhanced), 422],
+  ['save keyed row', '/purchase', post(form('save', '물품 구매', token, named)), 303],
+  ['enhanced invalid', '/purchase', post(form('save', '', token, named), enhanced), 422],
+  ['enhanced success', '/purchase', post(form('save', '물품 구매', token, named), enhanced), 200],
   ['bad CSRF', '/purchase', post(form('preview', '', 'different')), 403],
   ['bad origin', '/purchase', post(preview, { Origin: 'https://different.test' }), 403],
   ['exact byte limit', '/purchase', post(exact), 303],
@@ -93,6 +99,8 @@ try {
     assert.deepEqual(workerReport[index], reference, 'workerd: ' + reference.name);
   }
   assert.deepEqual(workerReport.map(({ status }) => status), cases.map(([, , , status]) => status));
+  const blank = workerReport.find(({ name }) => name === 'enhanced blank description');
+  assert.deepEqual(JSON.parse(blank.body).issues.map(issue => issue.field), [descriptionKey]);
   const aborted = workerReport.find(({ name }) => name === 'cancel pending body');
   assert.match(aborted.body, /BODY_READ_ABORTED/);
   assert.deepEqual(aborted.headers.slice(-2), ['true', 'true']);

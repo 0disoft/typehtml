@@ -14,7 +14,7 @@ const options = id => ({
   authorize: () => true,
   execute: ({ input }) => ({ receipt: id === 'preview' ? 'preview' : String(input.items[0].quantity) }),
   project: value => value, success: ({ receipt }) => ({ location: '/done/' + receipt }),
-  errors: { view }, structuredSubmission: { fields: ['reason', 'items[].quantity'] },
+  errors: { view }, structuredSubmission: { fields: ['reason', 'items[].quantity', 'items[].description'] },
 });
 const route = api.createContractFormRouter(contract, {
   allowedOrigins: [origin], authenticate: () => ({ session: 'fixture' }), csrfToken: () => token,

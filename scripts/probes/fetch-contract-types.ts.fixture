@@ -11,7 +11,11 @@ export type ActionIds = Assert<Equal<keyof typeof contract.actions, 'save' | 'pr
 export type SaveReason = Assert<Equal<Save['reason'], string>>;
 export type PreviewReason = Assert<Equal<Preview['reason'], string | undefined>>;
 export type RowQuantity = Assert<Equal<Save['items'][number]['quantity'], number>>;
+export type SaveDescription = Assert<Equal<Save['items'][number]['description'], string>>;
+export type PreviewDescription = Assert<Equal<Preview['items'][number]['description'], string | undefined>>;
 
 bindContractAction(contract, 'save', {
-  validateDecoded: input => ({ value: { reason: input.reason.trim(), rows: input.items.map(row => row.quantity + 1) } }),
+  validateDecoded: input => ({ value: {
+    reason: input.reason.trim(), descriptions: input.items.map(row => row.description.trim()),
+  } }),
 });
