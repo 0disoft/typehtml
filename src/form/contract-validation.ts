@@ -1,4 +1,4 @@
-import type { FormCollections } from './collections.ts';
+import type { FormCollection, FormCollections } from './collections.ts';
 import type { FormField, FormFields } from './fields.ts';
 import type { DefinedWireForm } from './wire-manifest.ts';
 
@@ -7,29 +7,71 @@ export interface FormActionValidation {
   readonly requiredFields?: readonly string[];
   /** Override the shared minimum for the named collections. */
   readonly minRows?: Readonly<Record<string, number>>;
+  /** Require these declared members for every active row of each named collection. */
+  readonly requiredRowFields?: Readonly<Record<string, readonly string[]>>;
 }
 
 type RequiredField<F extends FormField> = F extends { readonly type: 'string' }
   ? Omit<F, 'required' | 'minLength'> & Readonly<{ required: true; minLength: number }>
   : Omit<F, 'required'> & Readonly<{ required: true }>;
-type RequiredList<A> = A extends { readonly validation: { readonly requiredFields: infer List extends readonly string[] } } ? List : never;
+type RequiredList<A> = A extends { readonly validation: { readonly requiredFields: infer List extends readonly string[] } } ? List : undefined;
 type TuplePositions<List> = Extract<keyof List, `${number}`>;
 type GuaranteedAtPosition<List, Name> = {
   [Index in TuplePositions<List>]: List[Index] extends Name ? true : never;
 }[TuplePositions<List>];
 type Rules<A> = A extends { readonly validation?: infer V extends FormActionValidation } ? V : never;
-type PossibleNames<A> = NonNullable<Rules<A>['requiredFields']>[number];
-
-export type ActionFields<F extends FormFields, A> = A extends unknown ? {
-  [Name in keyof F]: Name extends PossibleNames<A>
-    ? true extends GuaranteedAtPosition<RequiredList<A>, Name> ? RequiredField<F[Name]> : F[Name] | RequiredField<F[Name]>
+type CanOmit<List, Name> = List extends readonly string[]
+  ? true extends GuaranteedAtPosition<List, Name> ? never : true
+  : true;
+type RequireSelectedFields<F extends FormFields, Possible, Declared> = {
+  [Name in keyof F]: Name extends Extract<Possible, readonly string[]>[number]
+    ? true extends CanOmit<Declared, Name> ? F[Name] | RequiredField<F[Name]> : RequiredField<F[Name]>
     : F[Name];
-} : never;
+};
+
+export type ActionFields<F extends FormFields, A> = A extends unknown
+  ? RequireSelectedFields<F, Rules<A>['requiredFields'], RequiredList<A>>
+  : never;
+
+type MemberList<Map, Key extends PropertyKey> = Map extends unknown ? Key extends keyof Map ? Map[Key] : undefined : never;
+type DeclaredRowMap<A> = A extends { readonly validation: { readonly requiredRowFields: infer Map } } ? Map : undefined;
+// An index signature allows a group to be absent even if its value type is a literal tuple.
+type DeclaredMemberList<Map, Key extends PropertyKey> = Map extends unknown
+  ? string extends keyof Map ? undefined : Map extends Readonly<Record<Key, infer List>> ? List : undefined
+  : never;
+type WithMembers<Group extends FormCollection, Possible, Declared> =
+  [Extract<Possible, readonly string[]>[number]] extends [never] ? Group
+    : Omit<Group, 'fields'> & Pick<Group, 'maxItems' | 'rowKey'> & Readonly<{ fields: RequireSelectedFields<Group['fields'], Possible, Declared> }>;
+type WithMinimum<Group extends FormCollection, A, Name> = Rules<A> extends never ? Group
+  : Name extends keyof NonNullable<Rules<A>['minRows']> ? Pick<Group, 'maxItems' | 'rowKey' | 'fields'> & Readonly<{ minItems?: number }> : Group;
 
 export type ActionCollections<C extends FormCollections, A> = A extends unknown ? {
-  [Name in keyof C]: Rules<A> extends never ? C[Name]
-    : Name extends keyof NonNullable<Rules<A>['minRows']> ? Omit<C[Name], 'minItems'> & Readonly<{ minItems?: number }> : C[Name];
+  [Name in keyof C]: WithMinimum<WithMembers<C[Name],
+    MemberList<Rules<A>['requiredRowFields'], Name>, DeclaredMemberList<DeclaredRowMap<A>, Name>>, A, Name>;
 } : never;
+
+function requireDeclaredFields(shared: FormFields, selection: unknown, label: string, scope: 'fixed' | 'member') {
+  if (!Array.isArray(selection)) throw new TypeError(`${label} must be a list of ${scope} field names`);
+  const fields = { ...shared };
+  const names = new Set<string>();
+  for (const name of selection) {
+    if (typeof name !== 'string' || !Object.hasOwn(shared, name) || names.has(name)) {
+      throw new TypeError(`${label} must contain distinct declared ${scope} field names`);
+    }
+    names.add(name);
+    const field = shared[name]!;
+    if (field.type === 'string') {
+      if (field.maxLength === 0 || field.const === '' || field.enum?.every(value => value === '')) {
+        throw new TypeError(`required field ${name} cannot accept a nonempty string`);
+      }
+      fields[name] = { ...field, required: true, minLength: Math.max(1, field.minLength ?? 0) };
+    } else {
+      if (field.type === 'array' && field.maxItems === 0) throw new TypeError(`required field ${name} cannot accept an item`);
+      fields[name] = { ...field, required: true };
+    }
+  }
+  return { fields, names: [...names].sort() };
+}
 
 type TransportValidation = Pick<DefinedWireForm['definition'], 'fields' | 'collections'>;
 
@@ -39,33 +81,12 @@ export function compileActionValidation(validation: FormActionValidation, shared
   readonly transport: TransportValidation;
 } {
   if (validation === null || typeof validation !== 'object' || Array.isArray(validation) ||
-      Object.keys(validation).some(key => key !== 'requiredFields' && key !== 'minRows')) {
+      Object.keys(validation).some(key => !['requiredFields', 'minRows', 'requiredRowFields'].includes(key))) {
     throw new TypeError('invalid action validation');
   }
 
-  const { requiredFields, minRows } = validation;
-  const fields = { ...shared.fields };
-  if (requiredFields !== undefined) {
-    if (!Array.isArray(requiredFields)) throw new TypeError('requiredFields must be a list of fixed field names');
-    const required = new Set<string>();
-    for (const name of requiredFields) {
-      if (typeof name !== 'string' || !Object.hasOwn(shared.fields, name) || required.has(name)) {
-        throw new TypeError('requiredFields must contain distinct declared fixed field names');
-      }
-      required.add(name);
-      const field = shared.fields[name]!;
-      if (field.type === 'string') {
-        if (field.maxLength === 0 || field.const === '' || field.enum?.every(value => value === '')) {
-          throw new TypeError(`required field ${name} cannot accept a nonempty string`);
-        }
-        fields[name] = { ...field, required: true, minLength: Math.max(1, field.minLength ?? 0) };
-      } else {
-        if (field.type === 'array' && field.maxItems === 0) throw new TypeError(`required field ${name} cannot accept an item`);
-        fields[name] = { ...field, required: true };
-      }
-    }
-  }
-
+  const { requiredFields, minRows, requiredRowFields } = validation;
+  const fixed = requiredFields === undefined ? undefined : requireDeclaredFields(shared.fields, requiredFields, 'requiredFields', 'fixed');
   const collections = { ...shared.collections };
   if (minRows !== undefined) {
     if (minRows === null || typeof minRows !== 'object' || Array.isArray(minRows)) throw new TypeError('minRows must map collections to minimum counts');
@@ -77,10 +98,25 @@ export function compileActionValidation(validation: FormActionValidation, shared
       collections[name] = { ...group, minItems: count };
     }
   }
+  const requiredRows: Record<string, readonly string[]> = Object.create(null);
+  if (requiredRowFields !== undefined) {
+    if (requiredRowFields === null || typeof requiredRowFields !== 'object' || Array.isArray(requiredRowFields)) {
+      throw new TypeError('requiredRowFields must map collections to member field lists');
+    }
+    for (const [name, selection] of Object.entries(requiredRowFields)) {
+      const group = Object.hasOwn(collections, name) ? collections[name]! : undefined;
+      if (group === undefined) throw new TypeError(`requiredRowFields must name a declared collection: ${name}`);
+      const { fields, names } = requireDeclaredFields(group.fields, selection, `requiredRowFields.${name}`, 'member');
+      collections[name] = { ...group, fields };
+      requiredRows[name] = names;
+    }
+  }
 
   return {
-    declaration: { ...(requiredFields === undefined ? {} : { requiredFields: [...requiredFields].sort() }),
-      ...(minRows === undefined ? {} : { minRows }) },
-    transport: { fields, ...(shared.collections === undefined ? {} : { collections }) },
+    declaration: { ...(fixed === undefined ? {} : { requiredFields: fixed.names }),
+      ...(minRows === undefined ? {} : { minRows }),
+      ...(requiredRowFields === undefined ? {} : { requiredRowFields: requiredRows }),
+    },
+    transport: { fields: fixed?.fields ?? shared.fields, ...(shared.collections === undefined ? {} : { collections }) },
   };
 }

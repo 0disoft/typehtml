@@ -113,7 +113,9 @@ without it. An action's `validation.requiredFields` adds presence requirements
 for the listed fixed fields and requires a nonempty value for listed strings.
 An action's `validation.minRows` overrides the shared minimum for each listed
 collection. Counts are inclusive from zero through the collection's existing
-maximum.
+maximum. `validation.requiredRowFields` maps collection names to exact member
+names. It requires each listed member in every submitted row and applies the
+same nonempty rule to strings. Use `minRows` to require a row to exist.
 
 ```ts
 const contract = defineFormContract({
@@ -124,25 +126,29 @@ const contract = defineFormContract({
   collections: {
     items: {
       minItems: 1, maxItems: 10, rowKey: 'id',
-      fields: { id: { type: 'string', required: true, minLength: 1, maxLength: 64 } },
+      fields: {
+        id: { type: 'string', required: true, minLength: 1, maxLength: 64 },
+        description: { type: 'string', maxLength: 180 },
+      },
     },
   },
   actions: {
     preview: { path: '/purchase', label: 'Preview', formNoValidate: true,
       output: 'opaque', validation: { minRows: { items: 0 } } },
     send: { path: '/purchase', label: 'Send request',
-      output: 'opaque', validation: { requiredFields: ['reason'] } },
+      output: 'opaque', validation: { requiredFields: ['reason'], requiredRowFields: { items: ['description'] } } },
   },
 });
 ```
 
-Here the preview accepts a blank or missing reason and zero rows. Sending
-requires a nonempty reason and inherits the one-row minimum. Both actions
+Here the preview accepts a blank or missing reason and item description, and
+can submit zero rows. Sending requires a nonempty reason and description for
+each row and inherits the one-row minimum. Both actions
 still validate any supplied values and rows. Existing shared required fields,
 codecs, row identity, maximum counts and request limits apply to both actions.
 Use the action-specific `validateDecoded` callback or an input schema that
-accepts the selected action's decoded shape. Literal field lists refine the
-decoded type. A dynamically assembled list can enforce additional fields at
+accepts the selected action's decoded shape. Literal fixed and row member
+lists refine the decoded type. A dynamically assembled list can enforce additional fields at
 runtime, while its type retains the guarantees of the shared declaration.
 Row minima remain runtime bounds on ordinary arrays.
 
@@ -152,6 +158,9 @@ action's browser constraints are unmet. The server selects and validates the
 action for both a native POST and a structured submission. Regenerate after
 editing the contract and use `typehtml compare --action send --format v3` with
 the baseline and candidate manifests to review the effective declaration.
+For structured feedback, allowlist a row field as `items[].description` in
+`structuredSubmission.fields`. Returned errors identify the row by its stable
+key and still point to the same control after a reorder.
 Capture fresh evidence for changed actions before reusing it as a release gate.
 
 ## Run a canonical form in a Fetch runtime

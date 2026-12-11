@@ -1,5 +1,5 @@
 import type { DefinedFormContract, FormContractDefinition } from './contract.ts';
-import type { ActionFields } from './contract-validation.ts';
+import type { ActionCollections, ActionFields } from './contract-validation.ts';
 import type { FormCollection, FormCollections } from './collections.ts';
 import type { FormField, FormFields, ScalarFormField } from './fields.ts';
 
@@ -44,8 +44,7 @@ type UnsupportedFields<F> = F extends FormFields
     : true
   : false;
 
-type DecodedFields<D extends FormContractDefinition, F extends FormFields,
-  C extends FormCollections = D extends { readonly collections: infer Groups extends FormCollections } ? Groups : {}> =
+type DecodedFields<D extends FormContractDefinition, F extends FormFields, C extends FormCollections> =
   true extends UnsupportedFields<F> | UnsupportedFields<MemberFields<C>> ? unknown
     : 'collections' extends keyof D
       ? undefined extends D['collections'] ? unknown
@@ -53,7 +52,8 @@ type DecodedFields<D extends FormContractDefinition, F extends FormFields,
       : ObjectFromPaths<FieldLeaves<F>>;
 
 type DecodedAction<D extends FormContractDefinition, K extends keyof D['actions']> =
-  K extends keyof D['actions'] ? DecodedFields<D, ActionFields<D['fields'], D['actions'][K]>> : never;
+  K extends keyof D['actions'] ? DecodedFields<D, ActionFields<D['fields'], D['actions'][K]>,
+    'collections' extends keyof D ? ActionCollections<NonNullable<D['collections']>, D['actions'][K]> : {}> : never;
 
 /**
  * Successful canonical transport decoding, before the application's validator.
