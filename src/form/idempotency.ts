@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { escapeHtml } from '../render/html-escape.ts';
 import { IdempotencyError } from './idempotency-error.ts';
+import { isValidRequestKey } from './request-key.ts';
 
 export type IdempotencyJson = null | boolean | number | string | readonly IdempotencyJson[] | { readonly [key: string]: IdempotencyJson };
 export interface IdempotencyIdentity { readonly scope: string; readonly key: string; readonly inputDigest: string }
@@ -29,7 +30,7 @@ export { IdempotencyError } from './idempotency-error.ts';
 export function assertIdempotencyIdentity(identity: IdempotencyIdentity): void {
   // UTF-8 stores replace lone surrogates, which would merge distinct JavaScript scopes.
   if (typeof identity.scope !== 'string' || identity.scope.length === 0 || identity.scope.length > 4096 || !identity.scope.isWellFormed()) throw new TypeError('invalid idempotency scope');
-  if (typeof identity.key !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(identity.key)) throw new TypeError('invalid idempotency key');
+  if (typeof identity.key !== 'string' || !isValidRequestKey(identity.key)) throw new TypeError('invalid idempotency key');
   if (typeof identity.inputDigest !== 'string' || !/^[a-f0-9]{64}$/.test(identity.inputDigest)) throw new TypeError('invalid idempotency input digest');
 }
 
@@ -111,7 +112,7 @@ function decodeResult<T extends IdempotencyJson>(json: string): T {
 export function createIdempotencyKey(): string { return randomBytes(32).toString('base64url'); }
 
 export function idempotencyField(key = createIdempotencyKey()): string {
-  if (!/^[A-Za-z0-9_-]{16,128}$/.test(key)) throw new TypeError('invalid idempotency key');
+  if (!isValidRequestKey(key)) throw new TypeError('invalid idempotency key');
   return `<input type="hidden" name="_bc_request" value="${escapeHtml(key)}">`;
 }
 

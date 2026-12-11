@@ -7,6 +7,7 @@ import type { DefinedForm, InferSchema } from './definition.ts';
 import { renderFormErrors } from './html.ts';
 import { createBoundaryHandler, type BoundaryHooks, type BoundaryInvalidContext } from './boundary.ts';
 import type { FormStateOptions } from './state.ts';
+import { isValidRequestKey } from './request-key.ts';
 
 export { FormHttpError, type FormContext } from './boundary.ts';
 export interface InvalidFormContext<Principal> extends BoundaryInvalidContext<Principal, Readonly<Record<string, string>>> {}
@@ -28,7 +29,7 @@ export function createFormHandler<I extends ObjectSchema, O extends ObjectSchema
       const parsed = await readUrlEncodedForm(request, {
         ...form.limits, csrfField: SUPPORTED_CSRF_FIELD, requestKeyField: SUPPORTED_REQUEST_KEY_FIELD, expectRequestKey: acceptRequestKey,
       });
-      if (parsed.requestKey !== null && !/^[A-Za-z0-9_-]{16,128}$/.test(parsed.requestKey)) throw new WireError(400, 'INVALID_REQUEST_KEY');
+      if (parsed.requestKey !== null && !isValidRequestKey(parsed.requestKey)) throw new WireError(400, 'INVALID_REQUEST_KEY');
       return { csrf: parsed.csrf, raw: parsed.fields, ...(parsed.requestKey === null ? {} : { requestKey: parsed.requestKey }), validate: () => {
         const validation = validateBusinessInput(form.input, parsed.fields);
         return validation.ok ? { ok: true as const, value: validation.value as InferSchema<I> } : validation;

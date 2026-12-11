@@ -13,6 +13,7 @@ import { boundAction, decodedActionValidator } from './contract-runtime.ts';
 import { ACTION_FIELD } from './action-selector.ts';
 import { contractEntryPolicy, decodeKeyedEntries, stableInvalidState } from './keyed-transport.ts';
 import { rowOrderCollection } from './row-address.ts';
+import { isValidRequestKey } from './request-key.ts';
 
 const noFiles: ReadonlyMap<string, readonly UploadedFile[]> = new Map();
 
@@ -124,7 +125,7 @@ export function parseSchemaRequest<Form extends DefinedSchemaForm>(form: Form, r
   }
   if (csrf === undefined) throw new WireError(400, 'MISSING_CSRF');
   if (acceptRequestKey && requestKey === undefined) throw new WireError(400, 'MISSING_REQUEST_KEY');
-  if (requestKey !== undefined && !/^[A-Za-z0-9_-]{16,128}$/.test(requestKey)) throw new WireError(400, 'INVALID_REQUEST_KEY');
+  if (requestKey !== undefined && !isValidRequestKey(requestKey)) throw new WireError(400, 'INVALID_REQUEST_KEY');
   if (identity !== undefined && (action === undefined ? !identity.primary : action !== identity.actionId)) throw new WireError(400, 'ACTION_MISMATCH');
   const keyed = identity === undefined ? undefined : decodeKeyedEntries(transport, business);
   let grouped: GroupedFormEntries | undefined;
