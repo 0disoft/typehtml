@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, spyOn } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { chmod, mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadBoundaryContract } from '../../src/contract/load.ts';
 import { SqliteOrderStore } from '../../src/adapter/sqlite/order-store.ts';
+import { SqliteIdempotencyStore } from '../../src/adapter/sqlite/idempotency-store.ts';
 import { SqliteCredentialStore, SqliteSessionStore } from '../../src/adapter/sqlite/session-store.ts';
 import { createOrderApp } from '../../src/adapter/hono/order-app.ts';
 import { createOrderBindings } from '../../src/runtime/order-bindings.ts';
@@ -35,6 +36,30 @@ async function databasePath(): Promise<string> {
 }
 
 describe('SQLite sessions and credentials', () => {
+  it.each([
+    ['sessions', SqliteSessionStore], ['credentials', SqliteCredentialStore],
+    ['orders', SqliteOrderStore], ['idempotency', SqliteIdempotencyStore],
+  ] as const)('creates the %s file and its WAL sidecars with private POSIX permissions', async (_name, Store) => {
+    const filename = await databasePath();
+    const store = new Store(filename);
+    try {
+      const modes = await Promise.all(['', '-wal', '-shm'].map(async suffix => (await stat(filename + suffix)).mode));
+      if (process.platform !== 'win32') expect(modes.map(mode => mode & 0o077)).toEqual([0, 0, 0]);
+      else expect(modes).toHaveLength(3);
+    } finally { store.close(); }
+  });
+
+  it('preserves explicitly provisioned POSIX permissions on an existing database', async () => {
+    const filename = await databasePath();
+    const initial = new SqliteSessionStore(filename);
+    initial.close();
+    if (process.platform !== 'win32') await chmod(filename, 0o640);
+    const mode = (await stat(filename)).mode;
+    const reopened = new SqliteSessionStore(filename);
+    try { expect((await stat(filename)).mode).toBe(mode); }
+    finally { reopened.close(); }
+  });
+
   it.each([
     ['sessions', SqliteSessionStore],
     ['credentials', SqliteCredentialStore],

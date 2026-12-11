@@ -11,6 +11,7 @@ import type {
   StoredIntent,
   StoredResult,
 } from '../../runtime/order-storage.ts';
+import { createPrivateDatabaseFile } from './database-file.ts';
 
 export class StoreBusyError extends Error {
   readonly retryAfterSeconds: number;
@@ -577,6 +578,7 @@ export class SqliteOrderStore implements OrderStorage {
   readonly now: () => number;
 
   constructor(filename: string, options: OrderStoreOptions = {}) {
+    createPrivateDatabaseFile(filename);
     this.db = new Database(filename, { create: true, strict: true, readwrite: true });
     let initialized = false;
     try {

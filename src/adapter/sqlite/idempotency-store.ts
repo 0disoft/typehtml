@@ -10,6 +10,7 @@ import {
   assertIdempotencyClaim, assertIdempotencyIdentity, createIdempotencyKey, encodeIdempotencyValue, IdempotencyError,
   type IdempotencyClaim, type IdempotencyClaimResult, type IdempotencyIdentity, type IdempotencyJson, type IdempotencyStore,
 } from '../../form/idempotency.ts';
+import { createPrivateDatabaseFile } from './database-file.ts';
 
 interface Row { input_digest: string; token: string; expires_at: number; state: 'pending' | 'complete' | 'unknown'; outcome_json: string | null }
 
@@ -69,6 +70,7 @@ export function registerSqliteAtomicAction<Principal extends object, Input exten
 export class SqliteIdempotencyStore implements IdempotencyStore {
   private readonly db: Database;
   constructor(filename: string) {
+    createPrivateDatabaseFile(filename);
     const db = new Database(filename, { strict: true });
     let ready = false;
     try {

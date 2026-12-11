@@ -3,6 +3,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { setImmediate as yieldToLoop } from 'node:timers/promises';
 import type { Principal } from '../../runtime/order.ts';
 import type { Session, SessionStore, CredentialStore } from '../../runtime/session.ts';
+import { createPrivateDatabaseFile } from './database-file.ts';
 
 type SessionRow = {
   token_hash: string;
@@ -22,6 +23,7 @@ function token(prefix: string): string {
 
 /** Transfer connection ownership only after all authentication-store setup succeeds. */
 function openAuthDatabase(filename: string, initialize: (db: Database) => void): Database {
+  createPrivateDatabaseFile(filename);
   const db = new Database(filename, { strict: true });
   let initialized = false;
   try {
