@@ -72,6 +72,33 @@ describe('generation delivery', () => {
     }
   });
 
+  it('restores the previous bundle at its original path when installing the staged bundle fails', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'typehtml-generation-restore-'));
+    try {
+      const outDir = join(directory, 'generated');
+      const stage = join(directory, 'stage');
+      const backup = join(directory, 'backup');
+      await mkdir(outDir);
+      await mkdir(stage);
+      const previous = new Uint8Array([0, 255, 42]);
+      await writeFile(join(outDir, 'form-definition.ts'), previous);
+      await writeFile(join(outDir, 'form-check.generated.json'), 'previous projection');
+      await writeFile(join(stage, 'form-definition.ts'), 'candidate definition');
+
+      const installError = new Error('install I/O failure');
+      await expect(replaceGeneratedDirectory(stage, outDir, backup, async (from, to) => {
+        if (from === stage && to === outDir) throw installError;
+        await rename(from, to);
+      })).rejects.toBe(installError);
+
+      expect((await readdir(directory)).sort()).toEqual(['generated', 'stage']);
+      expect((await readdir(outDir)).sort()).toEqual(['form-check.generated.json', 'form-definition.ts']);
+      expect(await readFile(join(outDir, 'form-definition.ts'))).toEqual(Buffer.from(previous));
+      expect(await readFile(join(outDir, 'form-check.generated.json'), 'utf8')).toBe('previous projection');
+      expect(await readFile(join(stage, 'form-definition.ts'), 'utf8')).toBe('candidate definition');
+    } finally { await rm(directory, { recursive: true, force: true }); }
+  });
+
   it('reports both replacement and rollback failures with the retained backup location', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'typehtml-generation-recovery-'));
     try {
