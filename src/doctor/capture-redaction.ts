@@ -13,8 +13,29 @@ export function redactionNames(fields: readonly string[] = []): readonly string[
   return Object.freeze([...new Set(['_bc_csrf', '_bc_request', ...fields])]);
 }
 
+export interface ParsedCaptureHtml {
+  readonly html: string;
+  readonly document: DefaultTreeAdapterTypes.Document;
+  readonly incompleteTag: boolean;
+}
+
+function parseCapture(html: string, scriptingEnabled: boolean, onParse?: () => void): ParsedCaptureHtml {
+  let incompleteTag = false;
+  onParse?.();
+  const document = parse(html, {
+    scriptingEnabled, sourceCodeLocationInfo: true,
+    onParseError: error => { if (error.code === 'eof-in-tag') incompleteTag = true; },
+  });
+  return { html, document, incompleteTag };
+}
+
+/** Scripted tree with source locations and parse errors for read-only analysis and redaction. */
+export function parseCapturedHtml(html: string, onParse?: () => void): ParsedCaptureHtml {
+  return parseCapture(html, true, onParse);
+}
+
 /** Remove only declared control values, preserving native structural flags and surrounding source. */
-export function redactCapturedHtml(html: string, fields: readonly string[] = [], onParse?: () => void): Readonly<{ html: string; fields: readonly string[]; controls: number }> {
+export function redactCapturedHtml(source: string | ParsedCaptureHtml, fields: readonly string[] = [], onParse?: () => void): Readonly<{ html: string; fields: readonly string[]; controls: number }> {
   const names = redactionNames(fields);
   const sensitive = new Set(names);
   const matches = (name: string) => {
@@ -22,24 +43,18 @@ export function redactCapturedHtml(html: string, fields: readonly string[] = [],
     const row = splitRowAddress(name);
     return row !== undefined && sensitive.has(`${row.collection}[].${row.member}`);
   };
-  let incompleteTag = false;
-  const parseDocument = (scriptingEnabled: boolean) => {
-    onParse?.();
-    return parse(html, {
-      scriptingEnabled, sourceCodeLocationInfo: true,
-      onParseError: (error) => { if (error.code === 'eof-in-tag') incompleteTag = true; },
-    });
-  };
+  const { html, document, incompleteTag } = typeof source === 'string' ? parseCapturedHtml(source, onParse) : source;
   const elements: Element[] = [];
   const visit = (node: Node) => {
     if ('tagName' in node) elements.push(node);
     if ('childNodes' in node) for (const child of node.childNodes) visit(child);
     if ('content' in node && node.tagName === 'template') visit(node.content);
   };
-  visit(parseDocument(true));
+  visit(document);
   // The scripting-enabled parser treats the controls inside noscript as raw text.
-  if (elements.some((element) => element.tagName === 'noscript')) visit(parseDocument(false));
-  if (incompleteTag) throw new TypeError('capture HTML contains an incomplete tag that cannot be safely redacted');
+  const fallback = elements.some(element => element.tagName === 'noscript') ? parseCapture(html, false, onParse) : undefined;
+  if (fallback !== undefined) visit(fallback.document);
+  if (incompleteTag || fallback?.incompleteTag) throw new TypeError('capture HTML contains an incomplete tag that cannot be safely redacted');
   const attribute = (element: Element, name: string) => element.attrs.find((attr) => attr.name === name)?.value;
   const lists = new Set<string>();
   for (const element of elements) if (element.tagName === 'input' && (matches(attribute(element, 'name') ?? '') || attribute(element, 'type')?.toLowerCase() === 'password')) {

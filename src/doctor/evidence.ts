@@ -3,7 +3,7 @@ import { basename, dirname, resolve } from 'node:path';
 import { sourceSha256, type InputDigestSink } from '../contract/behavior.ts';
 import { decodeStrictJson, type JsonValue } from '../contract/strict-json.ts';
 import { readVerificationBytes, recordVerificationParse } from '../verify-metrics.ts';
-import { CAPTURE_STATE_ID, marker, redactCapturedHtml, redactionNames } from './capture-redaction.ts';
+import { CAPTURE_STATE_ID, marker, redactCapturedHtml, redactionNames, type ParsedCaptureHtml } from './capture-redaction.ts';
 import { MAX_DOCUMENT_BYTES, MAX_TOTAL_DOCUMENT_BYTES, withinRoot } from './config.ts';
 import type {
   CoverageRow, Diagnostic, DoctorActionActivation, DoctorActionEvidence, DoctorActionEvidenceKey,
@@ -104,7 +104,7 @@ class CaptureMetadata {
     }
   }
 
-  async verify(document: DoctorDocumentConfig, html: { html: string; path: string; sha256: string }): Promise<CaptureResult> {
+  async verify(document: DoctorDocumentConfig, html: { html: string; path: string; sha256: string }, parsed?: ParsedCaptureHtml): Promise<CaptureResult> {
     const config = document.captureEvidence!;
     const { stateId, expectedStatus, required } = config;
     const result = { expectedStatus, required };
@@ -128,7 +128,8 @@ class CaptureMetadata {
     try {
       if (redactedFields.every((field) => url.searchParams.getAll(field).every((value) => value === marker))) {
         const checkHtml = () => {
-          const masked = redactCapturedHtml(html.html, redactedFields.filter((field) => field !== '_bc_csrf' && field !== '_bc_request'), recordVerificationParse);
+          const source = parsed?.html === html.html ? parsed : html.html;
+          const masked = redactCapturedHtml(source, redactedFields.filter((field) => field !== '_bc_csrf' && field !== '_bc_request'), recordVerificationParse);
           return masked.html === html.html && masked.controls === snapshot.controls;
         };
         const matches = this.redactionCache === undefined ? checkHtml()
@@ -228,8 +229,8 @@ export class DoctorEvidence {
     return this.bindings[i]?.[j];
   }
 
-  async verify(i: number, document: DoctorDocumentConfig, html: { html: string; path: string; sha256: string }): Promise<void> {
-    this.states[i] = { ...this.states[i]!, capture: await this.metadata.verify(document, html) };
+  async verify(i: number, document: DoctorDocumentConfig, html: { html: string; path: string; sha256: string }, parsed?: ParsedCaptureHtml): Promise<void> {
+    this.states[i] = { ...this.states[i]!, capture: await this.metadata.verify(document, html, parsed) };
   }
 
   complete(required: readonly DoctorActionEvidenceKey[] = []) {

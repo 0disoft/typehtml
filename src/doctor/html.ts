@@ -1,6 +1,7 @@
 import { parse } from 'parse5';
 import type { DefaultTreeAdapterTypes } from 'parse5';
 import { attribute, hasAttribute, isElement, walkElements } from './control-choices.ts';
+import type { ParsedCaptureHtml } from './capture-redaction.ts';
 import type { SourceLocation } from './types.ts';
 
 export { attribute, hasAttribute } from './control-choices.ts';
@@ -184,7 +185,7 @@ function indexDynamicControls(elements: readonly P5Element[]): {
   return { descendants, formAttributes };
 }
 
-export function parseHtmlDocument(html: string, documentUrl: string, path = '<html>'): ParsedDocument {
+export function parseHtmlDocument(html: string | ParsedCaptureHtml, documentUrl: string, path = '<html>'): ParsedDocument {
   let parsed: URL;
   try {
     parsed = new URL(documentUrl);
@@ -194,7 +195,7 @@ export function parseHtmlDocument(html: string, documentUrl: string, path = '<ht
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error('DOCUMENT_URL_UNSUPPORTED');
   }
-  const document = parse(html, { sourceCodeLocationInfo: true });
+  const document = typeof html === 'string' ? parse(html, { scriptingEnabled: true, sourceCodeLocationInfo: true }) : html.document;
   const elements: P5Element[] = [];
   walkElements(document, elements);
   const baseUrl = firstBaseUrl(documentUrl, elements);

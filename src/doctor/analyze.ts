@@ -1,4 +1,5 @@
 import { recordVerificationParse } from '../verify-metrics.ts';
+import { parseCapturedHtml, type ParsedCaptureHtml } from './capture-redaction.ts';
 import { makeCollector, type Collector } from './collector.ts';
 import { AnalysisBudget, type AnalysisLimits } from './budget.ts';
 import type { FormCheck } from '../contract/types.ts';
@@ -539,8 +540,12 @@ async function readStableDocument(
     return { document, parsed: cached, artifactHash };
   }
   let parsed: ParsedDocument;
+  let capture: ParsedCaptureHtml | undefined;
   recordVerificationParse();
-  try { parsed = parseHtmlDocument(html, document.documentUrl, document.path); }
+  try {
+    if (document.captureEvidence !== undefined) capture = parseCapturedHtml(html);
+    parsed = parseHtmlDocument(capture ?? html, document.documentUrl, document.path);
+  }
   catch (error) {
     state.executionErrors.push(`${document.path}: ${error instanceof Error ? error.message : 'cannot parse selected document'}`);
     return null;
@@ -560,7 +565,7 @@ async function readStableDocument(
     return null;
   }
   cache?.remember(key, { hash: artifactHash, bytes: size, parsed });
-  if (document.captureEvidence !== undefined) await state.evidence!.verify(documentIndex, document, source);
+  if (document.captureEvidence !== undefined) await state.evidence!.verify(documentIndex, document, source, capture);
   return { document, parsed, artifactHash };
 }
 

@@ -8,6 +8,7 @@ import { generateFiles } from '../../src/generate.ts';
 import { defineWireForm } from '../../src/form/wire-manifest.ts';
 import { createDoctorAnalysis, inspectDoctorEvidence } from '../../src/doctor/analyze.ts';
 import { IncrementalBindings } from '../../src/doctor/incremental.ts';
+import { measureVerification } from '../../src/verify-metrics.ts';
 import type { DoctorBindingConfig, DoctorCaptureEvidenceConfig, DoctorEvidenceReport } from '../../src/doctor/index.ts';
 
 const dirs: string[] = [];
@@ -22,7 +23,7 @@ const markup = '<form id="greeting" action="/send" method="post"><input name="_b
   '<input name="name" value="private-name" required><button type="submit">Send</button>$button</form>';
 const previewButton = '<button type="submit" formaction="/preview">Preview</button>';
 
-async function fixture({ verifyEvidence = true, previewOnError = false, defectOnPreview = false } = {}) {
+async function fixture({ verifyEvidence = true, previewOnError = false, defectOnPreview = false, fallback = '' } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'typehtml-evidence-'));
   dirs.push(root);
   const inputs = await Promise.all(['send', 'preview'].map(async (action) => {
@@ -42,7 +43,7 @@ async function fixture({ verifyEvidence = true, previewOnError = false, defectOn
       { id: 'invalid', expectedStatus: 422, url: origin + '/preview', bindings: [previewOnError ? both : binding] },
     ],
     render: ({ id }) => new Response(markup.replace('$button', id === 'initial' || previewOnError
-      ? (defectOnPreview ? previewButton.replace('formaction', 'formmethod="get" formaction') : previewButton) : ''),
+      ? (defectOnPreview ? previewButton.replace('formaction', 'formmethod="get" formaction') : previewButton) : '') + fallback,
     { status: id === 'initial' ? 200 : 422, headers: { 'content-type': 'text/html' } }),
   });
   const directory = join(root, 'capture');
@@ -59,6 +60,38 @@ async function fixture({ verifyEvidence = true, previewOnError = false, defectOn
   };
   return { config, configPath, directory, metadataPath, updateConfig };
 }
+
+test.each([false, true])('shares the scripted capture parse and preserves redaction checks (noscript: %s)', async (noscript) => {
+  const fallback = noscript ? '<noscript><input type="password" value="fallback-secret"></noscript>' : '';
+  const { configPath, directory, metadataPath, updateConfig } = await fixture({ fallback });
+  const analyzed = await measureVerification(() => runDoctorEvidence(configPath));
+  expect(analyzed.result.states.map(state => state.capture?.status)).toEqual(['verified', 'verified']);
+  await updateConfig({ captures: [undefined, undefined] });
+  const unverified = await measureVerification(() => runDoctorEvidence(configPath));
+  expect(unverified.result.submissions).toEqual(analyzed.result.submissions);
+  // The first parse serves both consumers. Evidence adds one metadata parse
+  // for the bundle and one extra HTML parse per document only for noscript.
+  expect(analyzed.phases.workspace!.parses - unverified.phases.workspace!.parses).toBe(noscript ? 3 : 1);
+  await updateConfig();
+
+  const path = join(directory, 'invalid.html');
+  const original = await readFile(path, 'utf8');
+  const metadata = JSON.parse(await readFile(metadataPath, 'utf8'));
+  const incomplete = original + '<input name="name" value="unfinished"';
+  const spoofed = noscript ? [
+    incomplete,
+    original.replace('<noscript><input type="password" value="[REDACTED]"></noscript>', '<noscript><input type="password" value="unmasked"></noscript>'),
+  ] : [incomplete];
+  for (const html of spoofed) {
+    expect(html).not.toBe(original);
+    metadata.snapshots[1].sha256 = createHash('sha256').update(html).digest('hex');
+    await writeFile(path, html);
+    await writeFile(metadataPath, JSON.stringify(metadata));
+    expect((await runDoctorEvidence(configPath)).states[1]?.capture).toMatchObject({
+      status: 'mismatch', reason: 'selected HTML or URL does not match the recorded redaction policy',
+    });
+  }
+});
 
 test('matches selected files and recorded HTTP statuses and requires actions per state', async () => {
   const { configPath, updateConfig } = await fixture();
