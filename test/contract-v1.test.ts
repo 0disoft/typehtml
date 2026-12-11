@@ -250,7 +250,7 @@ test('Fetch generation is additive, checks freshness and preserves unrelated fil
     expect(await Promise.all(existing.map(name => readFile(join(outDir, name), 'utf8')))).toEqual(snapshot);
     expect((await generateFiles({ ...fetchGeneration, check: true })).status).toBe('current');
 
-    await writeFile(path, generated + '// changed\n');
+    await writeFile(path, generated.replaceAll('\n', '\r\n'));
     expect(await generateFiles({ ...fetchGeneration, check: true })).toMatchObject({ status: 'stale', files: [file] });
     expect((await generateFiles({ ...generation, check: true })).status).toBe('current');
     await generateFiles(fetchGeneration);

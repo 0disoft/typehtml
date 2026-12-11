@@ -14,7 +14,7 @@ export interface ArtifactBundle {
 }
 
 export const FETCH_DEFINITION_FILE = 'form-definition.fetch.ts';
-export const FETCH_DEFINITION_MARKER = '// TypeHTML generated Fetch form definition\n';
+export const FETCH_DEFINITION_MARKER = '// TypeHTML generated Fetch form definition';
 
 const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
 
@@ -42,7 +42,7 @@ export async function createArtifactBundle(sourcePath: string, sourceLabel: stri
     ]);
     for (const { actionId } of entries) files.set(contractProjectionFile(actionId), json(projectContractAction(form, actionId, { sourcePath: sourceLabel, sourceSha256: snapshot.sourceSha256 })));
     if (withFetch) {
-      files.set(FETCH_DEFINITION_FILE, `${FETCH_DEFINITION_MARKER}${header}import { defineFormContract } from '@0disoft/typehtml/fetch';\n\nexport const formContract = defineFormContract(${definition} as const);\n`);
+      files.set(FETCH_DEFINITION_FILE, `${FETCH_DEFINITION_MARKER}\n${header}import { defineFormContract } from '@0disoft/typehtml/fetch';\n\nexport const formContract = defineFormContract(${definition} as const);\n`);
     }
     return { sourceSha256: snapshot.sourceSha256, files };
   }
