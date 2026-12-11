@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.17.0 — Replay canonical form comparisons
+
+- Opt into `compare --format v6` or a v6 comparison step in verify/4 or verify/5. The selected URL-encoded canonical action can now provide replay evidence for tighter row counts, required row members, and smaller body or entry budgets.
+- Classify a replayed change as breaking when the old decoder accepted the same bytes and the new decoder rejected the targeted rule. The default and profiles v1 through v5 keep their comparison and gate behavior.
+
 ## 1.16.0 — Require row fields per action
 
 - Use `validation.requiredRowFields` to require collection members on a selected action. For example, a draft can omit an item description while final submission requires it for every submitted row.
