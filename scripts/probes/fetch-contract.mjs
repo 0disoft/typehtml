@@ -1,0 +1,92 @@
+// Run in a disposable consumer with the packed archive, Miniflare, esbuild and Bun.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { readFile, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
+import { encodeRowKey, keyedFieldName, rowOrderName, CONTRACT_SUBMISSION_MEDIA_TYPE } from '@0disoft/typehtml/fetch';
+
+const resolveTools = process.env.TYPEHTML_WORKER_TOOLS === undefined
+  ? createRequire(import.meta.url) : createRequire(resolve(process.env.TYPEHTML_WORKER_TOOLS, 'package.json'));
+const { Miniflare, convertV4MiniflareOptions } = resolveTools('miniflare');
+const { build } = resolveTools('esbuild');
+const original = await readFile('fetch-contract-fixture.mjs', 'utf8');
+await writeFile('fetch-contract-node.mjs', original.replace('@0disoft/typehtml/fetch', '@0disoft/typehtml'));
+const { default: node, origin, token, row, definition } = await import('./fetch-contract-node.mjs');
+await writeFile('form.json', JSON.stringify(definition));
+
+const form = (action, reason, csrf = token, item = false) => {
+  const body = new URLSearchParams({ _bc_action: action, _bc_csrf: csrf, reason });
+  if (item) {
+    body.append(rowOrderName('items'), encodeRowKey(row));
+    body.append(keyedFieldName('items', row, 'id'), row);
+    body.append(keyedFieldName('items', row, 'quantity'), '2');
+  }
+  return body.toString();
+};
+const headers = { Origin: origin, 'Content-Type': 'application/x-www-form-urlencoded' };
+const post = (body, extra = {}) => ({ method: 'POST', headers: { ...headers, ...extra }, body });
+const enhanced = { Accept: CONTRACT_SUBMISSION_MEDIA_TYPE };
+const preview = form('preview', '');
+const exact = preview + 'x'.repeat(definition.limits.maxBytes - preview.length);
+const cases = [
+  ['digests', '/probe/digests', {}, 200],
+  ['preview blank', '/purchase', post(preview), 303],
+  ['save missing reason and rows', '/purchase', post(form('save', '')), 422],
+  ['save keyed row', '/purchase', post(form('save', '물품 구매', token, true)), 303],
+  ['enhanced invalid', '/purchase', post(form('save', '', token, true), enhanced), 422],
+  ['enhanced success', '/purchase', post(form('save', '물품 구매', token, true), enhanced), 200],
+  ['bad CSRF', '/purchase', post(form('preview', '', 'different')), 403],
+  ['bad origin', '/purchase', post(preview, { Origin: 'https://different.test' }), 403],
+  ['exact byte limit', '/purchase', post(exact), 303],
+  ['above byte limit', '/purchase', post(exact + 'x'), 413],
+  ['multipart transport', '/purchase', post(preview, { 'Content-Type': 'multipart/form-data; boundary=fixture' }), 415],
+  ['chunked overflow', '/probe/stream/overflow', {}, 413],
+  ['cancel pending body', '/probe/stream/cancel', {}, 400],
+  ['body read timeout', '/probe/stream/timeout', {}, 408],
+];
+const selected = ['content-type', 'location', 'typehtml-form', 'typehtml-action', 'typehtml-contract', 'vary', 'x-stream-released', 'x-stream-cancelled'];
+await writeFile('fetch-contract-cases.json', JSON.stringify({ origin, cases, selected }));
+await writeFile('fetch-contract-bun.mjs', `
+import { readFile } from 'node:fs/promises';
+import app from './fetch-contract-node.mjs';
+const { origin, cases, selected } = JSON.parse(await readFile('fetch-contract-cases.json', 'utf8'));
+const answers = await Promise.all(cases.map(async ([name, path, init]) => {
+  const response = await app.fetch(new Request(origin + path, init));
+  return { name, status: response.status, headers: selected.map(header => response.headers.get(header)), body: await response.text() };
+}));
+console.log(JSON.stringify(answers));
+`);
+
+const bundle = await build({
+  stdin: { contents: "export { default } from './fetch-contract-fixture.mjs';", resolveDir: process.cwd() },
+  bundle: true, format: 'esm', platform: 'browser', write: false, metafile: true,
+});
+assert.deepEqual(Object.values(bundle.metafile.outputs).flatMap(output => output.imports), []);
+const compatibilityDate = '2026-12-04';
+const compatibilityFlags = ['no_nodejs_compat', 'no_nodejs_compat_v2'];
+const runtimeOptions = { modules: true, script: bundle.outputFiles[0].text, compatibilityDate, compatibilityFlags };
+const worker = new Miniflare(convertV4MiniflareOptions?.(runtimeOptions) ?? runtimeOptions);
+const run = dispatch => Promise.all(cases.map(async ([name, path, init]) => {
+  const response = await dispatch(origin + path, { ...init, redirect: 'manual' });
+  return { name, status: response.status, headers: selected.map(header => response.headers.get(header)), body: await response.text() };
+}));
+try {
+  const globals = await worker.dispatchFetch(origin + '/probe/globals');
+  assert.deepEqual(await globals.json(), { node: 'undefined', buffer: 'undefined' });
+  const [nodeReport, workerReport] = await Promise.all([
+    run((url, init) => node.fetch(new Request(url, init))),
+    run((url, init) => worker.dispatchFetch(url, init)),
+  ]);
+  const bunReport = JSON.parse(execFileSync('bun', ['fetch-contract-bun.mjs'], { encoding: 'utf8' }));
+  for (const [index, reference] of nodeReport.entries()) {
+    assert.deepEqual(bunReport[index], reference, 'Bun: ' + reference.name);
+    assert.deepEqual(workerReport[index], reference, 'workerd: ' + reference.name);
+  }
+  assert.deepEqual(workerReport.map(({ status }) => status), cases.map(([, , , status]) => status));
+  const aborted = workerReport.find(({ name }) => name === 'cancel pending body');
+  assert.match(aborted.body, /BODY_READ_ABORTED/);
+  assert.deepEqual(aborted.headers.slice(-2), ['true', 'true']);
+  console.log(JSON.stringify({ status: 'passed', cases: workerReport.map(({ name, status }) => ({ name, status })),
+    compatibilityDate, compatibilityFlags, bundleBytes: bundle.outputFiles[0].contents.length }));
+} finally { await worker.dispose(); }
