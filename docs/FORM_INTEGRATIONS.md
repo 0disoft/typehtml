@@ -141,8 +141,10 @@ requires a nonempty reason and inherits the one-row minimum. Both actions
 still validate any supplied values and rows. Existing shared required fields,
 codecs, row identity, maximum counts and request limits apply to both actions.
 Use the action-specific `validateDecoded` callback or an input schema that
-accepts the selected action's decoded shape. Row minima remain runtime bounds
-on ordinary arrays.
+accepts the selected action's decoded shape. Literal field lists refine the
+decoded type. A dynamically assembled list can enforce additional fields at
+runtime, while its type retains the guarantees of the shared declaration.
+Row minima remain runtime bounds on ordinary arrays.
 
 The shared native view renders field attributes from the primary action.
 `formNoValidate` on Preview lets it submit that form even when the primary

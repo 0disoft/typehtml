@@ -12,14 +12,17 @@ export interface FormActionValidation {
 type RequiredField<F extends FormField> = F extends { readonly type: 'string' }
   ? Omit<F, 'required' | 'minLength'> & Readonly<{ required: true; minLength: number }>
   : Omit<F, 'required'> & Readonly<{ required: true }>;
-type RequiredNames<A> = A extends { readonly validation: { readonly requiredFields: readonly (infer Name extends string)[] } } ? Name : never;
+type RequiredList<A> = A extends { readonly validation: { readonly requiredFields: infer List extends readonly string[] } } ? List : never;
+type TuplePositions<List> = Extract<keyof List, `${number}`>;
+type GuaranteedAtPosition<List, Name> = {
+  [Index in TuplePositions<List>]: List[Index] extends Name ? true : never;
+}[TuplePositions<List>];
 type Rules<A> = A extends { readonly validation?: infer V extends FormActionValidation } ? V : never;
 type PossibleNames<A> = NonNullable<Rules<A>['requiredFields']>[number];
 
 export type ActionFields<F extends FormFields, A> = A extends unknown ? {
   [Name in keyof F]: Name extends PossibleNames<A>
-    ? string extends RequiredNames<A> ? F[Name] | RequiredField<F[Name]>
-      : Name extends RequiredNames<A> ? RequiredField<F[Name]> : F[Name] | RequiredField<F[Name]>
+    ? true extends GuaranteedAtPosition<RequiredList<A>, Name> ? RequiredField<F[Name]> : F[Name] | RequiredField<F[Name]>
     : F[Name];
 } : never;
 

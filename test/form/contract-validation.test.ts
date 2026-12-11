@@ -75,6 +75,22 @@ test('infers the selected action and validates the same submitted values in the 
   expectTypeOf<undefined extends Previewed['request'] ? true : false>().toEqualTypeOf<true>();
   expectTypeOf<NonNullable<Previewed['request']>['reason']>().toEqualTypeOf<string | undefined>();
   expectTypeOf<DecodedContractInput<typeof contract>>().toEqualTypeOf<Saved | Previewed>();
+  function withRequired(requiredFields: readonly ('request.reason' | 'agreed')[]) {
+    return defineFormContract({ ...shared, actions: {
+      ...shared.actions, save: { ...shared.actions.save, validation: { requiredFields } },
+    } });
+  }
+  function withOneRequired(name: 'request.reason' | 'agreed') {
+    return defineFormContract({ ...shared, actions: {
+      ...shared.actions, save: { ...shared.actions.save, validation: { requiredFields: [name] } },
+    } });
+  }
+  type Dynamic = DecodedContractInput<ReturnType<typeof withRequired>, 'save'>;
+  type Selected = DecodedContractInput<ReturnType<typeof withOneRequired>, 'save'>;
+  expectTypeOf<undefined extends Dynamic['request'] ? true : false>().toEqualTypeOf<true>();
+  expectTypeOf<undefined extends Selected['request'] ? true : false>().toEqualTypeOf<true>();
+  expect(withRequired([]).actions.save.wire.definition.fields['request.reason']).not.toHaveProperty('required');
+  expect(withOneRequired('agreed').actions.save.wire.definition.fields['agreed']).toHaveProperty('required', true);
 
   const save = bindContractAction(contract, 'save', { validateDecoded(input) {
     expectTypeOf(input).toEqualTypeOf<Saved>();
