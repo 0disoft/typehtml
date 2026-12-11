@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.14.0 — Canonical forms in Fetch runtimes
+
+- Use `@0disoft/typehtml/fetch` for URL-encoded canonical POST handlers with Web Crypto and Fetch streams.
+- The Fetch router shares the contract digests, action validation and response formats with Node and Bun.
+- Existing Node and Bun entry points retain their synchronous compiler, upload support and storage adapters.
+
 ## 1.13.0 — Validation rules per canonical action
 
 - Declare required fixed fields and minimum collection row counts per action.
