@@ -1,5 +1,5 @@
 import { canonicalJson } from '../contract/canonical-json.ts';
-import { decodeStrictJson } from '../contract/strict-json.ts';
+import { decodeStrictJson } from '../contract/strict-json-data.ts';
 import type { FormReadLimits } from '../runtime/wire.ts';
 
 export interface FormOptions {

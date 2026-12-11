@@ -1,6 +1,6 @@
 import type { FormCollections } from './collections.ts';
 import type { FormFields } from './fields.ts';
-import { prepareMultipartLimits, type MultipartLimits } from './multipart.ts';
+import { prepareMultipartLimits, type MultipartLimits } from './multipart-limits.ts';
 import { prepareFormTransport } from './transport.ts';
 import { assertUploadDomains, prepareUploadFields, type UploadFields } from './uploads.ts';
 

@@ -1,10 +1,10 @@
 import type { InputIssue } from '../runtime/input.ts';
-import { assertCsrfToken, CsrfError } from '../runtime/csrf.ts';
+import { CsrfError } from '../runtime/csrf-error.ts';
 import { explicitMediaQuality, htmlQuality, assertRequestOrigin, prepareOriginPolicy, NegotiationError } from '../runtime/negotiation.ts';
 import { assertFormTransport, WireError, type FormReadLimits } from '../runtime/wire.ts';
 import { renderFailure } from './html.ts';
-import { IdempotencyError } from './idempotency.ts';
-import { consumeRateLimit, RateLimitError, RateLimitUnavailableError } from './security.ts';
+import { IdempotencyError } from './idempotency-error.ts';
+import { consumeRateLimit, RateLimitError, RateLimitUnavailableError } from './rate-limit.ts';
 import { successLocation } from './location.ts';
 import { CONTRACT_SUBMISSION_MEDIA_TYPE, prepareStructuredSubmission, STRUCTURED_SUBMISSION_MEDIA_TYPE, structuredSuccess, type StructuredSubmissionOptions } from './submission-response.ts';
 import { ACTION_HEADER_NAMES, type FormActionIdentity } from './action-identity.ts';
@@ -12,6 +12,7 @@ import { ACTION_HEADER_NAMES, type FormActionIdentity } from './action-identity.
 export { successLocation } from './location.ts';
 
 type MaybePromise<T> = T | Promise<T>;
+export type AssertCsrf = (received: string, expected: string) => MaybePromise<void>;
 export type RawFormValues = Readonly<Record<string, string | readonly string[]>>;
 export interface FormContext<Input, Principal> {
   readonly request: Request;
@@ -183,6 +184,7 @@ type ActionHooks<Input, Output, Principal extends object, Result, Raw, Projected
 export function prepareBoundaryAction<Input, Output, Principal extends object, Result, Raw extends RawFormValues, Projected = Output>(
   boundary: Pick<FormBoundary<Input, Output, Raw, Projected>, 'action' | 'validateOutput' | 'renderInvalid'>,
   options: ActionHooks<Input, Output, Principal, Result, Raw, Projected>,
+  assertCsrf: AssertCsrf,
 ) {
   const hooks = Object.freeze({ csrfToken: options.csrfToken, verifyCsrf: options.verifyCsrf, authorize: options.authorize,
     execute: options.execute, project: options.project, success: options.success, invalid: options.invalid });
@@ -200,7 +202,10 @@ export function prepareBoundaryAction<Input, Output, Principal extends object, R
   async function respond(request: Request, url: URL, principal: Readonly<Principal>, parsed: ParsedBoundary<Input, Raw>, structured: boolean): Promise<Response> {
     const expected = await invoke(hooks.csrfToken, options, [{ request, principal }]);
     if (typeof expected !== 'string' || expected.length === 0) throw new CsrfError();
-    if (hooks.verifyCsrf === undefined) assertCsrfToken(parsed.csrf, expected);
+    if (hooks.verifyCsrf === undefined) {
+      const assertion = assertCsrf(parsed.csrf, expected);
+      if (assertion !== undefined) await assertion;
+    }
     else if (await invoke(hooks.verifyCsrf, options, [{ request, principal, token: parsed.csrf }]) !== true) throw new CsrfError();
     const validation = await parsed.validate();
     if (!validation.ok && validation.unknownKeys.length > 0) return failure(400, 'UNKNOWN_FIELD');
@@ -250,9 +255,9 @@ export function prepareBoundaryAction<Input, Output, Principal extends object, R
 
 /** Both public form APIs share these checks and preserve the legacy hook order. */
 export function createBoundaryHandler<Input, Output, Principal extends object, Result, Raw extends RawFormValues, Projected = Output>(
-  boundary: FormBoundary<Input, Output, Raw, Projected>, options: BoundaryHooks<Input, Output, Principal, Result, Raw, Projected>,
+  boundary: FormBoundary<Input, Output, Raw, Projected>, options: BoundaryHooks<Input, Output, Principal, Result, Raw, Projected>, assertCsrf: AssertCsrf,
 ): (request: Request) => Promise<Response> {
-  const action = prepareBoundaryAction(boundary, options);
+  const action = prepareBoundaryAction(boundary, options, assertCsrf);
   const handler = createBoundaryRequestHandler({
     hasPath: path => path === boundary.path, limits: boundary.limits, assertTransport: boundary.assertTransport,
   }, options, ({ request, url, principal, reportError, registerCleanup, representation }) => action.respond(request, url, principal, async () => {

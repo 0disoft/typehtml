@@ -1,11 +1,11 @@
 import { validateOutputObject } from '../runtime/output.ts';
-import { contractAction, type DefinedFormContract, type FormContractDefinition } from './contract.ts';
+import { contractAction, type DefinedFormContract, type FormContractDefinition } from './contract-definition.ts';
 import type { DecodedContractInput } from './contract-input.ts';
 import type { ActionCollections, ActionFields } from './contract-validation.ts';
 import { boundAction, registerBoundAction } from './contract-runtime.ts';
 import type { InferSchema } from './definition.ts';
 import { defineNativeFormView, type NativeFormViewOptions } from './native-view.ts';
-import { bindTypedSchemaForm, type DefinedSchemaForm } from './schema-form.ts';
+import { bindTypedSchemaForm, type DefinedSchemaForm } from './schema-definition.ts';
 import type { AnyStandardSchema, StandardSchemaV1 } from './standard-schema.ts';
 import type { ObjectSchema } from '../contract/types.ts';
 

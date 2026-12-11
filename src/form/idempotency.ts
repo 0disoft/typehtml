@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { escapeHtml } from '../render/html-escape.ts';
+import { IdempotencyError } from './idempotency-error.ts';
 
 export type IdempotencyJson = null | boolean | number | string | readonly IdempotencyJson[] | { readonly [key: string]: IdempotencyJson };
 export interface IdempotencyIdentity { readonly scope: string; readonly key: string; readonly inputDigest: string }
@@ -23,11 +24,7 @@ export interface IdempotencyStore {
   markUnknown(identity: IdempotencyIdentity, token: string, signal?: AbortSignal): MaybePromise<boolean>;
 }
 
-export class IdempotencyError extends Error {
-  constructor(readonly status: 403 | 409 | 410 | 503, readonly code: string, options?: ErrorOptions) {
-    super(code, options); this.name = 'IdempotencyError';
-  }
-}
+export { IdempotencyError } from './idempotency-error.ts';
 
 export function assertIdempotencyIdentity(identity: IdempotencyIdentity): void {
   // UTF-8 stores replace lone surrogates, which would merge distinct JavaScript scopes.

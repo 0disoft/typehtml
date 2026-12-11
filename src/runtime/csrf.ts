@@ -1,14 +1,8 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 
-export class CsrfError extends Error {
-  readonly status = 403;
-  readonly code = 'CSRF_INVALID';
+import { CsrfError } from './csrf-error.ts';
 
-  constructor() {
-    super('CSRF token does not match');
-    this.name = 'CsrfError';
-  }
-}
+export { CsrfError } from './csrf-error.ts';
 
 /** Compare hashes so token length does not influence the timing-safe compare. */
 export function csrfTokenMatches(received: string, expected: string): boolean {

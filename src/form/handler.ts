@@ -1,6 +1,7 @@
 import { SUPPORTED_CSRF_FIELD, SUPPORTED_REQUEST_KEY_FIELD, type ObjectSchema } from '../contract/types.ts';
 import { validateBusinessInput } from '../runtime/input.ts';
 import { validateOutputObject } from '../runtime/output.ts';
+import { assertCsrfToken } from '../runtime/csrf.ts';
 import { readUrlEncodedForm, WireError } from '../runtime/wire.ts';
 import type { DefinedForm, InferSchema } from './definition.ts';
 import { renderFormErrors } from './html.ts';
@@ -35,5 +36,5 @@ export function createFormHandler<I extends ObjectSchema, O extends ObjectSchema
     },
     validateOutput: (value) => validateOutputObject(form.output, value) as InferSchema<O>,
     renderInvalid: (context) => renderFormErrors(form.path, form.input.schema, context.rawValues, context.issues, context.csrfToken, errors, context.requestKey),
-  }, options);
+  }, options, assertCsrfToken);
 }

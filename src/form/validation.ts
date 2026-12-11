@@ -1,7 +1,7 @@
 import { WireError, type FormEntry } from '../runtime/wire.ts';
 import { fieldPath } from './fields.ts';
 import type { DefinedSchemaForm } from './schema-form.ts';
-import { validateSchemaEntries } from './schema-request.ts';
+import { validateSchemaEntries } from './schema-request-core.ts';
 import type { InferStandardOutput } from './standard-schema.ts';
 import type { BoundaryValidation } from './boundary.ts';
 import { urlEncodedLength } from './url-encoded-size.ts';
