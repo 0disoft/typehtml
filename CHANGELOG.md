@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.18.0 — Share compilation across actions
+
+- Compile immutable input lookups once for actions with identical effective field and collection rules. Each action keeps its own address, declaration and behavior digests.
+- The Node/Bun and Fetch compilers share this preparation within a single form contract.
+
 ## 1.17.0 — Replay canonical form comparisons
 
 - Opt into `compare --format v6` or a v6 comparison step in verify/4 or verify/5. The selected URL-encoded canonical action can now provide replay evidence for tighter row counts, required row members, and smaller body or entry budgets.
