@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.13.0 — Validation rules per canonical action
+
+- Declare required fixed fields and minimum collection row counts per action.
+- The decoder, decoded input types, Doctor projections and contract comparison use the selected action's effective declaration.
+- Contracts that omit action validation retain their existing generated artifacts and digests.
+
 ## 1.12.0 — Shared HTML parsing for Doctor capture evidence
 
 - Analyze a newly parsed HTML capture and check its redaction evidence
