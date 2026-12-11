@@ -4,7 +4,7 @@ import { readUpTo } from '../file-bytes.ts';
 import { dirname, isAbsolute, posix, relative, resolve, win32 } from 'node:path';
 import { decodeStrictJson } from '../contract/strict-json.ts';
 import { boundaryFromSnapshot, formCheckFromSnapshot } from '../contract/load.ts';
-import { decodeContractSnapshot, readContractSnapshot, type ContractSnapshot, type ContractSnapshotCache } from '../contract/json-snapshot.ts';
+import { ContractSnapshotCache, decodeContractSnapshot, readContractSnapshot, type ContractSnapshot } from '../contract/json-snapshot.ts';
 import { sourceSha256, type InputDigest, type InputDigestSink } from '../contract/behavior.ts';
 import { verifyFormCheckSource } from '../contract/project.ts';
 import { FORM_FORMAT } from '../form/definition.ts';
@@ -237,12 +237,12 @@ export class DoctorProjectionCache {
     return check;
   }
 
-  source(check: DoctorProjection, bytes: Uint8Array): string | null {
+  source(check: DoctorProjection, bytes: Uint8Array, snapshots?: ContractSnapshotCache): string | null {
     const digest = sourceSha256(bytes);
     const cached = this.sources.get(check);
     if (cached?.digest === digest) return cached.issue;
     let issue: string | null = null;
-    try { verifySource(check, decodeContractSnapshot(bytes, digest)); }
+    try { verifySource(check, snapshots?.decode(bytes, digest) ?? decodeContractSnapshot(bytes, digest)); }
     catch (error) { issue = error instanceof Error ? error.message : 'authoritative source cannot be verified'; }
     if (issue === null || issue.length <= 1024) this.sources.set(check, { digest, issue });
     return issue;
@@ -296,7 +296,7 @@ async function sourceIssue(
     const realSourcePath = await realpath(sourcePath);
     withinRoot(realBaseDir, realSourcePath);
     if ((await stat(realSourcePath)).size > MAX_DOCUMENT_BYTES) throw new Error('authoritative source exceeds the file size limit');
-    if (cache !== undefined) return cache.source(check, await readVerificationBytes(realSourcePath));
+    if (cache !== undefined) return cache.source(check, await readVerificationBytes(realSourcePath), snapshots);
     const snapshot = await readContractSnapshot(realSourcePath, onInput === undefined ? undefined :
       (path, sha256) => onInput(path, sha256, sourcePath), snapshots);
     verifySource(check, snapshot);
@@ -323,6 +323,8 @@ async function loadProjections(
 ) {
   const formChecks = new Map<string, DoctorProjection>();
   const sourceIssues = new Map<string, string>();
+  // Reuse immutable parses across action projections after each source's fresh read and hash.
+  const sourceSnapshots = snapshots ?? (inputs.length > 1 ? new ContractSnapshotCache(recordVerificationRead, recordVerificationParse) : undefined);
   let realBaseDir: string;
   try {
     realBaseDir = await realpath(baseDir);
@@ -349,7 +351,7 @@ async function loadProjections(
         source: { path, sha256, behaviorSha256: identity?.contractSha256 ?? check.source.behaviorSha256 }, projection,
         ...(identity === undefined ? {} : { formId: identity.formId }),
       }));
-      recordIssue(check, await sourceIssue(baseDir, realBaseDir, check, undefined, onInput, onVerified, snapshots));
+      recordIssue(check, await sourceIssue(baseDir, realBaseDir, check, undefined, onInput, onVerified, sourceSnapshots));
     }
   } else {
     // Overlap bounded reads in a session. Observe all projection and source outcomes
@@ -358,7 +360,7 @@ async function loadProjections(
     for (let start = 0; start < inputs.length; start += width) {
       const batch = await Promise.allSettled(inputs.slice(start, start + width).map(async (input) => {
         const { check } = await readProjection(baseDir, realBaseDir, input, cache);
-        const [source] = await Promise.allSettled([sourceIssue(baseDir, realBaseDir, check, cache)]);
+        const [source] = await Promise.allSettled([sourceIssue(baseDir, realBaseDir, check, cache, undefined, undefined, sourceSnapshots)]);
         return { check, source };
       }));
       for (const result of batch) {

@@ -5,7 +5,9 @@ import { basename, dirname, join, relative, resolve } from 'node:path';
 import { loadBoundaryContract } from '../../src/contract/load.ts';
 import { projectFormCheck } from '../../src/contract/project.ts';
 import type { FormCheck } from '../../src/contract/types.ts';
-import { loadDoctorConfig } from '../../src/doctor/config.ts';
+import { DoctorProjectionCache, loadDoctorConfig, readDoctorConfig } from '../../src/doctor/config.ts';
+import { generateFiles } from '../../src/generate.ts';
+import { measureVerification } from '../../src/verify-metrics.ts';
 
 async function withConfig(work: (fixture: {
   directory: string;
@@ -70,6 +72,35 @@ describe('Doctor config phases and error precedence', () => {
     await withConfig(async ({ configPath, writeConfig }) => {
       await writeConfig({ inputs: [{ kind: 'form-projection', path: 'missing.json' }], documents: false, audit: false });
       await expect(loadDoctorConfig(configPath)).rejects.toMatchObject({ code: 'CONFIG_INPUT_UNREADABLE' });
+    });
+  });
+
+  it('reuses one authoritative snapshot across action projections and observes a later source edit', async () => {
+    await withConfig(async ({ directory, configPath, writeConfig }) => {
+      const contractPath = join(directory, 'form.json');
+      const output = { type: 'object', additionalProperties: false, required: ['receipt'], properties: { receipt: { type: 'string' } } };
+      const source = JSON.stringify({ format: 'typehtml-form/2', formId: 'orders', primaryActionId: 'save',
+        fields: { note: { type: 'string' } }, actions: { save: { path: '/save', label: 'Save', output }, preview: { path: '/preview', label: 'Preview', output } },
+      });
+      await writeFile(contractPath, source);
+      const { files } = await generateFiles({ contractPath, outDir: join(directory, 'generated'), rootDir: directory });
+      const inputs = files.filter(file => file.startsWith('action-')).map(file => ({ kind: 'form-projection', path: 'generated/' + file }));
+      expect(inputs).toHaveLength(2);
+      await writeConfig({ inputs });
+      const cold = await measureVerification(() => loadDoctorConfig(configPath));
+      expect(cold.result.sourceIssues.size).toBe(0);
+      expect(cold.phases.workspace).toMatchObject({ parses: 4, reads: 5 });
+      const cache = new DoctorProjectionCache();
+      const watch = await measureVerification(() => readDoctorConfig(configPath, cache));
+      expect(watch.result).toEqual(cold.result);
+      expect(watch.phases.workspace).toMatchObject({ parses: 2, reads: 5 });
+
+      await writeFile(contractPath, source + '\n');
+      const changed = await readDoctorConfig(configPath, cache);
+      expect(changed.sourceIssues.size).toBe(2);
+      expect([...changed.sourceIssues.values()]).toEqual([
+        'v2 form projection does not match its authoritative source', 'v2 form projection does not match its authoritative source',
+      ]);
     });
   });
 
