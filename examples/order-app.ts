@@ -12,6 +12,12 @@ const contractPath = resolve(import.meta.dir, '../docs/design/v0.5/examples/orde
 const databasePath = process.env.DATABASE_PATH ?? resolve(import.meta.dir, '../.data/orders.sqlite');
 const port = Number(process.env.PORT ?? 3000);
 const origin = process.env.ALLOWED_ORIGIN ?? `http://localhost:${port}`;
+const hostname = process.env.DEMO_HOST ?? '127.0.0.1';
+const defaultPassword = 'demo-password';
+const password = process.env.DEMO_PASSWORD ?? defaultPassword;
+if (hostname !== '127.0.0.1' && hostname !== '::1' && (password.trim() === '' || password === defaultPassword)) {
+  throw new Error('Set a non-default DEMO_PASSWORD before binding the order example outside loopback.');
+}
 
 if (databasePath !== ':memory:') mkdirSync(dirname(databasePath), { recursive: true });
 
@@ -42,13 +48,9 @@ const coordinator = new OrderCoordinator({
 });
 const sessions = new SqliteSessionStore(databasePath);
 const credentials = new SqliteCredentialStore(databasePath);
-await credentials.seed(
-  principal.tenantId,
-  principal.subjectId,
-  process.env.DEMO_PASSWORD ?? 'demo-password',
-);
+await credentials.seed(principal.tenantId, principal.subjectId, password);
 if (process.env.DEMO_PASSWORD === undefined) {
-  console.warn('Using the default demo password. Set DEMO_PASSWORD for anything beyond local use.');
+  console.warn('Using the default password for the loopback-only demo.');
 }
 const app = createOrderApp({
   loaded,
@@ -59,8 +61,8 @@ const app = createOrderApp({
   demo: { principal, productId: 'p_100' },
 });
 
-const server = Bun.serve({ port, fetch: app.fetch });
-console.log(`TypeHTML order demo listening on ${origin}`);
+const server = Bun.serve({ hostname, port, fetch: app.fetch });
+console.log(`TypeHTML order demo listening on ${server.url.href} (configured origin ${origin})`);
 console.log(`Open ${origin}/login and sign in as ${principal.tenantId} / ${principal.subjectId}.`);
 console.log(`Database: ${databasePath}`);
 

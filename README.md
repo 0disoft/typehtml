@@ -124,6 +124,7 @@ The [developer tools guide](docs/DEVELOPER_TOOLS.md) covers opt-in field-name ty
 - Strict duplicate/unknown-key rejection, bounded body reads, origin/CSRF checks, explicit authentication and authorization hooks, and validated public output.
 - Selected static form snapshots: explicit form bindings, effective submitter targets, declared rich field supply/cardinality, upload structure, request limits and bounded integer constraint witnesses.
 - Node.js 22+ and Bun 1.4+ for the core and CLI. The SQLite order reference is a separate Bun-only entry point.
+- `bun run example` binds the order demo to loopback by default. For an explicit external bind, set `DEMO_HOST`, a non-default `DEMO_PASSWORD`, and the corresponding `ALLOWED_ORIGIN`.
 - HTML attribute/state/i18n helpers; Hono, Node/Express, Fastify, Astro, React Router, and SvelteKit endpoint adapters.
 - Optional signed CSRF, bounded rate-limit integration, generic fenced idempotency stores, and a separate Bun SQLite idempotency adapter.
 
