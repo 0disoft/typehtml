@@ -13,6 +13,12 @@ export function redactionNames(fields: readonly string[] = []): readonly string[
   return Object.freeze([...new Set(['_bc_csrf', '_bc_request', ...fields])]);
 }
 
+export function matchesRedactedField(name: string, fields: ReadonlySet<string>): boolean {
+  if (fields.has(name)) return true;
+  const row = splitRowAddress(name);
+  return row !== undefined && fields.has(`${row.collection}[].${row.member}`);
+}
+
 export interface ParsedCaptureHtml {
   readonly html: string;
   readonly document: DefaultTreeAdapterTypes.Document;
@@ -38,11 +44,7 @@ export function parseCapturedHtml(html: string, onParse?: () => void): ParsedCap
 export function redactCapturedHtml(source: string | ParsedCaptureHtml, fields: readonly string[] = [], onParse?: () => void): Readonly<{ html: string; fields: readonly string[]; controls: number }> {
   const names = redactionNames(fields);
   const sensitive = new Set(names);
-  const matches = (name: string) => {
-    if (sensitive.has(name)) return true;
-    const row = splitRowAddress(name);
-    return row !== undefined && sensitive.has(`${row.collection}[].${row.member}`);
-  };
+  const matches = (name: string) => matchesRedactedField(name, sensitive);
   const { html, document, incompleteTag } = typeof source === 'string' ? parseCapturedHtml(source, onParse) : source;
   const elements: Element[] = [];
   const visit = (node: Node) => {

@@ -3,7 +3,7 @@ import { basename, dirname, resolve } from 'node:path';
 import { sourceSha256, type InputDigestSink } from '../contract/behavior.ts';
 import { decodeStrictJson, type JsonValue } from '../contract/strict-json.ts';
 import { readVerificationBytes, recordVerificationParse } from '../verify-metrics.ts';
-import { CAPTURE_STATE_ID, marker, redactCapturedHtml, redactionNames, type ParsedCaptureHtml } from './capture-redaction.ts';
+import { CAPTURE_STATE_ID, marker, matchesRedactedField, redactCapturedHtml, redactionNames, type ParsedCaptureHtml } from './capture-redaction.ts';
 import { MAX_DOCUMENT_BYTES, MAX_TOTAL_DOCUMENT_BYTES, withinRoot } from './config.ts';
 import type {
   CoverageRow, Diagnostic, DoctorActionActivation, DoctorActionEvidence, DoctorActionEvidenceKey,
@@ -126,7 +126,8 @@ class CaptureMetadata {
       return { ...recorded, status: 'mismatch', reason: 'recorded redaction fields differ from the configured policy' };
     }
     try {
-      if (redactedFields.every((field) => url.searchParams.getAll(field).every((value) => value === marker))) {
+      const sensitive = new Set(redactedFields);
+      if ([...url.searchParams].every(([name, value]) => value === marker || !matchesRedactedField(name, sensitive))) {
         const checkHtml = () => {
           const source = parsed?.html === html.html ? parsed : html.html;
           const masked = redactCapturedHtml(source, redactedFields.filter((field) => field !== '_bc_csrf' && field !== '_bc_request'), recordVerificationParse);

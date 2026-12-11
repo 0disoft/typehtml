@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { collectSelectedHtml, runDoctor, runDoctorEvidence, watchDoctorEvidence, writeRenderedCollection } from '../../src/doctor/index.ts';
 import { generateFiles } from '../../src/generate.ts';
 import { defineWireForm } from '../../src/form/wire-manifest.ts';
+import { keyedFieldName } from '../../src/form/row-address.ts';
 import { createDoctorAnalysis, inspectDoctorEvidence } from '../../src/doctor/analyze.ts';
 import { IncrementalBindings } from '../../src/doctor/incremental.ts';
 import { measureVerification } from '../../src/verify-metrics.ts';
@@ -23,7 +24,9 @@ const markup = '<form id="greeting" action="/send" method="post"><input name="_b
   '<input name="name" value="private-name" required><button type="submit">Send</button>$button</form>';
 const previewButton = '<button type="submit" formaction="/preview">Preview</button>';
 
-async function fixture({ verifyEvidence = true, previewOnError = false, defectOnPreview = false, fallback = '' } = {}) {
+async function fixture({ verifyEvidence = true, previewOnError = false, defectOnPreview = false, fallback = '',
+  initialQuery = '?name=private-name', redactFields = ['name'],
+} = {}) {
   const root = await mkdtemp(join(tmpdir(), 'typehtml-evidence-'));
   dirs.push(root);
   const inputs = await Promise.all(['send', 'preview'].map(async (action) => {
@@ -37,9 +40,9 @@ async function fixture({ verifyEvidence = true, previewOnError = false, defectOn
   }));
   const collection = await collectSelectedHtml({
     allowedOrigins: [origin],
-    redactFields: ['name'],
+    redactFields,
     selections: [
-      { id: 'initial', expectedStatus: 200, url: origin + '/greeting?name=private-name', bindings: [both] },
+      { id: 'initial', expectedStatus: 200, url: origin + '/greeting' + initialQuery, bindings: [both] },
       { id: 'invalid', expectedStatus: 422, url: origin + '/preview', bindings: [previewOnError ? both : binding] },
     ],
     render: ({ id }) => new Response(markup.replace('$button', id === 'initial' || previewOnError
@@ -60,6 +63,33 @@ async function fixture({ verifyEvidence = true, previewOnError = false, defectOn
   };
   return { config, configPath, directory, metadataPath, updateConfig };
 }
+
+test('masks and verifies keyed URL parameters under the collection redaction policy', async () => {
+  const first = keyedFieldName('items', 'one', 'name');
+  const second = keyedFieldName('items', 'two', 'name');
+  const publicField = keyedFieldName('items', 'one', 'description');
+  const query = new URLSearchParams([[first, 'example'], [publicField, 'visible'], [second, 'example']]);
+  const { configPath, metadataPath } = await fixture({ initialQuery: `?${query}`, redactFields: ['name', 'items[].name'] });
+  const config = JSON.parse(await readFile(configPath, 'utf8'));
+  const metadata = JSON.parse(await readFile(metadataPath, 'utf8'));
+  for (const recorded of [config.documents[0].documentUrl, metadata.snapshots[0].url]) {
+    const params = new URL(recorded).searchParams;
+    expect(params.get(first)).toBe('[REDACTED]');
+    expect(params.get(second)).toBe('[REDACTED]');
+    expect(params.get(publicField)).toBe('visible');
+  }
+  expect((await runDoctorEvidence(configPath)).states[0]?.capture?.status).toBe('verified');
+
+  const oldUrl = new URL(metadata.snapshots[0].url);
+  oldUrl.searchParams.set(second, 'example');
+  metadata.snapshots[0].url = oldUrl.href;
+  config.documents[0].documentUrl = oldUrl.href;
+  await writeFile(metadataPath, JSON.stringify(metadata));
+  await writeFile(configPath, JSON.stringify(config));
+  expect((await runDoctorEvidence(configPath)).states[0]?.capture).toMatchObject({
+    status: 'mismatch', reason: 'selected HTML or URL does not match the recorded redaction policy',
+  });
+});
 
 test.each([false, true])('shares the scripted capture parse and preserves redaction checks (noscript: %s)', async (noscript) => {
   const fallback = noscript ? '<noscript><input type="password" value="fallback-secret"></noscript>' : '';

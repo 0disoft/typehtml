@@ -1,7 +1,7 @@
 import { lstat, mkdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { sourceSha256 } from '../contract/behavior.ts';
-import { CAPTURE_STATE_ID, marker, redactCapturedHtml, redactionNames } from './capture-redaction.ts';
+import { CAPTURE_STATE_ID, marker, matchesRedactedField, redactCapturedHtml, redactionNames } from './capture-redaction.ts';
 import type { DoctorBindingConfig, DoctorConfig, DoctorDocumentConfig, DoctorInputConfig } from './types.ts';
 
 export interface RenderedSnapshotSelection {
@@ -203,6 +203,7 @@ export async function collectRedactedHtml(options: CollectSelectedHtmlOptions, f
     return [id, expectedStatus];
   }));
   const raw = await collectSnapshots(options, statuses);
+  const sensitive = new Set(fields);
   let totalBytes = 0;
   const snapshots = raw.map((snapshot) => {
     const redacted = redactCapturedHtml(snapshot.html, customFields);
@@ -210,7 +211,9 @@ export async function collectRedactedHtml(options: CollectSelectedHtmlOptions, f
     totalBytes += size;
     if (size > maxBytes || totalBytes > maxTotalBytes) throw new RangeError('redacted capture exceeds byte limits');
     const url = new URL(snapshot.document.documentUrl);
-    for (const field of fields) if (url.searchParams.has(field)) url.searchParams.set(field, marker);
+    for (const name of new Set(url.searchParams.keys())) {
+      if (matchesRedactedField(name, sensitive)) url.searchParams.set(name, marker);
+    }
     const httpStatus = statuses.get(snapshot.id)!;
     const provenance = framework === undefined ? '' : `; framework:${framework}; original-http-status:${httpStatus}`;
     return Object.freeze({ ...snapshot, html: redacted.html, sha256: sourceSha256(Buffer.from(redacted.html)),
