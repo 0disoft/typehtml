@@ -15,8 +15,8 @@ Usage:
   typehtml verify --workspace <file> [--format json|text]
   typehtml verify --workspace <file> --incremental <checkpoint> --environment <key> [--format json|text]
   typehtml lsp --config <file>
-  typehtml generate --form <file> --out-dir <directory> [--root <directory>] [--check]
-  typehtml generate --contract <file> --out-dir <directory> [--root <directory>] [--check]
+  typehtml generate --form <file> --out-dir <directory> [--root <directory>] [--with-fetch] [--check]
+  typehtml generate --contract <file> --out-dir <directory> [--root <directory>] [--with-fetch] [--check]
   typehtml migrate --config <file>
   typehtml --help
   typehtml --version
@@ -29,7 +29,7 @@ init writes files only; it does not install dependencies or start a server.
 `;
 
 function usage(): never {
-  const report = configErrorReport('<cli>', 'usage: typehtml init <directory> [--runtime bun|node] [--package-manager bun|npm] [--package-source <local.tgz>] | typehtml doctor --config <file> | typehtml generate --form <file> --out-dir <directory> [--root <directory>] [--check]');
+  const report = configErrorReport('<cli>', 'usage: typehtml init <directory> [--runtime bun|node] [--package-manager bun|npm] [--package-source <local.tgz>] | typehtml doctor --config <file> | typehtml generate --form <file> --out-dir <directory> [--root <directory>] [--with-fetch] [--check]');
   process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
   process.exit(2);
 }
@@ -246,12 +246,14 @@ async function main(): Promise<void> {
     let outDir: string | undefined;
     let rootDir: string | undefined;
     let check = false;
+    let withFetch = false;
     const seen = new Set<string>();
     for (let index = 1; index < args.length; index++) {
       const flag = args[index]!;
       if (seen.has(flag)) usage();
       seen.add(flag);
       if (flag === '--check') { check = true; continue; }
+      if (flag === '--with-fetch') { withFetch = true; continue; }
       const value = args[++index];
       if (value === undefined || value.startsWith('--')) usage();
       if (flag === '--contract' || flag === '--form') {
@@ -264,7 +266,7 @@ async function main(): Promise<void> {
     }
     if (contractPath === undefined || outDir === undefined) usage();
     try {
-      const result = await generateFiles({ contractPath, outDir, rootDir, check });
+      const result = await generateFiles({ contractPath, outDir, rootDir, check, withFetch });
       process.stdout.write(`${JSON.stringify(result)}\n`);
       process.exitCode = result.status === 'stale' ? 1 : 0;
     } catch (error) {

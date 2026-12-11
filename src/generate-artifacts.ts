@@ -13,24 +13,37 @@ export interface ArtifactBundle {
   readonly files: ReadonlyMap<string, string>;
 }
 
+export const FETCH_DEFINITION_FILE = 'form-definition.fetch.ts';
+export const FETCH_DEFINITION_MARKER = '// TypeHTML generated Fetch form definition\n';
+
 const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
 
 /** Static data artifacts only. Neither manifest format imports application code. */
 export async function createArtifactBundle(sourcePath: string, sourceLabel: string, onInput?: InputDigestSink,
-  snapshots?: ContractSnapshotCache,
+  snapshots?: ContractSnapshotCache, withFetch = false,
 ): Promise<ArtifactBundle> {
   const snapshot = await readContractSnapshot(sourcePath, onInput, snapshots);
+  if (withFetch && snapshot.format !== FORM_CONTRACT_FORMAT) {
+    throw new TypeError('--with-fetch requires a typehtml-form/2 contract');
+  }
   if (snapshot.format === FORM_CONTRACT_FORMAT) {
     const form = contractFromSnapshot(snapshot);
+    if (withFetch && form.definition.multipart !== undefined) {
+      throw new TypeError('--with-fetch requires a URL-encoded contract');
+    }
     const header = `// GENERATED from ${sourceLabel}; do not edit.\n// Source SHA256: ${snapshot.sourceSha256}\n`;
     const entries = Object.values(form.actions);
     const actions = Object.fromEntries(entries.map(({ formId, actionId, contractSha256, wire }) => [actionId, { formId, actionId, contractSha256, path: wire.path }]));
+    const definition = JSON.stringify(form.definition, null, 2);
     const files = new Map<string, string>([
-      ['form-definition.ts', `${header}import { defineFormContract } from '@0disoft/typehtml';\n\nexport const formContract = defineFormContract(${JSON.stringify(form.definition, null, 2)} as const);\n`],
+      ['form-definition.ts', `${header}import { defineFormContract } from '@0disoft/typehtml';\n\nexport const formContract = defineFormContract(${definition} as const);\n`],
       ['form-actions.ts', `${header}export const formActions = ${JSON.stringify(actions, null, 2)} as const;\n`],
       ['contract-digests.generated.json', json({ format: 'typehtml-form-digests/2', sourceSha256: snapshot.sourceSha256, behaviorSha256: form.behaviorSha256, actions })],
     ]);
     for (const { actionId } of entries) files.set(contractProjectionFile(actionId), json(projectContractAction(form, actionId, { sourcePath: sourceLabel, sourceSha256: snapshot.sourceSha256 })));
+    if (withFetch) {
+      files.set(FETCH_DEFINITION_FILE, `${FETCH_DEFINITION_MARKER}${header}import { defineFormContract } from '@0disoft/typehtml/fetch';\n\nexport const formContract = defineFormContract(${definition} as const);\n`);
+    }
     return { sourceSha256: snapshot.sourceSha256, files };
   }
   if (snapshot.format === WIRE_FORM_FORMAT) {

@@ -156,19 +156,27 @@ Capture fresh evidence for changed actions before reusing it as a release gate.
 
 ## Run a canonical form in a Fetch runtime
 
-Import server functions from `@0disoft/typehtml/fetch`. Use
-`await defineFormContract(declaration)` for a TypeScript declaration with
-inferred action input types. Use `await parseFormContract(bytesOrText)` for
-an existing `form.json` supplied by the host or bundler. Both compute the
-same canonical SHA-256 digests as the Node/Bun entry point. Keep using the
-TypeHTML CLI on Node or Bun to generate Doctor and browser artifacts.
+Import server functions from `@0disoft/typehtml/fetch`. Generate the Fetch
+module from the same URL-encoded `typehtml-form/2` contract used by Node,
+Bun and Doctor.
+
+```sh
+typehtml generate --form form.json --out-dir generated --with-fetch
+typehtml generate --form form.json --out-dir generated --with-fetch --check
+```
+
+`form-definition.fetch.ts` exports a promise for the typed contract. Await it
+once in the server module to retain action IDs and inferred inputs. The same
+command still writes the existing Node/Bun module and Doctor projections.
+Set `"withFetch": true` in the matching `verify.json` generation entry so
+verification also checks the Fetch module.
 
 ```ts
-import { bindContractAction, createContractFormRouter, parseFormContract } from '@0disoft/typehtml/fetch';
-import source from './form.json';
+import { bindContractAction, createContractFormRouter } from '@0disoft/typehtml/fetch';
+import { formContract } from './generated/form-definition.fetch.js';
 import { authenticate, csrfToken, save } from './application.js';
 
-const contract = await parseFormContract(JSON.stringify(source));
+const contract = await formContract;
 const send = bindContractAction(contract, 'send', {
   validateDecoded: value => ({ value }),
 });
@@ -196,6 +204,10 @@ responses, action-specific validation and keyed rows. Supply a host-owned
 session and CSRF token or a `verifyCsrf` hook for your token scheme. The
 default synchronizer comparison uses Web Crypto. Bound any external work
 as appropriate for the runtime and pass `request.signal` to it.
+
+For a handwritten TypeScript declaration, use `await defineFormContract(declaration)`.
+For JSON supplied at runtime by the host, use `await parseFormContract(bytesOrText)`.
+All three paths compute the same canonical digests for the same declaration.
 
 Use the existing Node or Bun entry points for multipart file uploads, the
 packaged idempotency adapters, and the Bun SQLite reference runtime.

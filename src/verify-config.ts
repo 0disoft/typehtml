@@ -142,10 +142,13 @@ export function parseVerifyConfig(value: JsonValue, configPath: string, version:
   const comparisonNames = named ? new Set<string>() : undefined;
   const generation = list(config.generation, '$.generation').map((value, index) => {
     const path = `$.generation[${index}]`;
-    const keys = ['source', 'outDir'];
+    const keys = ['source', 'outDir', 'withFetch'];
     const step = object(value, path, named ? [...keys, 'id'] : keys);
     const key = stepKey(step.id, `${path}.id`, generationNames, index);
-    return { key, contractPath: toPath(step.source, `${path}.source`), outDir: toPath(step.outDir, `${path}.outDir`), rootDir: root };
+    if (step.withFetch !== undefined && typeof step.withFetch !== 'boolean') throw new TypeError(`${path}.withFetch must be a boolean`);
+    return { key, contractPath: toPath(step.source, `${path}.source`), outDir: toPath(step.outDir, `${path}.outDir`), rootDir: root,
+      ...(step.withFetch === undefined ? {} : { withFetch: step.withFetch }),
+    };
   });
   const comparisons = list(config.comparisons, '$.comparisons').map((value, index) => {
     const path = `$.comparisons[${index}]`;

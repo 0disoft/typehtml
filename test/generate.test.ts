@@ -20,6 +20,7 @@ describe('generation delivery', () => {
       };
       await writeFile(contractPath, JSON.stringify(definition));
       const options = { contractPath, outDir: join(directory, 'generated'), rootDir: directory };
+      await expect(generateFiles({ ...options, withFetch: true })).rejects.toThrow('requires a typehtml-form/2 contract');
       const generated = await generateFiles(options);
       expect(generated.files).toContain('form-definition.ts');
       expect(generated.files).toContain('form-types.ts');

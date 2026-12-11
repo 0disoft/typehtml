@@ -1,12 +1,12 @@
-import { mkdir, readFile, readdir, rename, rm, rmdir, writeFile, lstat, realpath } from 'node:fs/promises';
+import { mkdir, open, readFile, readdir, rename, rm, rmdir, writeFile, lstat, realpath } from 'node:fs/promises';
 import { dirname, relative, resolve, basename, isAbsolute, sep } from 'node:path';
-import { createArtifactBundle } from './generate-artifacts.ts';
+import { createArtifactBundle, FETCH_DEFINITION_FILE, FETCH_DEFINITION_MARKER } from './generate-artifacts.ts';
 import { readBoundedJsonBytes } from './contract/strict-json.ts';
 import { sourceSha256, type InputDigest, type InputDigestSink } from './contract/behavior.ts';
 import { recordVerificationRead } from './verify-metrics.ts';
 import type { ContractSnapshotCache } from './contract/json-snapshot.ts';
 
-export type GenerateOptions = Readonly<{ contractPath: string; outDir: string; rootDir?: string; check?: boolean }>;
+export type GenerateOptions = Readonly<{ contractPath: string; outDir: string; rootDir?: string; check?: boolean; withFetch?: boolean }>;
 export type GenerationResult = Readonly<{
   format: 'boundary-generation/1';
   status: 'current' | 'stale' | 'written';
@@ -45,7 +45,7 @@ export async function generateFiles(
   }
   const sourceFromRoot = relative(rootDir, sourcePath);
   if (!isContained(sourceFromRoot)) throw new Error('authoritative source is outside --root');
-  const artifacts = await createArtifactBundle(sourcePath, sourceFromRoot.replaceAll('\\', '/'), onInput, snapshots);
+  const artifacts = await createArtifactBundle(sourcePath, sourceFromRoot.replaceAll('\\', '/'), onInput, snapshots, options.withFetch);
   const stale: string[] = [];
   const projections: InputDigest[] = [];
   for (const [file, content] of artifacts.files) {
@@ -97,6 +97,14 @@ export async function generateFiles(
     const managed = await Promise.all(entries.map(async (entry) => {
       if (!entry.isFile()) return false;
       if (FILES.has(entry.name)) return true;
+      if (entry.name === FETCH_DEFINITION_FILE) {
+        const file = await open(resolve(outDir, entry.name), 'r');
+        try {
+          const marker = Buffer.alloc(FETCH_DEFINITION_MARKER.length);
+          await file.read(marker, 0, marker.length, 0);
+          return marker.toString() === FETCH_DEFINITION_MARKER;
+        } finally { await file.close(); }
+      }
       if (!contractProjection.test(entry.name)) return false;
       try {
         const { decodeContractSnapshot } = await import('./contract/json-snapshot.ts');

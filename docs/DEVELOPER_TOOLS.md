@@ -605,6 +605,11 @@ Point the config to checked-in generated outputs, a baseline manifest from the v
 
 The root defaults to the directory containing `verify.json`. Resolve build, manifest and Doctor config paths from that root. Doctor resolves its own relative `root` from the same directory used for the verification root. Verify evaluates the full Doctor config, including existing action requirements, and also requires verified capture metadata for every ID in `doctor.states`.
 
+For a URL-encoded canonical contract generated with `generate --with-fetch`,
+set `"withFetch": true` on its generation entry in any verify config profile.
+A missing or stale `form-definition.fetch.ts` then fails the generation check
+with exit 1. Keep the option enabled when regenerating that directory.
+
 The command emits one `typehtml-verify-report/1` JSON report with each generation check, v2 manifest comparison and Doctor result, plus the SHA-256 digests of files each step read. Comparisons default to `breaking`. Set `any-risk` to also fail on uncertain wire compatibility or a changed or unknown decoded-input shape. Collection and upload changes retain the existing comparison's `unknown` result. When multiple checks fail, exit 2 takes precedence over 1, then 3.
 
 | Exit | Result |

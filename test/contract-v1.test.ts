@@ -227,6 +227,41 @@ async function recordCanonicalEvidence(root: string, declaration = contract, eng
   return { ...evidence, verify };
 }
 
+test('Fetch generation is additive, checks freshness and preserves unrelated files', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'typehtml-fetch-generate-'));
+  const contractPath = join(root, 'form.json');
+  const outDir = join(root, 'generated');
+  const generation = { contractPath, outDir, rootDir: root };
+  const fetchGeneration = { ...generation, withFetch: true };
+  const file = 'form-definition.fetch.ts';
+  const path = join(outDir, file);
+  try {
+    await writeFile(contractPath, JSON.stringify(contract.definition));
+    const existing = (await generateFiles(generation)).files;
+    const snapshot = await Promise.all(existing.map(name => readFile(join(outDir, name), 'utf8')));
+    expect(await generateFiles({ ...fetchGeneration, check: true })).toMatchObject({ status: 'stale', files: [file] });
+    await writeFile(path, 'export const handwritten = true;');
+    await expect(generateFiles(fetchGeneration)).rejects.toThrow('unrelated files');
+    expect(await readFile(path, 'utf8')).toBe('export const handwritten = true;');
+    await rm(path);
+    expect(await generateFiles(fetchGeneration)).toMatchObject({ status: 'written', files: [...existing, file] });
+    const generated = await readFile(path, 'utf8');
+    expect(generated).toContain("import { defineFormContract } from '@0disoft/typehtml/fetch'");
+    expect(await Promise.all(existing.map(name => readFile(join(outDir, name), 'utf8')))).toEqual(snapshot);
+    expect((await generateFiles({ ...fetchGeneration, check: true })).status).toBe('current');
+
+    await writeFile(path, generated + '// changed\n');
+    expect(await generateFiles({ ...fetchGeneration, check: true })).toMatchObject({ status: 'stale', files: [file] });
+    expect((await generateFiles({ ...generation, check: true })).status).toBe('current');
+    await generateFiles(fetchGeneration);
+    expect(await readFile(path, 'utf8')).toBe(generated);
+
+    await writeFile(contractPath, JSON.stringify({ ...contract.definition, multipart: {} }));
+    await expect(generateFiles(fetchGeneration)).rejects.toThrow('URL-encoded contract');
+    expect(await readFile(path, 'utf8')).toBe(generated);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
 test('verify/4 links generated output and actual POST identities for every action', async () => {
   const root = await mkdtemp(join(tmpdir(), 'typehtml-v1-verify-'));
   try {
@@ -251,6 +286,18 @@ test('verify/4 links generated output and actual POST identities for every actio
     if (browserStep && 'result' in browserStep) expect(browserStep.result).not.toHaveProperty('scenarioDiagnostics');
     expect(checked.links?.every(link => link.status === 'verified')).toBe(true);
     expect(checked.links).toHaveLength(16);
+    const config = JSON.parse(await readFile(verify, 'utf8'));
+    config.generation[0].withFetch = 'true';
+    await writeFile(verify, JSON.stringify(config));
+    expect(await verifyProject(verify)).toMatchObject({ exitCode: 2, error: '$.generation[0].withFetch must be a boolean' });
+    config.generation[0].withFetch = true;
+    await writeFile(verify, JSON.stringify(config));
+    const absent = await verifyProject(verify);
+    expect(absent.steps[0]).toMatchObject({ kind: 'generation', exitCode: 1, result: { files: ['form-definition.fetch.ts'] } });
+    await generateFiles({ ...generation, withFetch: true });
+    const withFetch = await verifyProject(verify);
+    expect(withFetch.exitCode).toBe(0);
+    expect(withFetch.steps[0]?.inputs.some(input => input.path.endsWith('form-definition.fetch.ts'))).toBe(true);
     const report = await readFile(evidence.reportPath, 'utf8');
     expect(report).not.toContain(csrf);
     await writeFile(evidence.reportPath, report.replace(contract.actions.save.contractSha256, 'a'.repeat(64)));
