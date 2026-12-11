@@ -327,19 +327,20 @@ export async function writeCaptureBundle(collection: RenderedCollection | Select
     releaseRequiresCompleteDeclaredBoundary: true, releaseRequiredRuleGroups: ['binding', 'target', 'supply', 'cardinality'],
   };
   const stage = join(dirname(directory), `.typehtml-capture-${crypto.randomUUID()}`);
-  await mkdir(stage);
+  const privateFile = { flag: 'wx', mode: 0o600 } as const;
+  await mkdir(stage, { mode: 0o700 });
   try {
-    for (const snapshot of collection.snapshots) await writeFile(join(stage, snapshot.document.path), snapshot.html, { flag: 'wx' });
+    for (const snapshot of collection.snapshots) await writeFile(join(stage, snapshot.document.path), snapshot.html, privateFile);
     if (collection.format === 'typehtml-rendered-snapshots/2') {
       const { format, applicationCompleteness, redactedFields } = collection;
       const snapshots = collection.snapshots.map(({ id, sha256, document, capture }) => ({ id, sha256, url: document.documentUrl, ...capture }));
-      await writeFile(join(stage, 'capture-metadata.json'), JSON.stringify({ format, applicationCompleteness, redactedFields, snapshots }, null, 2), { flag: 'wx' });
+      await writeFile(join(stage, 'capture-metadata.json'), JSON.stringify({ format, applicationCompleteness, redactedFields, snapshots }, null, 2), privateFile);
     }
     await writeFile(join(stage, 'doctor.config.json'), JSON.stringify({ ...config, audit: {
       releaseRequiresCompleteDeclaredBoundary: config.releaseRequiresCompleteDeclaredBoundary,
       releaseRequiredRuleGroups: config.releaseRequiredRuleGroups,
-    } }, null, 2), { flag: 'wx' });
-    if (evidence !== undefined) await writeFile(join(stage, evidence.file), evidence.json, { flag: 'wx' });
+    } }, null, 2), privateFile);
+    if (evidence !== undefined) await writeFile(join(stage, evidence.file), evidence.json, privateFile);
     // rename cannot replace a nonempty directory. Refuse even an existing empty target explicitly.
     try { await lstat(directory); throw new Error('capture output directory already exists'); }
     catch (error) { if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error; }

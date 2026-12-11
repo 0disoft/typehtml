@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { collectRenderedHtml, collectSelectedHtml, writeRenderedCollection, type RenderedSnapshotSelection } from '../../src/doctor/capture.ts';
@@ -29,6 +29,12 @@ describe('explicit rendered HTML capture', () => {
     await writeRenderedCollection(result, { directory: out, root: dir, inputs: [{ kind: 'form-projection', path: 'projection.json' }] });
     const html = await readFile(join(out, 'invalid.html'), 'utf8');
     const metadata = await readFile(join(out, 'capture-metadata.json'), 'utf8');
+    if (process.platform !== 'win32') {
+      expect((await stat(out)).mode & 0o077).toBe(0);
+      for (const name of ['initial.html', 'invalid.html', 'capture-metadata.json', 'doctor.config.json']) {
+        expect((await stat(join(out, name))).mode & 0o077).toBe(0);
+      }
+    }
     expect(html).toContain('name="count" value="2"');
     expect(html + metadata).not.toMatch(/private-(?:name|token)/);
     expect(JSON.parse(metadata).snapshots.map((snapshot: { httpStatus: number }) => snapshot.httpStatus)).toEqual([200, 422]);
