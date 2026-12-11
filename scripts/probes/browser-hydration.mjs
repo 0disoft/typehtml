@@ -11,7 +11,8 @@ import {render} from 'svelte/server';
 import {
   createSchemaFormHandler, defineNativeFormActions, defineNativeFormView, defineSchemaForm, createFormState, getFormProps, schemaFormWireManifest, FormHttpError,
   getSchemaFieldProps, prepareNativeCollectionRows, renderNativeErrorSummary, renderNativeField, renderAttributes, renderFieldErrors, escapeHtml,
-  STRUCTURED_SUBMISSION_MEDIA_TYPE,
+  bindContractAction, createContractFormRouter, defineContractFormView, defineFormContract, getKeyedRowProps, rowOrderName,
+  CONTRACT_SUBMISSION_MEDIA_TYPE, STRUCTURED_SUBMISSION_MEDIA_TYPE,
 } from '@0disoft/typehtml';
 import {toNodeListener} from '@0disoft/typehtml/adapters/node';
 import {defineNativeFormVerification, writeBrowserSubmissionEvidence} from '@0disoft/typehtml/testing';
@@ -20,20 +21,23 @@ import SvelteApp from './SvelteComponent-server.mjs';
 const require=createRequire(import.meta.url);
 const props=JSON.parse(await readFile('props.json','utf8'));
 const pages={};
-for(const framework of ['react','svelte'])for(const state of ['initial','invalid','structured','structuredRows']) {
-  const markup=props[state];
-  const appProps={markup,structured:state.startsWith('structured')};
+function registerPage(framework,state,appProps) {
   const content=framework==='react'?renderToString(React.createElement(React.StrictMode,null,React.createElement(App,appProps))):render(SvelteApp,{props:appProps}).body;
   pages[`/${framework}?state=${state}`]=`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${framework} hydration fixture</title></head><body><div id="root">${content}</div><script type="application/json" id="props">${JSON.stringify(appProps).replaceAll('<','\\u003c')}</script><script type="module" src="/${framework}.js"></script></body></html>`;
+}
+for(const framework of ['react','svelte'])for(const state of ['initial','invalid','structured','structuredRows']) {
+  registerPage(framework,state,{markup:props[state],structured:state.startsWith('structured')});
 }
 const bundles=Object.fromEntries(await Promise.all(['react','svelte'].map(async f=>[`/${f}.js`,await readFile(`${f}.js`)])));
 let nativeViewListener;
 let nativeRowsListener;
 let structuredListener;
+let rowValidationListener;
 const server=createServer((req,res)=>{
   if(req.url?.startsWith('/native-view')){void nativeViewListener(req,res);return;}
   if(req.url?.startsWith('/native-rows')){void nativeRowsListener(req,res);return;}
   if(req.url?.startsWith('/structured/')){void structuredListener(req,res);return;}
+  if(req.url?.startsWith('/row-validation')){void rowValidationListener(req,res);return;}
   if(req.url==='/submit'&&req.method==='POST') {
     const chunks=[];
     req.on('data',chunk=>chunks.push(chunk));
@@ -632,6 +636,101 @@ async function verifyStructuredSubmission(browser, origin, engine) {
   }
   checks.push(await verifyPairedEvidence(origin,forms,pairs,engine));
 }
+async function verifyActionRowValidation(browser, origin, framework) {
+  const path = '/row-validation';
+  const token = 'row-validation-token';
+  const output = {type:'object',additionalProperties:false,required:['receipt'],properties:{receipt:{type:'string'}}};
+  const contract = defineFormContract({
+    format:'typehtml-form/2',formId:'order',primaryActionId:'send',fields:{},
+    actions:{
+      send:{path,label:'Send order',output,validation:{requiredRowFields:{items:['description']}}},
+      draft:{path,label:'Save draft',output,formNoValidate:true},
+    },
+    collections:{items:{maxItems:2,rowKey:'rowId',fields:{
+      rowId:{type:'string',required:true,minLength:1,maxLength:64},description:{type:'string'},
+    }}},
+  });
+  const send = bindContractAction(contract,'send',{validateDecoded:value=>({value})});
+  const draft = bindContractAction(contract,'draft',{validateDecoded:value=>({value})});
+  const {view} = defineContractFormView(contract,send,{
+    document:markup=>markup,collectionRows:()=>({items:[
+      {key:'pens',value:{description:'Pens'}},{key:'clips',value:{description:''}},
+    ]}),
+  });
+  const actions = Object.fromEntries(Object.values(contract.actions).map(({formId,actionId,contractSha256,wire})=>[actionId,{
+    formId,actionId,contractSha256,path:wire.path,
+  }]));
+  registerPage(framework,'rowValidation',{markup:view.render(token),structured:true,canonical:{actions,primaryActionId:'send'}});
+  const results=[];
+  const settings = id => ({
+    authorize:()=>true,execute:({input})=>{
+      results.push({id,items:input.items});
+      return {receipt:'fixture'};
+    },project:value=>value,success:()=>({location:path+'/done'}),errors:{view},
+    structuredSubmission:{fields:['items[].description']},
+  });
+  const handle = createContractFormRouter(contract,{allowedOrigins:[origin],authenticate:()=>({}),csrfToken:()=>token},
+    prepare=>({send:prepare(send,settings('send')),draft:prepare(draft,settings('draft'))}));
+  rowValidationListener=toNodeListener(request=>new URL(request.url).pathname===path+'/done' ? new Response('Done') : handle(request),{origin});
+  const page=await browser.newPage();
+  const label=`${framework}/row-validation`;
+  page.on('pageerror',error=>errors.push(`${label}: ${error.message}`));
+  page.on('console',message=>{
+    if (!['error','warning'].includes(message.type())) return;
+    if (message.location().url===origin+path && /^Failed to load resource: the server responded with a status of 422\b/u.test(message.text())) return;
+    errors.push(`${label}: ${message.text()}`);
+  });
+  try {
+    const open=async()=>{
+      await page.goto(`${origin}/${framework}?state=rowValidation`);
+      await page.waitForFunction(()=>window.ready);
+    };
+    const bad=getKeyedRowProps('items','clips','rowId').field('description');
+    const good=getKeyedRowProps('items','pens','rowId').field('description');
+    const field=page.locator(`[id="${bad.id}"]`);
+    const sendButton=page.getByRole('button',{name:'Send order'});
+    const feedback=page.locator('[data-recovery-scope] [data-error-field]');
+    const reply=()=>page.waitForResponse(response=>response.url()===origin+path);
+    await open();
+    await sendButton.click();
+    assert.equal(await field.evaluate(element=>element.validity.valueMissing),true);
+    const drafted=reply();
+    await page.getByRole('button',{name:'Save draft'}).click();
+    assert.equal((await drafted).status(),200);
+    await page.waitForURL(origin+path+'/done');
+    assert.deepEqual(results,[{id:'draft',items:[{rowId:'pens',description:'Pens'},{rowId:'clips',description:''}]}]);
+    await open();
+    // Bypass browser validation to verify that the server owns the rule.
+    await sendButton.evaluate(element=>{element.formNoValidate=true;});
+    const initial=reply();
+    await sendButton.click();
+    assert.equal((await initial).status(),422);
+    await feedback.waitFor();
+    await page.waitForFunction(()=>document.getElementById('status').textContent==='complete');
+    assert.equal(await feedback.getAttribute('href'),'#'+bad.id);
+    await page.evaluate(({orderName, goodId, badId})=>{
+      const order=[...document.getElementsByName(orderName)];
+      order[0].before(order[1]);
+      document.getElementById(goodId).closest('p').before(document.getElementById(badId).closest('p'));
+    },{orderName:rowOrderName('items'),goodId:good.id,badId:bad.id});
+    const reordered=reply();
+    await sendButton.click();
+    const response=await reordered;
+    assert.equal(response.status(),422);
+    assert.equal((await response.headerValue('content-type'))?.split(';')[0],CONTRACT_SUBMISSION_MEDIA_TYPE);
+    assert.deepEqual((await response.json()).issues.map(issue=>issue.field),[bad.name]);
+    await page.waitForFunction(()=>document.getElementById('status').textContent==='complete');
+    assert.equal(await feedback.getAttribute('href'),'#'+bad.id);
+    assert.equal(results.length,1);
+    await field.fill('Clips');
+    const submitted=reply();
+    await sendButton.click();
+    assert.equal((await submitted).status(),200);
+    await page.waitForURL(origin+path+'/done');
+    assert.deepEqual(results[1],{id:'send',items:[{rowId:'clips',description:'Clips'},{rowId:'pens',description:'Pens'}]});
+    return {framework,actionRequiredRows:true,keyedErrorsSurviveReorder:true};
+  } finally {await page.close();}
+}
 try {
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   const origin=`http://127.0.0.1:${server.address().port}`;
@@ -643,6 +742,7 @@ try {
   for(const layout of ['default','custom'])checks.push(await verifyNativeRows(browser, origin, layout));
   await verifyStructuredSubmission(browser, origin, engine);
   for(const framework of ['react','svelte']) {
+    checks.push(await verifyActionRowValidation(browser, origin, framework));
     const native=await browser.newPage({javaScriptEnabled:false});
     await native.goto(`${origin}/${framework}?state=initial`);
     assert.equal(await native.getByRole('textbox',{name:'Display name'}).inputValue(),'Ada');

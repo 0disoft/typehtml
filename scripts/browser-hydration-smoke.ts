@@ -132,14 +132,15 @@ const REACT_APP = String.raw`
 import React from 'react';
 import {flushSync} from 'react-dom';
 import {createReactSubmissionHook,submitFormWithFeedback,toReactFieldProps} from '@0disoft/typehtml/adapters/react';
+import {createContractActionResolver} from '@0disoft/typehtml/browser';
 import {applyUncontrolled,prepareControlledName} from './apply-recovery.mjs';
 const useSubmission=createReactSubmissionHook(React);
-export function App({markup,structured=false}) {
+export function App({markup,structured=false,canonical}) {
   const task=useSubmission();
   const scope=React.useRef(null);
   const [invalid,setInvalid]=React.useState(undefined);
   const [name,setName]=React.useState('Ada');
-  const owned=structured?prepareControlledName(markup):undefined;
+  const owned=structured&&!canonical?prepareControlledName(markup):undefined;
   React.useEffect(()=>{window.qa={...task, framework:'react'};window.ready=true;return()=>{window.disposed=true;};},[task.state]);
   const start=()=>task.run(({signal})=>new Promise((resolve)=>{window.resolveTask=resolve;window.lastSignal=signal;})).catch(()=>{});
   return React.createElement('main',null,
@@ -156,6 +157,7 @@ export function App({markup,structured=false}) {
       if(structured){
         const sent=submitFormWithFeedback(e.nativeEvent,task,{
           allowAction:url=>!url.endsWith('/fallback'), rowKeys:{items:'rowId'}, summaryRoot:scope.current,
+          resolveAction:canonical&&createContractActionResolver(canonical.actions,canonical.primaryActionId),
           async apply(plan,{form,signal}){
             signal.throwIfAborted();
             applyUncontrolled(form,plan.values);
@@ -195,9 +197,11 @@ const SVELTE_APP = String.raw`
 import {onMount,onDestroy,tick} from 'svelte';
 import {writable} from 'svelte/store';
 import {connectSvelteSubmission,submitFormWithFeedback} from '@0disoft/typehtml/adapters/svelte';
+import {createContractActionResolver} from '@0disoft/typehtml/browser';
 import {applyUncontrolled,prepareControlledName} from './apply-recovery.mjs';
 export let markup;
 export let structured=false;
+export let canonical=undefined;
 const task=connectSvelteSubmission(writable);
 const status=task.state;
 onMount(()=>{window.qa={...task,framework:'svelte'};window.ready=true;});
@@ -206,11 +210,12 @@ function start(){task.run(({signal})=>new Promise(resolve=>{window.resolveTask=r
 let scope;
 let invalid;
 let name='Ada';
-$: owned=structured?prepareControlledName(markup):undefined;
+$: owned=structured&&!canonical?prepareControlledName(markup):undefined;
 function submit(e){
   if(structured){
     const sent=submitFormWithFeedback(e,task,{
       allowAction:url=>!url.endsWith('/fallback'), rowKeys:{items:'rowId'}, summaryRoot:scope,
+      resolveAction:canonical&&createContractActionResolver(canonical.actions,canonical.primaryActionId),
       async apply(plan,{form,signal}){
         signal.throwIfAborted();
         invalid=plan;
