@@ -3,7 +3,7 @@ import { CloseAction, ErrorAction, LanguageClient } from 'vscode-languageclient/
 import { createLaunchPlan, validateLaunchFiles, type LaunchPlan } from './config';
 import { DoctorSessionManager } from './lifecycle';
 import { DoctorProcess } from './process';
-import { forwardSavedDocumentOpen } from './snapshot';
+import { forwardSavedDocumentOpen, withPreviewText } from './snapshot';
 
 let sessions: DoctorSessionManager<LaunchPlan> | undefined;
 
@@ -15,12 +15,16 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     const checked = await validateLaunchFiles(plan);
     const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(plan.root));
     const transport = new DoctorProcess(checked);
-    const client = new LanguageClient('typehtml-doctor', 'TypeHTML Doctor (saved snapshots)', () => transport.launch(), {
+    const client = new LanguageClient('typehtml-doctor', 'TypeHTML Doctor', () => transport.launch(), {
       documentSelector: [{ scheme: 'file', language: 'html', pattern: { baseUri: vscode.Uri.file(plan.root).toString(), pattern: '**/*' } }],
       workspaceFolder: folder, outputChannel: output,
       initializationFailedHandler: () => false,
       errorHandler: { error: () => ({ action: ErrorAction.Continue }), closed: () => ({ action: CloseAction.DoNotRestart }) },
-      middleware: {
+      initializationOptions: { liveHtml: plan.liveHtml === true },
+      middleware: plan.liveHtml ? {
+        didOpen: (document, next) => next(withPreviewText(document)),
+        didChange: (event, next) => next({ ...event, document: withPreviewText(event.document) }),
+      } : {
         // Sending a clean 1–2 MiB buffer would exceed the server's 1 MiB RPC cap.
         didOpen: forwardSavedDocumentOpen,
       },
@@ -37,7 +41,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       const settings = vscode.workspace.getConfiguration('typehtml', folder.uri);
       try {
         const plan = createLaunchPlan(folder.uri.fsPath, vscode.workspace.isTrusted, folder.uri.scheme, {
-          doctorConfig: settings.get('doctorConfig'), cliPath: settings.get('cliPath'), nodePath: settings.get('nodePath'),
+          liveHtml: settings.get('liveHtml'), doctorConfig: settings.get('doctorConfig'), cliPath: settings.get('cliPath'), nodePath: settings.get('nodePath'),
         });
         if (plan) plans.push(plan);
       } catch (error) { report(error); }

@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { createLaunchPlan, validateLaunchFiles } from '../../integrations/vscode/src/config.ts';
 import { DoctorSessionManager, type ManagedClient } from '../../integrations/vscode/src/lifecycle.ts';
 import { DoctorProcess } from '../../integrations/vscode/src/process.ts';
-import { forwardSavedDocumentOpen, withoutDocumentText } from '../../integrations/vscode/src/snapshot.ts';
+import { forwardSavedDocumentOpen, withPreviewText, withoutDocumentText } from '../../integrations/vscode/src/snapshot.ts';
 import { pathToFileURL } from 'node:url';
 import { Readable, Writable } from 'node:stream';
 import { defineForm } from '../../src/form/definition.ts';
@@ -16,6 +16,21 @@ import { readLspFrames } from '../../src/doctor/lsp-frames.ts';
 const root = resolve('workspace with spaces');
 
 describe('VS Code saved-snapshot launch configuration', () => {
+  test('live mode requires a boolean and bounds serialized text at send time', () => {
+    const plan = (liveHtml: unknown) => createLaunchPlan(root, true, 'file', { doctorConfig: 'doctor.json', liveHtml });
+    expect(plan('true')?.liveHtml).toBe(false);
+    expect(plan(true)?.liveHtml).toBe(true);
+    let text = 'first';
+    const doc = Object.freeze({ getText: () => text });
+    const preview = withPreviewText(doc);
+    expect(preview.getText()).toBe('first');
+    text = '\n'.repeat(510_000);
+    expect(preview.getText()).toBe('\0');
+    text = 'changed';
+    expect(preview.getText()).toBe('changed');
+    expect(withoutDocumentText(doc).getText()).toBe('');
+  });
+
   test('never resolves workspace executables without trust, local files, and explicit opt-in', () => {
     expect(createLaunchPlan(root, false, 'file', { doctorConfig: {}, cliPath: {} })).toBeNull();
     expect(createLaunchPlan(root, true, 'vscode-vfs', { doctorConfig: {} })).toBeNull();

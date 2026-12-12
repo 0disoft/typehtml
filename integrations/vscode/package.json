@@ -1,8 +1,8 @@
 {
   "name": "typehtml-doctor",
   "displayName": "TypeHTML Doctor",
-  "description": "Doctor diagnostics for explicitly configured saved HTML snapshots",
-  "version": "0.1.4",
+  "description": "Doctor diagnostics for explicitly configured HTML snapshots and optional editor previews",
+  "version": "0.2.0",
   "publisher": "0disoft",
   "private": true,
   "license": "MIT",
@@ -21,9 +21,13 @@
     "configuration": {
       "title": "TypeHTML",
       "properties": {
+        "typehtml.liveHtml": {
+          "type": "boolean", "default": false, "scope": "resource",
+          "description": "Send HTML buffers in this folder to the local TypeHTML 1.27+ CLI for preview diagnostics, definitions and quick fixes. Only configured documents are analyzed."
+        },
         "typehtml.doctorConfig": {
           "type": "string", "default": "", "scope": "resource",
-          "description": "Doctor configuration JSON, relative to this workspace folder. Empty disables diagnostics. Only saved HTML snapshots listed by this config are analyzed."
+          "description": "Doctor configuration JSON, relative to this workspace folder. Empty disables diagnostics. Only HTML snapshots listed by this config are analyzed."
         },
         "typehtml.cliPath": {
           "type": "string", "default": "node_modules/@0disoft/typehtml/dist/cli.js", "scope": "resource",
@@ -40,7 +44,7 @@
     "build": "bun build src/extension.ts --target=node --format=cjs --external=vscode --outfile=dist/extension.cjs",
     "typecheck": "tsc --noEmit",
     "vscode:prepublish": "npm run typecheck && node scripts/prepare.cjs && npm run build",
-    "package": "vsce package --no-dependencies --out ../../artifacts/typehtml-vscode-0.1.4.vsix"
+    "package": "vsce package --no-dependencies --out ../../artifacts/typehtml-vscode-0.2.0.vsix"
   },
   "dependencies": { "vscode-languageclient": "^12" },
   "devDependencies": { "@types/node": "^22", "@types/vscode": "^1", "@vscode/vsce": "^4", "typescript": "^7" },

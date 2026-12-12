@@ -1,8 +1,8 @@
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { realpath, stat } from 'node:fs/promises';
 
-export interface DoctorSettings { doctorConfig?: unknown; cliPath?: unknown; nodePath?: unknown }
-export interface LaunchPlan { root: string; command: string; args: readonly string[]; config: string; cli: string }
+export interface DoctorSettings { liveHtml?: unknown; doctorConfig?: unknown; cliPath?: unknown; nodePath?: unknown }
+export interface LaunchPlan { liveHtml?: boolean; root: string; command: string; args: readonly string[]; config: string; cli: string }
 
 function nonempty(value: unknown, label: string): string {
   if (typeof value !== 'string' || !value.trim() || /[\u0000-\u001f]/u.test(value)) throw new Error(`${label} must be a nonempty path without control characters.`);
@@ -24,7 +24,7 @@ export function createLaunchPlan(root: string, trusted: boolean, scheme: string,
   const config = workspacePath(root, settings.doctorConfig, 'typehtml.doctorConfig');
   const cli = workspacePath(root, settings.cliPath ?? 'node_modules/@0disoft/typehtml/dist/cli.js', 'typehtml.cliPath');
   const command = nonempty(settings.nodePath ?? 'node', 'typehtml.nodePath');
-  return { root, command, args: Object.freeze([cli, 'lsp', '--config', config]), config, cli };
+  return { liveHtml: settings.liveHtml === true, root, command, args: Object.freeze([cli, 'lsp', '--config', config]), config, cli };
 }
 
 /** Resolve filesystem links before executing code or opening the configured input. */
