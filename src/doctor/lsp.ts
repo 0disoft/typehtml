@@ -5,7 +5,7 @@ import { MAX_TOTAL_DOCUMENT_BYTES } from './config.ts';
 import { editorTools } from './editor-tools.ts';
 import { previewDoctorDocument, createDoctorAnalysis } from './analyze.ts';
 import { DOCTOR_RECONCILE_MS } from './incremental.ts';
-import type { Diagnostic, LoadedDoctorConfig, DoctorReport } from './types.ts';
+import type { Diagnostic, DoctorDocumentConfig, LoadedDoctorConfig, DoctorReport } from './types.ts';
 import { VERSION } from '../version.ts';
 import { readLspFrames } from './lsp-frames.ts';
 
@@ -53,22 +53,17 @@ export async function runDoctorLanguageServer(configPath: string, input: AsyncIt
   let live = false;
   let loaded: LoadedDoctorConfig | undefined;
   const buffers = new Map<string, { uri: string; text: string; version: number; saved: boolean; bytes: number }>();
-  const selected = (uri: string) => {
-    if (!loaded) return;
-    const { baseDir, config } = loaded;
-    const matches = config.documents.filter(doc => fileUri(pathToFileURL(resolve(baseDir, doc.path)).href) === uri);
-    return matches.length === 1 ? matches[0] : undefined;
-  };
+  const documents = new Map<string, DoctorDocumentConfig | undefined>();
   const preview = (uri: string) => {
     const buffer = buffers.get(uri);
-    const document = selected(uri);
+    const document = documents.get(uri);
     if (!buffer || !document || !loaded || buffer.text === '\0') return;
     try { return previewDoctorDocument(loaded, document, buffer.text); }
     catch { return; }
   };
   const publishBuffer = async (uri: string) => {
     const buffer = buffers.get(uri);
-    if (!buffer || !selected(uri)) return;
+    if (!buffer || !documents.get(uri)) return;
     const result = preview(uri);
     const diagnostics: unknown[] = (result?.findings ?? []).map(finding => {
       const entry = diagnostic(finding);
@@ -86,8 +81,16 @@ export async function runDoctorLanguageServer(configPath: string, input: AsyncIt
     const { report } = analysis;
     const sameInputs = !live || !reconcile || isDeepStrictEqual(loaded, analysis.loaded);
     loaded = analysis.loaded;
+    documents.clear();
+    if (live && loaded) {
+      for (const document of loaded.config.documents) {
+        const uri = fileUri(pathToFileURL(resolve(loaded.baseDir, document.path)).href);
+        // Multiple declarations of the same normalized URI remain ambiguous.
+        if (uri !== undefined) documents.set(uri, documents.has(uri) ? undefined : document);
+      }
+    }
     // A failed configuration read does not close documents in the editor.
-    if (loaded) for (const uri of buffers.keys()) if (!selected(uri)) buffers.delete(uri);
+    if (loaded) for (const uri of buffers.keys()) if (!documents.get(uri)) buffers.delete(uri);
     if (reconcile && sameInputs && isDeepStrictEqual(report, previousReport)) return;
     previousReport = report;
     const root = loaded?.baseDir ?? process.cwd();
@@ -111,7 +114,7 @@ export async function runDoctorLanguageServer(configPath: string, input: AsyncIt
     for (const [uri, diagnostics] of byUri) {
       const key = live && fileUri(uri);
       const buffer = key && buffers.get(key);
-      if (key && buffer && !buffer.saved && selected(key)) await publishBuffer(key);
+      if (key && buffer && !buffer.saved && documents.get(key)) await publishBuffer(key);
       else await send({ method: 'textDocument/publishDiagnostics', params: { uri, diagnostics } });
     }
     lastUris = new Set(byUri.keys());
@@ -145,7 +148,7 @@ export async function runDoctorLanguageServer(configPath: string, input: AsyncIt
       if (method === 'definition' || method === 'codeAction') {
         await pending;
         const buffer = uri && buffers.get(uri);
-        const document = uri && selected(uri);
+        const document = uri && documents.get(uri);
         const result = uri && preview(uri);
         const point = method === 'definition' ? message.params?.position : (message.params?.range as { start?: unknown })?.start;
         const answer = buffer && loaded && document && result
@@ -156,7 +159,7 @@ export async function runDoctorLanguageServer(configPath: string, input: AsyncIt
       }
       if (uri && doc?.uri && ['didOpen', 'didChange', 'didSave', 'didClose'].includes(method)) {
         if (!loaded) await enqueuePublish();
-        if (!selected(uri) && !buffers.has(uri)) return;
+        if (!documents.get(uri) && !buffers.has(uri)) return;
         if (method === 'didClose' || method === 'didSave') {
           await pending;
           const current = buffers.get(uri);
