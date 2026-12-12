@@ -97,6 +97,60 @@ export async function verifyChoices(browser, origin, framework) {
       staleOptions: {}, rowChecks: [true,false], status: 'invalid', hint: 'File required Choose another file',
       focused: true, file: '', cleared: true, empty: [],
     });
+    const late = await page.evaluate(async () => {
+      const { createNativeFormFeedback, createSubmissionTask } = window.choiceQA;
+      const form = document.createElement('form');
+      const mount = document.createElement('div');
+      form.method = 'post';
+      form.action = '/recover';
+      form.enctype = 'multipart/form-data';
+      form.innerHTML = `
+        <input name="receipt" type="file" id="pending-receipt">
+        <input name="delivery" type="radio" value="ship" id="pending-ship">
+        <input name="delivery" type="radio" value="pickup" disabled>
+        <input name="note" value="old">
+        <button>Submit</button>`;
+      document.body.append(mount, form);
+      const [file, ship, pickup, note] = form.querySelectorAll('input');
+      const select = content => {
+        const transfer = new DataTransfer();
+        transfer.items.add(new File([content], 'receipt.txt', { type: 'text/plain', lastModified: 1000 }));
+        file.files = transfer.files;
+      };
+      select('old');
+      const feedback = createNativeFormFeedback(form, mount, { restoreChoices: true });
+      let pending;
+      let sent;
+      form.addEventListener('submit', event => {
+        pending = feedback.submit(event, createSubmissionTask(), { fetch: async request => {
+          sent = await (await request.formData()).get('receipt').text();
+          // The new file has the same metadata. Only the disabled radio changes checked state.
+          select('new');
+          pickup.checked = true;
+          return Response.json({
+            format: 'typehtml-submission-result/1', status: 'invalid',
+            issues: [
+              { field: 'receipt', code: 'INVALID', message: 'Old file issue' },
+              { field: 'delivery', code: 'INVALID', message: 'Old selection issue' },
+            ],
+            values: { delivery: 'ship', note: 'normalized' },
+          }, { status: 422, headers: { 'Content-Type': 'application/vnd.typehtml.submission+json' } });
+        } });
+      }, { once: true });
+      form.requestSubmit(form.querySelector('button'));
+      const response = await pending;
+      return {
+        status: response.status, sent, current: await file.files[0].text(),
+        checked: [ship.checked, pickup.checked], note: note.value,
+        staleFields: form.querySelectorAll('[aria-invalid], [aria-describedby], [data-typehtml-field-error]').length,
+        links: mount.querySelectorAll('a').length,
+        summary: Array.from(mount.querySelectorAll('li'), item => item.textContent),
+      };
+    });
+    assert.deepEqual(late, {
+      status: 'invalid', sent: 'old', current: 'new', checked: [false, true], note: 'normalized',
+      staleFields: 0, links: 0, summary: ['Old file issue', 'Old selection issue'],
+    });
     return { framework, choices: 'passed' };
   } finally { await page.close(); }
 }
