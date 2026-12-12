@@ -12,6 +12,25 @@ export type IdempotencyClaimResult = Readonly<{ status: 'claimed' }> | Readonly<
   Readonly<{ status: 'busy' | 'conflict' | 'expired' | 'unknown' }>;
 type MaybePromise<T> = T | Promise<T>;
 
+export const DEFAULT_IDEMPOTENCY_TTL_MS = 86_400_000;
+
+export function snapshotIdempotencyIdentity(options: IdempotencyIdentity): IdempotencyIdentity {
+  const identity = Object.freeze({ scope: options.scope, key: options.key, inputDigest: options.inputDigest });
+  assertIdempotencyIdentity(identity);
+  return identity;
+}
+
+export function readReplay<T extends IdempotencyJson>(result: Extract<IdempotencyClaimResult, { status: 'replay' }>): T {
+  try { return decodeResult<T>(result.json); }
+  catch (cause) { throw new IdempotencyError(503, 'IDEMPOTENCY_CORRUPT_RESULT', { cause }); }
+}
+
+export function rejectClaim(result: Exclude<IdempotencyClaimResult, { status: 'claimed' | 'replay' }>): never {
+  if (result.status === 'expired') throw new IdempotencyError(410, 'IDEMPOTENCY_EXPIRED');
+  if (!['busy', 'conflict', 'unknown'].includes(result.status)) throw new IdempotencyError(503, 'IDEMPOTENCY_CORRUPT_RESULT');
+  throw new IdempotencyError(409, `IDEMPOTENCY_${result.status.toUpperCase()}`);
+}
+
 /** Preserve conflict precedence and never recycle a stored key after expiry. */
 export function existingClaim(claim: IdempotencyClaim, digest: string, expiresAt: number,
   state: 'pending' | 'complete' | 'unknown', json: string | null | undefined,
@@ -97,13 +116,12 @@ async function boundedOperation<T>(operation: (signal: AbortSignal) => MaybeProm
  * Use a store-specific transaction with the business write when the two records share a database.
  */
 export async function executeIdempotentCore<T extends IdempotencyJson>(options: ExecuteIdempotentOptions<T>, defaultToken: () => string): Promise<Readonly<{ value: T; replayed: boolean }>> {
-  const identity = Object.freeze({ scope: options.scope, key: options.key, inputDigest: options.inputDigest });
-  assertIdempotencyIdentity(identity);
+  const identity = snapshotIdempotencyIdentity(options);
   const { signal, store, authorize, execute } = options;
   const newToken = options.newToken ?? defaultToken;
   const clock = options.now ?? Date.now;
   signal?.throwIfAborted();
-  const ttl = options.ttlMs ?? 86_400_000;
+  const ttl = options.ttlMs ?? DEFAULT_IDEMPOTENCY_TTL_MS;
   const timeoutMs = options.timeoutMs ?? 30_000;
   if (!Number.isSafeInteger(ttl) || ttl <= 0 || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2_147_483_647) throw new RangeError('invalid idempotency TTL or timeout');
   if (await boundedOperation(authorize, timeoutMs, signal) !== true) throw new IdempotencyError(403, 'IDEMPOTENCY_FORBIDDEN');
@@ -125,16 +143,12 @@ export async function executeIdempotentCore<T extends IdempotencyJson>(options: 
     signal?.throwIfAborted();
     if (!Number.isSafeInteger(result.expiresAt) || result.expiresAt < 1) throw new IdempotencyError(503, 'IDEMPOTENCY_CORRUPT_RESULT');
     if (currentTime() >= result.expiresAt) throw new IdempotencyError(410, 'IDEMPOTENCY_EXPIRED');
-    let value: T;
-    try { value = decodeResult<T>(result.json); }
-    catch (cause) { throw new IdempotencyError(503, 'IDEMPOTENCY_CORRUPT_RESULT', { cause }); }
+    const value = readReplay<T>(result);
     return Object.freeze({ value, replayed: true });
   }
   if (result.status !== 'claimed') {
     signal?.throwIfAborted();
-    if (result.status === 'expired') throw new IdempotencyError(410, 'IDEMPOTENCY_EXPIRED');
-    if (!['busy', 'conflict', 'unknown'].includes(result.status)) throw new IdempotencyError(503, 'IDEMPOTENCY_CORRUPT_RESULT');
-    throw new IdempotencyError(409, `IDEMPOTENCY_${result.status.toUpperCase()}`);
+    rejectClaim(result);
   }
   try {
     signal?.throwIfAborted();

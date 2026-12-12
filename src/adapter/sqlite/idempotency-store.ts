@@ -1,5 +1,7 @@
-import { canonicalResult, decodeResult } from '../../form/idempotency-codec.ts';
-import { existingClaim } from '../../form/idempotency-core.ts';
+import { canonicalResult } from '../../form/idempotency-codec.ts';
+import {
+  DEFAULT_IDEMPOTENCY_TTL_MS, existingClaim, readReplay, rejectClaim, snapshotIdempotencyIdentity,
+} from '../../form/idempotency-core.ts';
 import { Database } from 'bun:sqlite';
 import { isAsyncFunction } from 'node:util/types';
 import { FormHttpError, type FormContext } from '../../form/boundary.ts';
@@ -142,12 +144,11 @@ export class SqliteIdempotencyStore implements IdempotencyStore {
     now?: () => number;
     newToken?: () => string;
   }>): Readonly<{ value: T; replayed: boolean }> {
-    const identity = Object.freeze({ scope: options.scope, key: options.key, inputDigest: options.inputDigest });
-    assertIdempotencyIdentity(identity);
+    const identity = snapshotIdempotencyIdentity(options);
     const { signal, authorize, execute } = options;
     const clock = options.now ?? Date.now;
     const newToken = options.newToken ?? createIdempotencyKey;
-    const ttl = options.ttlMs ?? 86_400_000;
+    const ttl = options.ttlMs ?? DEFAULT_IDEMPOTENCY_TTL_MS;
     signal?.throwIfAborted();
     if (isDeclaredAsync(execute) || isDeclaredAsync(authorize)) throw new TypeError('executeAtomic callbacks must be synchronous');
     return this.db.transaction(() => {
@@ -163,15 +164,11 @@ export class SqliteIdempotencyStore implements IdempotencyStore {
       const result = this.claimInsideTransaction(claim);
       if (result.status === 'replay') {
         signal?.throwIfAborted();
-        let value: T;
-        try {
-          value = decodeResult<T>(result.json);
-        } catch (cause) { throw new IdempotencyError(503, 'IDEMPOTENCY_CORRUPT_RESULT', { cause }); }
+        const value = readReplay<T>(result);
         signal?.throwIfAborted();
         return Object.freeze({ value, replayed: true });
       }
-      if (result.status === 'expired') throw new IdempotencyError(410, 'IDEMPOTENCY_EXPIRED');
-      if (result.status !== 'claimed') throw new IdempotencyError(409, `IDEMPOTENCY_${result.status.toUpperCase()}`);
+      if (result.status !== 'claimed') rejectClaim(result);
       signal?.throwIfAborted();
       const value = Reflect.apply(execute, options, [this.db]) as T;
       const json = encodeIdempotencyValue(value);
