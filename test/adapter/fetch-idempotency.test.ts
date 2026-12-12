@@ -23,6 +23,41 @@ test('portable store checks cover SQLite, asynchronous adapters and reject broke
   } finally { db.close(); }
 });
 
+test('store verifier stops before claiming when cancelled during hashing', async () => {
+  const controller = new AbortController();
+  const reason = new Error('cancelled during digest');
+  let claims = 0;
+  const store: api.IdempotencyStore = {
+    claim() { claims++; return { status: 'claimed' }; },
+    complete: () => false, markUnknown: () => false,
+  };
+  await expect(verifyIdempotencyStore(store, {
+    signal: controller.signal,
+    digest(input) { controller.abort(reason); return idempotencyDigest(input); },
+  })).rejects.toBe(reason);
+  expect(claims).toBe(0);
+});
+
+test('store verifier releases a stalled completion on abort and never continues after late settlement', async () => {
+  const controller = new AbortController();
+  const reason = new Error('cancelled while waiting for store');
+  const memory = new api.InMemoryIdempotencyStore();
+  const started = Promise.withResolvers<void>();
+  const late = Promise.withResolvers<boolean>();
+  let followUps = 0;
+  const verification = verifyIdempotencyStore({
+    claim: value => memory.claim(value),
+    complete() { started.resolve(); return late.promise; },
+    markUnknown() { followUps++; return false; },
+  }, { signal: controller.signal });
+  await started.promise;
+  controller.abort(reason);
+  try { await expect(verification).rejects.toBe(reason); }
+  finally { late.resolve(false); }
+  await Promise.resolve();
+  expect(followUps).toBe(0);
+});
+
 const origin = 'https://orders.test';
 const action = { path: '/send', label: 'Send', output: {
   type: 'object', additionalProperties: false, required: ['receipt'], properties: { receipt: { type: 'string' } },
