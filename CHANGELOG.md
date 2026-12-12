@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.21.0 — Share canonical verification plans
+
+- Use `defineContractVerification` from the testing entry point to derive stable per-action comparisons, Doctor inputs and native or paired browser selections. The new helper defaults to v6 and any-risk. The existing browser helper retains v3 and its original IDs.
+- Use `init --profile contract --with-verification-plan` to check baselines and native submissions with `verify:fast`. Add `--with-browser` to reuse the plan for browser evidence.
+
 ## 1.20.0 — Preview verification plans
 
 - Run `verify --explain` for a project or workspace to inspect the configured steps, evidence requirements and checkpoint eligibility in JSON or text.

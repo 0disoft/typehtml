@@ -4,6 +4,47 @@ These additive `0.1.0-alpha.8` tools preserve the existing native form handler,
 validation order, 422 HTML errors, and 303 success redirects. They run on Node.js
 22+ and Bun 1.4+; the optional editor extension has its own installation.
 
+## Shared contract verification
+
+```ts
+import { defineContractVerification } from '@0disoft/typehtml/testing';
+import { formContract } from './generated/form-definition.ts';
+
+const plan = defineContractVerification(formContract, {
+  source: 'form.json',
+  baseline: 'baselines/form.json',
+  outDir: 'generated',
+  comparison: { profile: 'v6', failOn: 'any-risk' },
+  generation: { withFetch: true },
+});
+```
+
+Use relative paths with forward slashes. The comparison defaults above
+apply independently. Choose v2 through v6 and `breaking` or `any-risk`.
+Omit `generation` for the default output. If enabling Fetch, also run
+`generate` with `--with-fetch`. The plan describes checks without running
+them or updating baselines.
+
+- `plan.generation`, `plan.comparisons` and `plan.inputs` describe one
+  generation step, one comparison per current action and its Doctor projections.
+  IDs depend on the form and action IDs, so reordering actions preserves links.
+- Use `plan.native(cases)` as the scenarios of a v3 `runFormSubmissionSuite`.
+  Supply each scenario's `id`, `actionId`, initial capture and submission
+  steps. The plan derives the target, submitter, validation mode and response
+  identity. Pass `plan.inputs` to `writeFormSubmissionSuite`.
+- Pass `plan.browser({ scenarios, requiredEngines: ['chromium'] })` to
+  `writeContractPlaywrightEvidence` for a verify/4 config. Supply each
+  scenario's `id`, `actionId` and expected redirect `location`.
+  Each selection must cover every current action. Browser capture IDs
+  remain stable across scenario reordering.
+
+For a runnable example, use `typehtml init ./my-form --profile contract --with-verification-plan`.
+After installing and generating, run `verify:fast` with your package manager.
+It checks generated files and each baseline comparison before exercising the
+handler and Doctor. Add `--with-browser` at creation to share
+`verification.ts` with `verify:browser`. Review the baseline separately
+when deleting an action. The plan enumerates actions in the current contract.
+
 ## Exercise an existing output consumer
 
 Run this optional fixture in the consumer's own test or CI process. Load the
