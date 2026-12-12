@@ -95,6 +95,12 @@ test('verify/5 explains required consumer files and samples and rejects incompat
   if (!project || 'error' in project) throw new Error('missing project plan');
   expect(project.steps.at(-1)).toEqual({ kind: 'output-consumer', comparison: 'send', path: 'report.json',
     samples: ['success'], sources: ['consumer.ts'], checkpointEligible: false });
+  await writeFile(config, JSON.stringify({ ...canonical, format: 'typehtml-verify/5', outputConsumers: [consumer],
+    comparisons: [{ ...canonical.comparisons[0], profile: 'v7' }] }));
+  expect((await explainVerification(config, false)).projects?.[0]).toMatchObject({ steps: [
+    { kind: 'generation' }, { kind: 'comparison', profile: 'v7', format: 'typehtml-form-diff/7', replay: 'strict-with-canonical-multipart' },
+    { kind: 'doctor' }, { kind: 'browser-evidence' }, { kind: 'output-consumer' },
+  ] });
   await writeFile(config, JSON.stringify({ ...canonical, comparisons: [{ ...canonical.comparisons[0], profile: 'v1' }] }));
   const error = run('--config', config, '--explain');
   expect(error.exit).toBe(2);

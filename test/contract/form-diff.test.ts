@@ -13,7 +13,7 @@ test('identical bytes preserve every comparison profile after declaration valida
     const before = join(directory, 'before.json');
     const after = join(directory, 'after.json');
     await writeFile(before, JSON.stringify(base));
-    const profiles = ['v1', 'v2', 'v3', 'v4', 'v5'] as const;
+    const profiles = ['v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'v7'] as const;
     for (const profile of profiles) {
       await writeFile(after, JSON.stringify(base, null, 2));
       const differentBytes = await compareFormFiles(before, after, profile);

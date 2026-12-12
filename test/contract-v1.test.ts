@@ -643,6 +643,25 @@ test('verify/4 reuses strict profiles and drops replay results on baseline chang
     await check(1, []);
     await writeFile(baseline, JSON.stringify(contract.definition));
     await check(0, ['action-1', 'action-2']);
+
+    const upload = { ...contract.definition, multipart: {}, uploads: { attachment: {} } };
+    await writeFile(join(root, 'upload-before.json'), JSON.stringify(upload));
+    const candidate = join(root, 'upload-after.json');
+    await writeFile(candidate, JSON.stringify(upload));
+    config.comparisons.push({ id: 'attachment', profile: 'v7', before: 'upload-before.json', after: 'upload-after.json',
+      actionId: 'save', failOn: 'breaking' });
+    await writeFile(verify, JSON.stringify(config));
+    await check(0, []);
+    await check(0, ['action-1', 'action-2', 'attachment']);
+    await writeFile(candidate, JSON.stringify({ ...upload, actions: { ...upload.actions,
+      save: { ...upload.actions.save, validation: { requiredUploads: ['attachment'] } } } }));
+    await check(1, ['action-1', 'action-2']);
+    const rejected = await verifyProject(verify);
+    expect(rejected.steps.find(step => step.id === 'attachment')).toMatchObject({
+      exitCode: 1, result: { format: 'typehtml-form-diff/7', changes: [
+        { wireEffect: 'breaking', transportWitness: { after: { code: 'REQUIRED' } } },
+      ] },
+    });
   } finally { await rm(root, { recursive: true, force: true }); }
 }, 60000);
 
