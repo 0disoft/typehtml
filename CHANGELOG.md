@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.25.0 — Replay canonical multipart submissions
+
+- Opt into `compare --format v7` or select v7 in verify/4 and verify/5. Check action-specific upload requirements, file counts, byte limits and multipart part budgets using bounded synthetic requests.
+- Confirm a breaking change only when the previous decoder accepts the same bytes rejected for the targeted rule. Unconfirmed replay targets remain unknown. Existing comparison defaults and v1 through v6 scopes are unchanged.
+
 ## 1.24.0 — Require uploads per action
 
 - Set `validation.requiredUploads` and `validation.minFiles` on canonical actions. File names and transport limits remain shared. The selected action validates file counts before application validation.

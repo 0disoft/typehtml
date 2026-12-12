@@ -20,7 +20,7 @@ const plan = defineContractVerification(formContract, {
 ```
 
 Use relative paths with forward slashes. The comparison defaults above
-apply independently. Choose v2 through v6 and `breaking` or `any-risk`.
+apply independently. Choose v2 through v7 and `breaking` or `any-risk`.
 Omit `generation` for the default output. If enabling Fetch, also run
 `generate` with `--with-fetch`. The plan describes checks without running
 them or updating baselines.
@@ -547,6 +547,30 @@ limits, regex declarations and timeouts have no replay evidence in this
 profile. Gates retain their documented meanings and v1 through v5 keep
 their existing behavior.
 
+With `--format v7`, `typehtml-form-diff/7` keeps v6 URL-encoded replay and
+also compares matching canonical multipart actions. For example, compare
+a baseline that accepts drafts without quotes to a new contract that
+requires two quotes on final submission.
+
+```sh
+typehtml compare --before previous.form.json --after current.form.json --action send --format v7 --fail-on breaking
+```
+
+When the old send action accepts zero files and the new one rejects them,
+the change at `/uploads/quotes/files` includes a `transportWitness` with
+`count: 0` and `after.code` set to `MIN_FILES`. Compare the draft action
+separately. The same proof rule applies to newly required files, lower
+upload maxima, multipart file counts, per-file and aggregate file bytes,
+body bytes and part counts. An unrelated failure cannot prove a change.
+For example, a request rejected for exceeding the file count does not
+establish an aggregate byte limit violation.
+
+Replay uses the real multipart parser with a discard store, and the same
+64-request, 256-part and 256 KiB bounds described above. It checks
+declared transport behavior only. An unconfirmed tightening remains
+`unknown` with a replay reason. Use `--fail-on any-risk` to flag those
+cases too. Selecting v7 leaves default CLI and starter profiles unchanged.
+
 The command reads flat, rich or canonical static manifests. Reports exit with code 0 by default, code 1 when the chosen `--fail-on breaking` or `--fail-on any-risk` gate is triggered, and code 2 for invalid arguments or manifests.
 
 ## Check rich native transport contracts
@@ -665,7 +689,7 @@ A plan cannot certify that evidence exists or matches an action.
 Incremental eligibility describes configuration only. Supply both workspace
 flags, declare sharedInputs and runtimeInputs, and use verify/4 or verify/5. Actual reuse
 depends on unchanged tracked inputs, environment and a usable checkpoint.
-Canonical v2, v3, v5 and v6 comparisons can reuse a saved comparison. For v6,
+Canonical v2, v3, v5, v6 and v7 comparisons can reuse a saved comparison. For v6,
 canonical replay is limited to URL-encoded transport. Other profiles retain
 their existing replay scope. The environment key is omitted from the plan.
 
@@ -674,7 +698,7 @@ their existing replay scope. The environment key is omitted from the plan.
 | verify/1 | v2 implicitly |
 | verify/2 | v2, v3, v4 |
 | verify/3 | v2, v3, v4, v5 |
-| verify/4 and verify/5 | v2, v3, v4, v5, v6 |
+| verify/4 and verify/5 | v2, v3, v4, v5, v6, v7 |
 
 Standalone `compare` defaults to v1. Verification defaults to v2.
 
@@ -807,6 +831,7 @@ codes follow the verify/2 rules.
 
 In a `typehtml-verify/4` or `typehtml-verify/5` comparison step, set
 `"profile": "v6"` and the canonical `"actionId"` to enable keyed replay.
+Use `"profile": "v7"` to include canonical multipart replay.
 With `"failOn": "breaking"`, a proven rejection fails that step with exit 1.
 The JSON report contains the witness or the reason it could not be established.
 
@@ -1117,7 +1142,7 @@ Keep secrets out of the environment key.
 
 The first successful run writes a checkpoint. Later runs always read the
 current manifests and verify generation and provenance links. A comparison
-is reused only with the same action semantics on both sides. For v5 and v6
+is reused only with the same action semantics on both sides. For v5, v6 and v7
 the source bytes must also match, along with the selected action, profile,
 replay algorithm and its limits. The v4 comparison profile always runs.
 
