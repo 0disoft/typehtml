@@ -26,13 +26,17 @@ export function createMultipartProbe(api, contract, origin, token) {
       },
     };
     const action = api.bindContractAction(contract, 'submit', { inferUploads: true, validateDecoded: value => ({ value }) });
+    const draft = api.bindContractAction(contract, 'draft', { inferUploads: true, validateDecoded: value => ({ value }) });
     const route = api.createContractFormRouter(contract, {
       allowedOrigins: [origin],
       authenticate: () => mode === 'unauthenticated' ? null : { session: 'fixture' },
       csrfToken: () => token,
       uploadStore,
       onError(error) { state.originalStorageCause = error instanceof api.UploadStorageError && error.cause === storeFailure; },
-    }, prepare => ({ submit: prepare(action, {
+    }, prepare => ({ draft: prepare(draft, {
+      authorize: () => true, execute: () => ({ receipt: 'draft' }), project: value => value,
+      success: () => ({ location: '/done/draft' }),
+    }), submit: prepare(action, {
       authorize: () => mode !== 'forbidden',
       async execute({ input }) {
         [saved] = input.quotes;
@@ -46,7 +50,9 @@ export function createMultipartProbe(api, contract, origin, token) {
     const part = (name, value, filename) => `--${boundary}\r\nContent-Disposition: form-data; name="${name}"` +
       (filename === undefined ? '' : `; filename="${filename}"\r\nContent-Type: text/plain`) + `\r\n\r\n${value}\r\n`;
     const firstFile = part('quotes', '', 'quote.txt').slice(0, -2);
-    const chunks = [
+    const chunks = mode === 'draft' || mode === 'missing' ? [
+      part('_bc_csrf', token) + part('_bc_action', mode === 'draft' ? 'draft' : 'submit') + `--${boundary}--\r\n`,
+    ] : [
       part('_bc_action', mode === 'selector' ? 'unknown' : 'submit') +
         part('_bc_csrf', mode === 'csrf' ? 'wrong' : token).slice(0, -1),
       '\n' + firstFile + '1',

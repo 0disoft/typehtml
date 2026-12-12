@@ -71,6 +71,8 @@ const cases = [
 ];
 const multipartCases = [
   ['success', 303, null, 1],
+  ['draft', 303, null, 0],
+  ['missing', 422, null, 0],
   ['size', 413, 'FILE_TOO_LARGE', 1],
   ['count', 413, 'TOO_MANY_FILES', 1],
   ['cancel', 400, 'BODY_READ_ABORTED', 1],
@@ -138,7 +140,7 @@ try {
     assert.equal(result.released, true, mode);
     assert.equal(result.bytes, mode === 'success' ? '12345678' : null, mode);
     assert.equal(result.canReadAfterResponse, mode === 'success' ? false : null, mode);
-    assert.equal(result.location, mode === 'success' ? '/done/attachment' : null, mode);
+    assert.equal(result.location, mode === 'success' ? '/done/attachment' : mode === 'draft' ? '/done/draft' : null, mode);
     assert.equal(result.originalStorageCause, mode === 'storage' ? true : null, mode);
     if (code !== null) assert.ok(result.response.includes(code), mode + ': ' + result.response);
     if (mode === 'cancel' || mode === 'timeout') assert.equal(result.cancelled, true, mode);

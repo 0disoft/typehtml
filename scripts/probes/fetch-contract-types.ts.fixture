@@ -23,6 +23,7 @@ bindContractAction(contract, 'save', {
 
 const multipart = await uploadContract;
 export type QuoteInputRequiresValidation = Assert<Equal<DecodedContractInput<typeof multipart, 'submit'>, unknown>>;
+export type DraftFiles = Assert<Equal<DecodedContractInputWithUploads<typeof multipart, 'draft'>['quotes'], readonly UploadedFile[]>>;
 type QuoteInput = DecodedContractInputWithUploads<typeof multipart, 'submit'>;
 export type QuoteFiles = Assert<Equal<QuoteInput['quotes'], readonly [UploadedFile, ...UploadedFile[]]>>;
 bindContractAction(multipart, 'submit', {
@@ -50,9 +51,14 @@ export function makeUploadRoute(uploadStore: TemporaryUploadStore) {
       return { issues: [{ message: 'Expected quote files', path: ['quotes'] }] };
     },
   });
+  const draft = bindContractAction(multipart, 'draft', { inferUploads: true,
+    validateDecoded(input) { return { value: { receipt: input.quotes[0]?.name ?? 'draft' } }; },
+  });
   return createContractFormRouter(multipart, {
     allowedOrigins: ['https://fetch-contract.test'], authenticate: () => ({}), csrfToken: () => 'fixture', uploadStore,
-  }, prepare => ({ submit: prepare(form, {
+  }, prepare => ({ draft: prepare(draft, {
+    authorize: () => true, execute: ({ input }) => input, project: value => value, success: () => ({ location: '/draft' }),
+  }), submit: prepare(form, {
     authorize: () => true,
     execute: async ({ input }) => ({ receipt: await new Response(input.quotes[0]?.stream()).text() }),
     project: value => value,
