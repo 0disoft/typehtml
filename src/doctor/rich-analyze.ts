@@ -2,7 +2,7 @@ import { getActiveTransportRows, resolveTransportField, type NormalizedTransport
 import { getRichFormTransport, type RichFormCheck } from '../form/wire-manifest.ts';
 import { collectionFieldName } from '../form/collections.ts';
 import type { ScalarFormField } from '../form/fields.ts';
-import { UPLOAD_LIMITS } from '../form/uploads.ts';
+import { uploadCountBounds } from '../form/uploads.ts';
 import { collectRichFormControls, type RichCollectionResult, type RichFieldFact } from './rich-controls.ts';
 import type { ControlFact, FormFact } from './html.ts';
 import { diagnosticError, diagnosticUnknown, type AnalysisStatus, type Diagnostic, type Severity, type SourceLocation } from './types.ts';
@@ -95,7 +95,7 @@ export function analyzeRichForm(options: Readonly<{
         emit('defect', 'wire-kind-mismatch', name, `Native text values cannot be decoded by upload slot ${JSON.stringify(name)}.`,
           'Use an input type="file" for this upload slot.', location, schemaPath);
       } else {
-        const maximum = upload.maxFiles ?? (upload.multiple ? UPLOAD_LIMITS.defaultMultipleCount : 1);
+        const maximum = uploadCountBounds(upload).max;
         if (!upload.multiple && fact.maximum === null || fact.maximum !== null && fact.maximum > maximum) {
           emit('defect', 'upload-cardinality-mismatch', name, `Native file controls can exceed the ${maximum}-file declaration for ${JSON.stringify(name)}.`,
             'Align native multiple controls and the declared upload cardinality.', location, schemaPath);
@@ -132,7 +132,7 @@ export function analyzeRichForm(options: Readonly<{
     if (field !== null && options.redactedValues !== true) checkChoices(field, fact, schemaPath);
   }
   for (const [name, upload] of Object.entries(check.uploads)) {
-    const minimum = Math.max(upload.required ? 1 : 0, upload.minFiles ?? 0);
+    const minimum = uploadCountBounds(upload).min;
     if (minimum === 0) continue;
     const fact = collection.fields.get(name);
     if (fact !== undefined && fact.minimum >= minimum) continue;

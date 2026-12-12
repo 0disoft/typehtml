@@ -7,6 +7,7 @@ import type { InferSchema } from './definition.ts';
 import { defineNativeFormView, type NativeFormViewOptions } from './native-view.ts';
 import { bindTypedSchemaForm, type DefinedSchemaForm } from './schema-definition.ts';
 import type { AnyStandardSchema, StandardSchemaV1 } from './standard-schema.ts';
+import { uploadCountBounds } from './uploads.ts';
 import type { ObjectSchema } from '../contract/types.ts';
 
 type ActionKey<D extends FormContractDefinition> = Extract<keyof D['actions'], string>;
@@ -63,7 +64,13 @@ export function bindContractAction<const D extends FormContractDefinition, K ext
       validateDecoded(value as DecodedInput<D, K, Files>, options),
     } };
   const form = bindTypedSchemaForm(wire, { input: input === undefined ? unavailableDecodedInput : input, output: schema, validationTimeoutMs });
-  registerBoundAction(form, { formId, actionId, contractSha256, primary: actionId === contract.definition.primaryActionId,
+  const primary = actionId === contract.definition.primaryActionId;
+  // A native required attribute applies to every submitter that runs browser validation.
+  const validating = primary && wire.definition.uploads !== undefined
+    ? Object.values(contract.actions).filter(action => !action.declaration.formNoValidate) : [];
+  registerBoundAction(form, { formId, actionId, contractSha256, primary,
+    ...(validating.length === 0 ? {} : { nativeUploadRequired: (name: string) =>
+      validating.every(action => uploadCountBounds(action.wire.definition.uploads![name]!).min > 0) }),
     multiple: Object.keys(contract.actions).length > 1, formNoValidate: declaration.formNoValidate === true,
     allowsAction: ({ id, path }) => Object.hasOwn(contract.actions, id) && contract.actions[id]!.wire.path === path,
   }, decoded);

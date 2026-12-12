@@ -6,6 +6,7 @@ export interface BoundActionIdentity extends FormActionIdentity {
   readonly primary: boolean;
   readonly multiple: boolean;
   readonly formNoValidate: boolean;
+  readonly nativeUploadRequired?: (name: string) => boolean;
   readonly allowsAction: (target: Pick<DefinedSchemaForm, 'id' | 'path'>) => boolean;
 }
 
