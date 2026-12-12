@@ -43,4 +43,16 @@ assert.equal(change.path, '/collections/items/fields/description');
 assert.equal(change.transportWitness.before, 'accepted');
 assert.equal(change.transportWitness.after.code, 'REQUIRED');
 assert.match(change.transportWitness.bodySha256, /^[a-f0-9]{64}$/);
+const uploads = { ...before, multipart: {}, uploads: { quotes: { multiple: true } } };
+await writeFile('replay-before.json', JSON.stringify(uploads));
+await writeFile('replay-after.json', JSON.stringify({ ...uploads, actions: { ...uploads.actions,
+  send: { ...before.actions.send, validation: { minFiles: { quotes: 2 } } } } }));
+assert.equal(compare('v6', 'send', 0).status, 'unknown');
+assert.equal(compare('v7', 'draft', 0).status, 'compatible');
+const files = compare('v7', 'send', 1);
+assert.equal(files.format, 'typehtml-form-diff/7');
+assert.equal(files.status, 'breaking');
+assert.equal(files.changes[0].path, '/uploads/quotes/files');
+assert.equal(files.changes[0].transportWitness.after.code, 'MIN_FILES');
+assert.match(files.changes[0].transportWitness.contentType, /^multipart\/form-data;/);
 console.log(JSON.stringify({ passed: true }));

@@ -106,9 +106,9 @@ async function consumer(directory: string, manager: 'npm' | 'bun'): Promise<void
   const keyedCompareProbe = 'canonical-comparison-v6.mjs';
   await copyFile(join(root, 'scripts/probes', keyedCompareProbe), join(directory, keyedCompareProbe));
   for (const [runtime, executable] of [['node', node], ['bun', bun]] as const) {
-    const result = JSON.parse(await run(`${manager}/${runtime} canonical v6 CLI comparison`, [executable!, keyedCompareProbe], directory));
-    expect(result.passed === true, 'installed v6 comparison did not confirm the selected action rejection');
-    checks.push(`${manager}/${runtime}: canonical v6 row member witness, draft compatibility and unchanged v5 gate`);
+    const result = JSON.parse(await run(`${manager}/${runtime} canonical v6/v7 CLI comparison`, [executable!, keyedCompareProbe], directory));
+    expect(result.passed === true, 'installed v6/v7 comparison did not confirm the selected action rejection');
+    checks.push(`${manager}/${runtime}: canonical v6 row and v7 multipart witnesses, draft compatibility and legacy gates`);
   }
   await writeFile(join(directory, 'rich-form.mjs'), await readFile(join(root, 'scripts/probes/rich-form.mjs'), 'utf8'));
   for (const [runtime, executable] of [['node', node], ['bun', bun]] as const) {
