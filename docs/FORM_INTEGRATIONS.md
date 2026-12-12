@@ -106,6 +106,51 @@ the bound handler or `validateSchemaFormInput`, under the same validation
 timeout and cancellation rules. Use `SchemaFormInput<typeof save>` for the
 result after the callback's transformation, which the action receives.
 
+## Infer files in a decoded validator
+
+For a canonical contract with literal upload declarations, import
+`DecodedContractInputWithUploads` from `@0disoft/typehtml` or
+`@0disoft/typehtml/fetch`. The same type is inferred in the callback
+when you set `inferUploads: true`.
+
+```ts
+import { bindContractAction, defineFormContract, type DecodedContractInputWithUploads } from '@0disoft/typehtml';
+
+const purchase = defineFormContract({
+  format: 'typehtml-form/2', formId: 'purchase', primaryActionId: 'submit',
+  actions: { submit: { path: '/purchase', label: 'Submit', output: {
+    type: 'object', additionalProperties: false, required: ['receipt'],
+    properties: { receipt: { type: 'string' } },
+  } } },
+  fields: { 'order.title': { type: 'string', required: true } },
+  uploads: { 'order.quotes': { multiple: true, minFiles: 2 }, cover: {} },
+  multipart: {},
+});
+type Purchase = DecodedContractInputWithUploads<typeof purchase, 'submit'>;
+const submit = bindContractAction(purchase, 'submit', {
+  inferUploads: true,
+  validateDecoded(input) {
+    const title = input.order.title.trim();
+    if (!title) return { issues: [{ path: ['order', 'title'], message: 'Enter a title' }] };
+    return { value: { title, quotes: input.order.quotes, cover: input.cover } };
+  },
+});
+```
+
+The first two entries of `quotes` are guaranteed even with
+`noUncheckedIndexedAccess`. Required single files and single files with
+`minFiles: 1` are present. An optional single file can be absent. Multiple
+fields always produce readonly arrays, with at least one entry when required.
+The type models minimum counts and leaves maximum enforcement to the decoder.
+Dotted file names share nested objects with ordinary fields. Action-specific
+field and row requirements still apply.
+
+Widened upload maps, dynamic cardinality and indexed paths fall back to
+`unknown`. Without the option, the callback and `DecodedContractInput`
+keep their existing behavior. Use the option only with `validateDecoded`.
+The [upload lifetime rules](UPLOADS.md) still apply. Read or persist files
+during the authorized operation and finish before the response.
+
 ## Declare validation for each action
 
 Keep a field optional in the shared declaration when one action may submit

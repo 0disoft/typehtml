@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.23.0 — Infer uploaded files in canonical forms
+
+- Import `DecodedContractInputWithUploads` from the default or Fetch entry point to infer optional and required files, nested fields and minimum-length readonly file lists.
+- Set `inferUploads: true` alongside `validateDecoded` in `bindContractAction`. Existing decoded input types and callbacks retain their defaults. File storage, decoding and stream lifetimes are unchanged.
+
 ## 1.22.0 — Incremental verification for output consumers and replay
 
 - Reuse successful verify/5 consumer checks after confirming both action contracts, required samples, evidence bytes and tracked sources. Report hits in workspace JSON and text.
