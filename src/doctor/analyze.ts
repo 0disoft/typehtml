@@ -219,6 +219,29 @@ class DocumentParseCache {
   }
 }
 
+function analyzeSnapshot(loaded: LoadedDoctorConfig, snapshot: DocumentSnapshot, state: AnalysisState, documentIndex: number) {
+  const { document } = snapshot;
+  state.documents += 1;
+  state.forms += snapshot.parsed.forms.length;
+  for (const [bindingIndex, binding] of document.bindings.entries()) {
+    if (state.budget.exhausted) break;
+    state.collector.scope(binding.required, 'binding', targetPath(document.path, binding));
+    state.bindings += 1;
+    analyzeSelectedBinding(loaded, snapshot, binding, state, documentIndex, bindingIndex);
+  }
+}
+
+/** Editor-only input. No evidence collector, verification cache or report escapes this path. */
+export function previewDoctorDocument(loaded: LoadedDoctorConfig, document: DoctorDocumentConfig, html: string) {
+  const parsed = parseHtmlDocument(html, document.documentUrl, document.path);
+  const state: AnalysisState = {
+    collector: makeCollector(loaded), budget: new AnalysisBudget({}), submissions: [], executionErrors: [],
+    totalBytes: 0, documents: 0, forms: 0, bindings: 0, paths: 0,
+  };
+  analyzeSnapshot(loaded, { document, parsed, artifactHash: 'editor-preview' }, state, 0);
+  return { parsed, findings: state.collector.findings, incomplete: state.budget.exhausted || state.collector.truncated() };
+}
+
 async function analyzeLoaded(
   loaded: LoadedDoctorConfig, limits: Partial<AnalysisLimits>, cache: DocumentParseCache | undefined, extended: boolean, onInput?: InputDigestSink,
   bindings = cache?.bindings,
@@ -247,14 +270,7 @@ async function analyzeLoaded(
         if (!('error' in source)) bindings?.document(source.requestedPath, true);
         continue;
       }
-      state.documents += 1;
-      state.forms += snapshot.parsed.forms.length;
-      for (const [bindingIndex, binding] of document.bindings.entries()) {
-        if (state.budget.exhausted) break;
-        state.collector.scope(binding.required, 'binding', targetPath(document.path, binding));
-        state.bindings += 1;
-        analyzeSelectedBinding(loaded, snapshot, binding, state, start + index, bindingIndex);
-      }
+      analyzeSnapshot(loaded, snapshot, state, start + index);
       if (bindings !== undefined && !('error' in source)) bindings.document(source.requestedPath, bindings.reused > reused);
     }
   }

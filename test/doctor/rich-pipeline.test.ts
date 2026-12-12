@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -40,6 +41,64 @@ const form = (body: string, encoding = '') => `<form id="f" action="/send" metho
 const row = (index: number, key: string) => `<input type="hidden" name="items[${index}].rowId" value="${key}"><input type="hidden" name="items[${index}].quantity" value="1">`;
 
 describe('rich Doctor generation and analysis pipeline', () => {
+  test('live HTML isolates versions and offers source definitions and versioned edits', async () => {
+    const saved = form('<input name="title"><input type="file" name="attachment">', 'enctype="multipart/form-data"');
+    const run = await fixture({ id: 'rich.send', path: '/send', fields: { title: { type: 'string' } },
+      uploads: { attachment: { required: true } }, multipart: {} }, saved);
+    try {
+      const uri = pathToFileURL(join(run.directory, 'index.html')).href;
+      const text = form('😀<input name="titlle"><input type="file" name="attachment">');
+      const change = (version: number, value: string) => ({ method: 'textDocument/didChange',
+        params: { textDocument: { uri, version }, contentChanges: [{ text: value }] } });
+      const request = (id: number, character: number, method = 'codeAction') => {
+        const position = { line: 0, character };
+        return { id, method: 'textDocument/' + method, params: { textDocument: { uri }, position, range: { start: position, end: position } } };
+      };
+      const output: Uint8Array[] = [];
+      async function* input() {
+        for (const message of [
+          { method: 'initialize', id: 1, params: { initializationOptions: { liveHtml: true } } }, { method: 'initialized' },
+          { method: 'textDocument/didOpen', params: { textDocument: { uri, version: 1, text: saved } } },
+          change(3, text), change(2, saved), request(2, text.indexOf('titlle')), request(3, 1),
+          change(4, saved), request(4, saved.indexOf('title'), 'definition'),
+          { method: 'textDocument/didSave', params: { textDocument: { uri } } }, change(3, text),
+          request(5, saved.indexOf('title'), 'definition'),
+          change(5, text.replace('titlle','title').replace('</form>', '<input name="titlle"></form>')),
+          request(7, text.replace('titlle','title').replace('</form>', '<input name="titlle"></form>').indexOf('titlle')),
+          change(7, text), { method: 'textDocument/didClose', params: { textDocument: { uri } } },
+          change(6, text), { method: 'shutdown', id: 6 }, { method: 'exit' },
+        ]) {
+          const body = Buffer.from(JSON.stringify({ jsonrpc: '2.0', ...message }));
+          yield Buffer.concat([Buffer.from('Content-Length: ' + body.length + '\r\n\r\n'), body]);
+        }
+      }
+      await runDoctorLanguageServer(run.configPath, input(), { write(chunk, done) { output.push(chunk); done(); } });
+      async function* chunks() { yield* output; }
+      const messages = [];
+      for await (const packet of readLspFrames(chunks())) messages.push(JSON.parse(packet.toString()));
+      const replies = new Map(messages.filter(m => m.id !== undefined).map(m => [m.id, m.result]));
+      const reply = (id: number) => replies.get(id);
+      expect(reply(1).capabilities.textDocumentSync.change).toBe(1);
+      const events = messages.filter(m => m.params?.uri === uri).map(m => m.params);
+      expect(events.filter(e => e.version === 3)).toHaveLength(1);
+      expect(events.some(e => e.version === 2 || e.version === 6)).toBe(false);
+      expect(events.find(e => e.version === 3).diagnostics.some((d: { data: { preview: boolean }; message: string }) =>
+        d.data.preview && d.message.includes('titlle'))).toBe(true);
+      expect(events.at(-1).version).toBeUndefined();
+      expect(events.at(-1).diagnostics).toEqual(events[0].diagnostics);
+      const edit = reply(2)[0].edit.documentChanges[0];
+      expect(edit.textDocument).toEqual({ uri, version: 3 });
+      expect(edit.edits[0].newText).toBe('name="title"');
+      expect(edit.edits[0].range.start.character).toBe(text.indexOf('name="titlle"'));
+      expect(reply(3)[0].edit.documentChanges[0].edits[0].newText).toBe(' enctype="multipart/form-data"');
+      expect(reply(4).uri).toBe(pathToFileURL(run.sourcePath).href);
+      expect(reply(4).range.start.character).toBe((await readFile(run.sourcePath, 'utf8')).indexOf('"title"'));
+      expect(reply(5)).toEqual(reply(4));
+      expect(reply(7)).toEqual([]);
+      expect(await readFile(join(run.directory, 'index.html'), 'utf8')).toBe(saved);
+    } finally { await run.dispose(); }
+  });
+
   test('a reusable analysis matches cold reports across HTML edits and resource budgets', async () => {
     const run = await fixture({ id: 'rich.send', path: '/send', fields: { name: { type: 'string', required: true } } }, form('<input name="name">'));
     try {
