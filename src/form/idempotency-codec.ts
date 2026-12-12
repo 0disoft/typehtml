@@ -1,7 +1,18 @@
 export type IdempotencyJson = null | boolean | number | string | readonly IdempotencyJson[] | { readonly [key: string]: IdempotencyJson };
 
-const utf8 = new TextEncoder();
 const maxBytes = 65_536;
+
+// JSON.stringify escapes lone surrogates. Count UTF-8 bytes without allocating an encoded copy.
+function jsonStringBytes(encoded: string): number {
+  let bytes = encoded.length;
+  for (let i = 0; i < encoded.length; i++) {
+    const point = encoded.codePointAt(i)!;
+    if (point <= 0x7f) continue;
+    bytes += point <= 0x7ff ? 1 : 2;
+    if (point > 0xffff) i++; // Four bytes for the two UTF-16 units already counted.
+  }
+  return bytes;
+}
 
 /** Bounded canonical JSON; rejects lossy values, accessors and cycles before running any business effect. */
 export function encodeIdempotencyValue(value: unknown): string {
@@ -9,8 +20,8 @@ export function encodeIdempotencyValue(value: unknown): string {
   const parts: string[] = [];
   let remainingBytes = maxBytes;
   let nodes = 0;
-  const append = (part: string): void => {
-    const bytes = utf8.encode(part).byteLength;
+  // All tokens except quoted strings are ASCII.
+  const append = (part: string, bytes = part.length): void => {
     if (bytes > remainingBytes) throw new RangeError('idempotency JSON exceeds 64 KiB');
     remainingBytes -= bytes;
     parts.push(part);
@@ -18,7 +29,8 @@ export function encodeIdempotencyValue(value: unknown): string {
   const string = (item: string): void => {
     // JSON encoding cannot use fewer bytes than UTF-16 units, so reject huge keys before stringify.
     if (item.length > remainingBytes) throw new RangeError('idempotency JSON exceeds 64 KiB');
-    append(JSON.stringify(item));
+    const encoded = JSON.stringify(item);
+    append(encoded, jsonStringBytes(encoded));
   };
   const visit = (item: unknown, depth: number): void => {
     if (++nodes > 10_000 || depth > 32) throw new RangeError('idempotency JSON is too complex');
