@@ -81,6 +81,40 @@ describe('durable generic SQLite idempotency', () => {
     finally { b.close(); }
   });
 
+  it('replays a committed receipt after losing only the completion acknowledgement', async () => {
+    const file = await filename();
+    const writer = new SqliteIdempotencyStore(file);
+    const lost = new Error('connection closed after commit');
+    let effects = 0;
+    const options = {
+      scope: claim.scope, key: claim.key, inputDigest: claim.inputDigest, now: () => 100, ttlMs: 100,
+      authorize: () => true, execute: () => ({ receipt: ++effects }),
+    };
+    try {
+      await expect(executeIdempotent({ ...options, store: {
+        claim: writer.claim.bind(writer),
+        async complete(...args) {
+          if (!writer.complete(...args)) throw new Error('receipt was not committed');
+          throw lost;
+        },
+        markUnknown: writer.markUnknown.bind(writer),
+      } })).rejects.toBe(lost);
+      expect(effects).toBe(1);
+    } finally { writer.close(); }
+
+    const reader = new SqliteIdempotencyStore(file);
+    try {
+      expect(reader.claim({ ...claim, now: 199, expiresAt: 299 })).toEqual({
+        status: 'replay', json: '{"receipt":1}', expiresAt: 200,
+      });
+      expect(await executeIdempotent({ ...options, store: reader, now: () => 199 }))
+        .toEqual({ replayed: true, value: { receipt: 1 } });
+      await expect(executeIdempotent({ ...options, store: reader, now: () => 200 }))
+        .rejects.toMatchObject({ code: 'IDEMPOTENCY_EXPIRED' });
+      expect(effects).toBe(1);
+    } finally { reader.close(); }
+  });
+
   it('rejects ill-formed UTF-16 scopes before SQLite replaces them with one UTF-8 identity', () => {
     const store = new SqliteIdempotencyStore(':memory:');
     try {
