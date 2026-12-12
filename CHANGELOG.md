@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.20.0 — Preview verification plans
+
+- Run `verify --explain` for a project or workspace to inspect the configured steps, evidence requirements and checkpoint eligibility in JSON or text.
+- Share comparison profile definitions across the CLI, verification config parser, comparison engine and checkpoint checks. Existing comparison defaults, report formats and gates are preserved.
+
 ## 1.19.0 — Stream uploads in Fetch runtimes
 
 - Pass a private `TemporaryUploadStore` to the Fetch canonical router to accept multipart submissions with the same streaming limits and request cleanup as Node and Bun.

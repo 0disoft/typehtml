@@ -601,6 +601,42 @@ Each tuple requires verified capture metadata and verified native action coverag
 
 Existing configs keep their default JSON, text, and SARIF output. Use `--watch --format json-v2` to update the report when selected files change, including the linked metadata. Library consumers can call `runDoctorEvidence` or `watchDoctorEvidence` from `@0disoft/typehtml/doctor`.
 
+## Preview a verification plan
+
+```sh
+typehtml verify --config verify.json --explain --format text
+typehtml verify --workspace verify.workspace.json --explain
+typehtml verify --explain --workspace verify.workspace.json --incremental .typehtml/cache.json --environment ci-image-v1
+```
+
+Use this before generating files or capturing pages. The planner reads the
+workspace and project configuration files, validates their structure and
+resolves project roots. It lists the ordered checks, effective defaults,
+comparison gates, Doctor states, contract links and required evidence.
+It leaves generation, input existence checks and checkpoint I/O to a normal
+verification run. Run the same command without `--explain` to enforce the gates.
+
+The default JSON format is `typehtml-verify-plan/1`. Exit 0 means the plan was
+created. Invalid arguments or configuration return exit 2. Workspace plans
+include errors by project so you can still inspect valid projects.
+A plan cannot certify that evidence exists or matches an action.
+
+Incremental eligibility describes configuration only. Supply both workspace
+flags, declare sharedInputs and runtimeInputs, and use verify/4. Actual reuse
+depends on unchanged tracked inputs, environment and a usable checkpoint.
+Only canonical v2 and v3 comparisons can reuse a saved comparison. For v6,
+canonical replay is limited to URL-encoded transport. Other profiles retain
+their existing replay scope. The environment key is omitted from the plan.
+
+| Verify configuration | Comparison profiles |
+| --- | --- |
+| verify/1 | v2 implicitly |
+| verify/2 | v2, v3, v4 |
+| verify/3 | v2, v3, v4, v5 |
+| verify/4 and verify/5 | v2, v3, v4, v5, v6 |
+
+Standalone `compare` defaults to v1. Verification defaults to v2.
+
 ## Verify generated files, manifests, and captures in CI
 
 ```sh
