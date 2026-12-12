@@ -1,3 +1,4 @@
+import {verifyChoices} from './choice-feedback.mjs';
 import assert from 'node:assert/strict';
 import {execFileSync, spawnSync} from 'node:child_process';
 import {createServer} from 'node:http';
@@ -284,9 +285,9 @@ async function verifyNativeRows(browser, origin, layout) {
     const rejected=page.waitForResponse(reply=>reply.url()===origin+preview.path);
     await button.click();
     assert.equal((await rejected).status(),422);
-    assert.equal(await page.locator('[data-layout="custom"]').count(),layout==='custom'?1:0);
     const restored=page.locator(`[id="${stableId}"]`);
     await page.locator(`[id="${stableId}"]:focus`).waitFor();
+    assert.equal(await page.locator('[data-layout="custom"]').count(),layout==='custom'?1:0);
     assert.equal(await restored.getAttribute('name'),'items[1].quantity');
     assert.equal(await restored.inputValue(),'invalid');
     assert.equal(await page.getByRole('link',{name:'Fix the row quantity'}).getAttribute('href'),`#${stableId}`);
@@ -499,6 +500,7 @@ async function verifyStructuredSubmission(browser, origin, engine) {
         await page.waitForFunction(()=>document.activeElement?.matches('[data-recovery-scope] [data-typehtml-error-summary]'));
         assert.equal(await summary.locator('[data-error-field]').getAttribute('href'),'#structured-name');
         assert.equal(await name.getAttribute('aria-invalid'),'true');
+        assert.equal(await summary.getAttribute('data-colors'),'red,blue');
         assert.equal(await page.getByRole('checkbox',{name:'Red'}).isChecked(),true);
         assert.equal(await page.getByRole('checkbox',{name:'Blue'}).isChecked(),true);
         assert.deepEqual(new Set((await summary.getAttribute('data-restored-fields')).split(' ')),
@@ -743,6 +745,7 @@ try {
   await verifyStructuredSubmission(browser, origin, engine);
   for(const framework of ['react','svelte']) {
     checks.push(await verifyActionRowValidation(browser, origin, framework));
+    checks.push(await verifyChoices(browser,origin,framework));
     const native=await browser.newPage({javaScriptEnabled:false});
     await native.goto(`${origin}/${framework}?state=initial`);
     assert.equal(await native.getByRole('textbox',{name:'Display name'}).inputValue(),'Ada');

@@ -84,6 +84,7 @@ async function main(): Promise<void> {
     await writeFile(join(fixture, 'ReactApp.mjs'), REACT_APP);
     await writeFile(join(fixture, 'react-client.mjs'), REACT_CLIENT);
     const { compile } = await import(pathToFileURL(join(fixture, 'node_modules/svelte/compiler/index.js')).href);
+    await copyFile(join(root, 'scripts/probes/choice-feedback.mjs'), join(fixture, 'choice-feedback.mjs'));
     await copyFile(join(root, 'scripts/probes/browser-hydration.mjs'), join(fixture, 'probe.mjs'));
     for (const mode of ['development', 'production']) {
       for (const generate of ['server', 'client'] as const) {
@@ -131,7 +132,7 @@ export function applyUncontrolled(form, values) {
 const REACT_APP = String.raw`
 import React from 'react';
 import {flushSync} from 'react-dom';
-import {createReactSubmissionHook,submitFormWithFeedback,toReactFieldProps} from '@0disoft/typehtml/adapters/react';
+import {createReactSubmissionHook,feedbackValuePatch,submitFormWithFeedback,toReactFieldProps} from '@0disoft/typehtml/adapters/react';
 import {createContractActionResolver} from '@0disoft/typehtml/browser';
 import {applyUncontrolled,prepareControlledName} from './apply-recovery.mjs';
 const useSubmission=createReactSubmissionHook(React);
@@ -148,7 +149,7 @@ export function App({markup,structured=false,canonical}) {
     React.createElement('label',null,'React props field',React.createElement('input',toReactFieldProps({name:'react-props',value:'Ada',maxlength:80}))),
     structured&&React.createElement('form',null,React.createElement('section',{'data-typehtml-error-summary':'',tabIndex:-1},'Other form')),
     React.createElement('div',{ref:scope,'data-recovery-scope':''},
-      invalid&&React.createElement('section',{'data-typehtml-error-summary':'','data-restored-fields':Object.keys(invalid.plan.values).join(' '),tabIndex:-1,role:'alert'},
+      invalid&&React.createElement('section',{'data-typehtml-error-summary':'','data-colors':invalid.patch.colors?.join(','),'data-restored-fields':Object.keys(invalid.plan.values).join(' '),tabIndex:-1,role:'alert'},
         invalid.plan.summary.items.map(({field,message,targetId},index)=>targetId===null?React.createElement('p',{key:index},message)
           :React.createElement('a',{key:index,href:'#'+encodeURIComponent(targetId),'data-error-field':field},message))),
       owned&&React.createElement('input',{id:'structured-name',name:'name',form:owned.formId,value:name,required:true,
@@ -156,14 +157,14 @@ export function App({markup,structured=false,canonical}) {
       React.createElement('div',{dangerouslySetInnerHTML:{__html:owned?.markup??markup},onSubmit:e=>{
       if(structured){
         const sent=submitFormWithFeedback(e.nativeEvent,task,{
-          allowAction:url=>!url.endsWith('/fallback'), rowKeys:{items:'rowId'}, summaryRoot:scope.current,
+          restoreChoices:true, allowAction:url=>!url.endsWith('/fallback'), rowKeys:{items:'rowId'}, summaryRoot:scope.current,
           resolveAction:canonical&&createContractActionResolver(canonical.actions,canonical.primaryActionId),
           async apply(plan,{form,signal}){
             signal.throwIfAborted();
             applyUncontrolled(form,plan.values);
             flushSync(()=>{
               if(plan.values.name!==undefined)setName(plan.values.name);
-              setInvalid({plan});
+              setInvalid({plan,patch:feedbackValuePatch(plan)});
             });
             if(window.afterFeedbackCommit)await window.afterFeedbackCommit();
           },
@@ -184,10 +185,12 @@ export function App({markup,structured=false,canonical}) {
 const REACT_CLIENT = String.raw`
 import React from 'react';
 import {hydrateRoot} from 'react-dom/client';
-import {focusNativeErrorSummary} from '@0disoft/typehtml/adapters/react';
+import {createNativeFormFeedback,createSubmissionTask,getKeyedRowProps} from '@0disoft/typehtml/browser';
+import {captureFormFeedback,feedbackValuePatch,focusNativeErrorSummary} from '@0disoft/typehtml/adapters/react';
 import {App} from './ReactApp.mjs';
 const props=JSON.parse(document.getElementById('props').textContent);
 window.recovery=[];
+window.choiceQA={captureFormFeedback,feedbackValuePatch,createNativeFormFeedback,createSubmissionTask,getKeyedRowProps};
 window.focusSummary=()=>focusNativeErrorSummary(document);
 const root=hydrateRoot(document.getElementById('root'),React.createElement(React.StrictMode,null,React.createElement(App,props)),{onRecoverableError:e=>window.recovery.push(e.message)});
 window.unmountApp=()=>root.unmount();
@@ -196,7 +199,7 @@ const SVELTE_APP = String.raw`
 <script>
 import {onMount,onDestroy,tick} from 'svelte';
 import {writable} from 'svelte/store';
-import {connectSvelteSubmission,submitFormWithFeedback} from '@0disoft/typehtml/adapters/svelte';
+import {connectSvelteSubmission,feedbackValuePatch,submitFormWithFeedback} from '@0disoft/typehtml/adapters/svelte';
 import {createContractActionResolver} from '@0disoft/typehtml/browser';
 import {applyUncontrolled,prepareControlledName} from './apply-recovery.mjs';
 export let markup;
@@ -214,11 +217,11 @@ $: owned=structured&&!canonical?prepareControlledName(markup):undefined;
 function submit(e){
   if(structured){
     const sent=submitFormWithFeedback(e,task,{
-      allowAction:url=>!url.endsWith('/fallback'), rowKeys:{items:'rowId'}, summaryRoot:scope,
+      restoreChoices:true, allowAction:url=>!url.endsWith('/fallback'), rowKeys:{items:'rowId'}, summaryRoot:scope,
       resolveAction:canonical&&createContractActionResolver(canonical.actions,canonical.primaryActionId),
       async apply(plan,{form,signal}){
         signal.throwIfAborted();
-        invalid=plan;
+        invalid={...plan,patch:feedbackValuePatch(plan)};
         if(plan.values.name!==undefined)name=plan.values.name;
         applyUncontrolled(form,plan.values);
         await tick();
@@ -236,7 +239,7 @@ function submit(e){
 <main><h1>Svelte native form</h1>
 {#if structured}<form><section data-typehtml-error-summary tabindex="-1">Other form</section></form>{/if}
 <div bind:this={scope} data-recovery-scope>
-  {#if invalid}<section data-typehtml-error-summary data-restored-fields={Object.keys(invalid.values).join(' ')} tabindex="-1" role="alert">
+  {#if invalid}<section data-typehtml-error-summary data-colors={invalid.patch.colors?.join(',')} data-restored-fields={Object.keys(invalid.values).join(' ')} tabindex="-1" role="alert">
     {#each invalid.summary.items as {field,message,targetId}}{#if targetId === null}<p>{message}</p>{:else}<a href={'#'+encodeURIComponent(targetId)} data-error-field={field}>{message}</a>{/if}{/each}
   </section>{/if}
   {#if owned}<input id="structured-name" name="name" form={owned.formId} bind:value={name} required
@@ -250,10 +253,12 @@ function submit(e){
 `;
 const SVELTE_CLIENT = String.raw`
 import {hydrate,unmount} from 'svelte';
-import {focusNativeErrorSummary} from '@0disoft/typehtml/adapters/svelte';
+import {createNativeFormFeedback,createSubmissionTask,getKeyedRowProps} from '@0disoft/typehtml/browser';
+import {captureFormFeedback,feedbackValuePatch,focusNativeErrorSummary} from '@0disoft/typehtml/adapters/svelte';
 import App from './SvelteComponent-client.mjs';
 const props=JSON.parse(document.getElementById('props').textContent);
 const app=hydrate(App,{target:document.getElementById('root'),props});
+window.choiceQA={captureFormFeedback,feedbackValuePatch,createNativeFormFeedback,createSubmissionTask,getKeyedRowProps};
 window.focusSummary=()=>focusNativeErrorSummary(document);
 window.unmountApp=()=>unmount(app);
 `;
