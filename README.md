@@ -4,7 +4,7 @@ Typed contracts for native HTML forms and server boundaries.
 
 `@0disoft/typehtml` connects typed input schemas, native forms, and server handlers. Use a flat JSON contract or a Standard Schema validator with explicit transport fields. It provides bounded URL-encoded and opt-in multipart parsing, typed decoded input, public output validation, and a Doctor CLI that finds form/contract mismatches. It uses ordinary HTML and standard `Request`/`Response` routes.
 
-This checkout contains **`1.21.0`**. The public npm package is `@0disoft/typehtml`.
+This checkout contains **`1.22.0`**. The public npm package is `@0disoft/typehtml`.
 
 For a v1 project, select `--profile contract`. The same declaration drives the
 runtime, the native form, generated browser action identities, and Doctor. Add
@@ -20,9 +20,9 @@ when your app renders recovered values and errors.
 For an existing project:
 
 ```sh
-npm install @0disoft/typehtml@1.21.0
+npm install @0disoft/typehtml@1.22.0
 # Or:
-bun add @0disoft/typehtml@1.21.0
+bun add @0disoft/typehtml@1.22.0
 ```
 
 ## Share a verification plan
@@ -37,7 +37,7 @@ generation, run `npm run verify:fast` or `bun run verify:fast`.
 Requirements: Node.js 22+ or Bun 1.4+ for the package and CLI. Choose a Node.js 22+ compiled ESM or Bun 1.4+ starter with --runtime node|bun, independently of the package manager.
 
 ```sh
-npx --yes --package=@0disoft/typehtml@1.21.0 typehtml init ./my-typehtml-app --runtime node --package-manager npm
+npx --yes --package=@0disoft/typehtml@1.22.0 typehtml init ./my-typehtml-app --runtime node --package-manager npm
 cd my-typehtml-app
 npm install
 npm run generate
@@ -110,10 +110,11 @@ WebKit, and include per-action diagnostics in the verify report.
 
 Use [verify --explain](docs/DEVELOPER_TOOLS.md#preview-a-verification-plan) to review the configured steps, comparison profiles, evidence paths and incremental eligibility before collecting evidence.
 
-For a canonical `verify/4` project, workspace incremental verification can replay
+For a canonical `verify/4` or `verify/5` project, workspace incremental verification can replay
 unchanged Doctor bindings when the project needs fresh analysis. It also reuses
 checks whose action semantics and evidence are still current. Untracked or
-changed runtime inputs trigger a full run. [Incremental workspace verification](docs/DEVELOPER_TOOLS.md#incremental-workspace-verification)
+changed runtime inputs trigger a full run. Canonical v5 and v6 comparisons
+and verified output consumer results are eligible for reuse. [Incremental workspace verification](docs/DEVELOPER_TOOLS.md#incremental-workspace-verification)
 
 Use `verify --workspace` to run existing app verifiers together and keep each app's evidence in the CI report. Use `compare --format v5` or opt in with `"profile": "v5"` on a named verify/3 comparison to see why a change remains unknown. [Workspace verification](docs/DEVELOPER_TOOLS.md#verify-multiple-apps-in-ci) · [Comparison profiles](docs/DEVELOPER_TOOLS.md#review-wire-changes-before-merging)
 

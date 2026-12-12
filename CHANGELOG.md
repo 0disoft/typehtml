@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.22.0 — Incremental verification for output consumers and replay
+
+- Reuse successful verify/5 consumer checks after confirming both action contracts, required samples, evidence bytes and tracked sources. Report hits in workspace JSON and text.
+- Reuse canonical v5 and v6 comparison results in verify/4 and verify/5 workspaces with matching replay settings. The v4 comparison profile still runs in full.
+- Show checkpoint eligibility for these steps in `verify --explain`. Existing verification config formats remain unchanged.
+
 ## 1.21.0 — Share canonical verification plans
 
 - Use `defineContractVerification` from the testing entry point to derive stable per-action comparisons, Doctor inputs and native or paired browser selections. The new helper defaults to v6 and any-risk. The existing browser helper retains v3 and its original IDs.

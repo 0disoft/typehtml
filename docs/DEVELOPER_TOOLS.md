@@ -126,7 +126,7 @@ sources. Produce it in a trusted test job. Passing evidence preserves static
 `unknown` and does not override the comparison's `failOn` policy.
 `typehtml-verify/5` can also include canonical browser evidence. Existing
 `typehtml-verify/4` projects still require their browser evidence. Workspace
-checkpoint reuse remains available for version 4, and version 5 runs in full.
+checkpoint reuse supports both versions.
 
 ## Check field names in TypeScript
 
@@ -663,9 +663,9 @@ include errors by project so you can still inspect valid projects.
 A plan cannot certify that evidence exists or matches an action.
 
 Incremental eligibility describes configuration only. Supply both workspace
-flags, declare sharedInputs and runtimeInputs, and use verify/4. Actual reuse
+flags, declare sharedInputs and runtimeInputs, and use verify/4 or verify/5. Actual reuse
 depends on unchanged tracked inputs, environment and a usable checkpoint.
-Only canonical v2 and v3 comparisons can reuse a saved comparison. For v6,
+Canonical v2, v3, v5 and v6 comparisons can reuse a saved comparison. For v6,
 canonical replay is limited to URL-encoded transport. Other profiles retain
 their existing replay scope. The environment key is omitted from the plan.
 
@@ -1076,7 +1076,7 @@ using `engine:scenarioId` for matrix cases.
 ### Incremental workspace verification
 
 Use `typehtml-verify-workspace/2` to declare the application inputs that can
-affect browser evidence outside the verify config. Existing `typehtml-verify/4`
+affect evidence outside the verify config. Existing `typehtml-verify/4` and `typehtml-verify/5`
 project configs and browser evidence keep their formats.
 
 ```json
@@ -1117,7 +1117,15 @@ Keep secrets out of the environment key.
 
 The first successful run writes a checkpoint. Later runs always read the
 current manifests and verify generation and provenance links. A comparison
-is reused only with the same action semantics on both sides. A browser
+is reused only with the same action semantics on both sides. For v5 and v6
+the source bytes must also match, along with the selected action, profile,
+replay algorithm and its limits. The v4 comparison profile always runs.
+
+For verify/5, a successful output consumer check can reuse its sample results
+when both action contracts, comparison ID, required samples, evidence digest,
+and tracked source hashes still match. Verification reads the evidence and
+source files on every run. A hit skips decoding the evidence and is listed in
+`incremental.projects[].reused.outputConsumers` by comparison ID. A browser
 scenario is reused only with the same observed action, capture, destination,
 and verified links. Doctor first attempts to reuse the full analysis. When
 only part of the evidence has changed, it can replay bindings whose exact
@@ -1139,6 +1147,15 @@ to run both modes side by side or return to full verification. Run the
 application's browser fixture to produce evidence after changing its runtime
 or action contract. This command checks saved evidence without launching
 a browser.
+
+#### Measure consumer verification
+
+Run `bun scripts/verify-consumer-benchmark.ts` for five paired measurements
+of full and incremental workspace verification. Each run starts from the
+same successful checkpoint for 100 contracts across ten projects. One
+candidate output bound changes. The benchmark asserts byte-identical JSON
+reports after removing incremental diagnostics and exactly 99 reused
+comparisons and 99 reused consumer checks. Times include checkpoint I/O.
 
 #### Measure canonical verification
 
