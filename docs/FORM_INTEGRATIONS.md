@@ -719,6 +719,22 @@ async function saveOnce({ input, principal, request, requestKey }: FormContext<P
 }
 ```
 
+### Compatibility with existing idempotency records
+
+Version 1.28 keeps the synchronous `idempotencyDigest(input)` API. It returns
+lowercase SHA-256 hex over the UTF-8 bytes of `encodeIdempotencyValue(input)`.
+Object keys are sorted and array order is significant. The canonical action
+scope remains `JSON.stringify(['typehtml-contract-action/1', formId, actionId, principalScope])`.
+The request key is a separate part of the store identity. Keep the same
+principal scope and input mapping when upgrading. No SQLite migration or
+key rotation is required.
+
+A mismatched digest remains a conflict even after expiration. At or after
+expiry, a matching digest cannot replay or reclaim the key. Before expiry,
+pending and unknown records block execution. A completed result still
+requires authorization. The portable execution core is internal. The Fetch
+router does not yet offer built-in idempotency.
+
 Adapt the principal type to the host session. The saved outcome must be bounded plain JSON, such as a public receipt reference, not a database connection, Date, undefined-valued object, or private user record. `encodeIdempotencyValue` supplies canonical JSON; `idempotencyDigest` hashes it; result encoding rejects cycles, holes, accessors, nonfinite numbers, negative zero, depth above 32, more than 10,000 nodes, and data above 64 KiB. `executeIdempotent` returns `{ value, replayed }` and rechecks authorization on every call, including replay. It makes at most one automatic business attempt.
 
 `IdempotencyStore` exposes atomic `claim`, token-fenced `complete`, and `markUnknown` methods. Redis, PostgreSQL, D1, or other providers must implement the same atomic/durable contract; no ready-made adapters for those providers are bundled. A KV interface without adequate atomic coordination is insufficient. `assertIdempotencyIdentity` and `assertIdempotencyClaim` validate adapter inputs. `IdempotencyError` exposes structured 403/409/410/503 statuses and codes.

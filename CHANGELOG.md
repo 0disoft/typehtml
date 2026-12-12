@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.28.0 — Portable idempotency core
+
+- Separate canonical JSON, token-fenced execution and the memory store from Node crypto. Node and Bun retain the synchronous digest and request-key APIs.
+- Reuse the same replay and expiry rules for memory and SQLite. Existing keys and receipts require no migration. Built-in Fetch router idempotency remains unavailable.
+
 ## 1.27.0 — Live HTML previews in Doctor
 
 - Opt into versioned editor diagnostics via LSP `initializationOptions.liveHtml` or VS Code 0.2.0's `typehtml.liveHtml`. Saved diagnostics remain the default.
