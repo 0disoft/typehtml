@@ -178,7 +178,14 @@ export async function verifyProject(configPath: string, appRoot?: string, checkp
       }
     }
     for (const spec of selected.outputConsumers) {
-      steps.push(await step('output-consumer', (input) => inspectOutputConsumer(selected.root, spec, consumerComparisons.get(spec.comparison), input, incremental), spec.comparison));
+      const consumer = await step('output-consumer', input =>
+        inspectOutputConsumer(selected.root, spec, consumerComparisons.get(spec.comparison), input, incremental), spec.comparison);
+      if (incremental && !incremental.fallback && ('error' in consumer ||
+          (consumer.result.status === 'incomplete' && ['evidence-missing', 'tracked-source-missing', 'canonical-comparison-unavailable'].includes(consumer.result.reason)))) {
+        incremental.invalidate('consumer-input-unavailable');
+        return verifyProject(configPath, appRoot);
+      }
+      steps.push(consumer);
     }
     if (incremental !== undefined) {
       let unchanged = false;

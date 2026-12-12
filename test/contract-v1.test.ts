@@ -686,12 +686,12 @@ test('verify/5 only reuses fresh output proof and preserves full diagnostics and
     await writeFile(renderer, 'modified');
     await check(3);
     await rm(renderer);
-    await check(3);
+    expect((await check(3))?.projects[0]).toMatchObject({ mode: 'full', fallback: 'consumer-input-unavailable' });
     await writeFile(renderer, 'original');
     const file = join(root, spec.path);
     const evidence = await readFile(file, 'utf8');
     await rm(file);
-    await check(3);
+    expect((await check(3))?.projects[0]).toMatchObject({ mode: 'full', fallback: 'consumer-input-unavailable' });
     await writeFile(file, evidence.replace('"passed"', '"consumer-rejected"'));
     await check(1);
     await writeFile(file, evidence);
