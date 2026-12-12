@@ -19,16 +19,19 @@ interface ControlState {
   readonly control: RecoveryControl;
   readonly value: FormRawValue;
   readonly checked?: boolean;
+  readonly type?: string;
+  readonly files?: readonly File[];
+  readonly options?: readonly { option: HTMLOptionElement; value: string; selected: boolean; disabled: boolean }[];
 }
 
 const excludedInputs = new Set(['button', 'file', 'hidden', 'image', 'password', 'reset', 'submit']);
 const collectionMember = /^([^\[]+)\[(0|[1-9]\d*)\]\.(.+)$/;
 
-export function recoveryControls(form: HTMLFormElement): RecoveryControl[] {
+export function recoveryControls(form: HTMLFormElement, includeFiles = false): RecoveryControl[] {
   return Array.from(formControls(form)).filter((control): control is RecoveryControl =>
     (control instanceof HTMLInputElement || control instanceof HTMLSelectElement || control instanceof HTMLTextAreaElement)
     && control.name !== '' && !control.matches(':disabled')
-    && !(control instanceof HTMLInputElement && excludedInputs.has(control.type)));
+    && (!(control instanceof HTMLInputElement && excludedInputs.has(control.type)) || includeFiles && control.type === 'file'));
 }
 
 function formControls(form: HTMLFormElement): HTMLFormControlsCollection {
@@ -36,14 +39,20 @@ function formControls(form: HTMLFormElement): HTMLFormControlsCollection {
   return Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, 'elements')!.get!.call(form);
 }
 
-function capture(form: HTMLFormElement, rowKeys: ReadonlyMap<string, string>) {
+function capture(form: HTMLFormElement, rowKeys: ReadonlyMap<string, string>, complex: boolean) {
   const fields = new Map<string, ControlState[]>();
+  const blocked = new Set<string>();
   const keys = new Map<string, Map<string, string[]>>();
   const ordered = new Map<string, Map<string, number>>();
   const stableKeys = new Map<string, number>();
   for (const control of formControls(form)) {
     if (!(control instanceof HTMLInputElement || control instanceof HTMLSelectElement || control instanceof HTMLTextAreaElement)
-      || !control.name || control.matches(':disabled')) continue;
+      || !control.name) continue;
+    if (control.matches(':disabled')) {
+      // A checked disabled radio can be cleared indirectly by enabling a sibling.
+      if (complex && control instanceof HTMLInputElement && control.type === 'radio' && control.checked) blocked.add(control.name);
+      continue;
+    }
 
     const collectionOrder = rowOrderCollection(control.name);
     if (collectionOrder !== undefined && control instanceof HTMLInputElement && control.type === 'hidden') {
@@ -73,12 +82,21 @@ function capture(form: HTMLFormElement, rowKeys: ReadonlyMap<string, string>) {
       continue;
     }
 
+    if (complex && control instanceof HTMLInputElement && control.type === 'file') {
+      const group = fields.get(control.name) ?? [];
+      group.push({ control, value: '', type: control.type, files: Array.from(control.files ?? []) });
+      fields.set(control.name, group);
+      continue;
+    }
     if (control instanceof HTMLInputElement && excludedInputs.has(control.type)) continue;
     const value = control instanceof HTMLSelectElement && control.multiple
       ? Array.from(control.selectedOptions, (option) => option.value) : control.value;
     const checked = control instanceof HTMLInputElement && ['checkbox', 'radio'].includes(control.type) ? control.checked : undefined;
     const group = fields.get(control.name) ?? [];
-    group.push({ control, value, ...(checked === undefined ? {} : { checked }) });
+    const options = complex && control instanceof HTMLSelectElement
+      ? Array.from(control.options, option => ({ option, value: option.value, selected: option.selected, disabled: option.matches(':disabled') }))
+      : undefined;
+    group.push({ control, value, checked, options, type: complex ? control.type : undefined });
     fields.set(control.name, group);
   }
 
@@ -91,6 +109,7 @@ function capture(form: HTMLFormElement, rowKeys: ReadonlyMap<string, string>) {
       if (values.length === 1 && key && counts.get(key) === 1) rows.set(`${collection}[${index}]`, key);
     }
   }
+  for (const name of blocked) fields.delete(name);
   return { fields, rows, ordered, stableKeys };
 }
 
@@ -101,12 +120,16 @@ function sameValue(before: FormRawValue, after: FormRawValue): boolean {
 
 /** Capture synchronously for one submission; the host owns rendering and applying recoverable values. */
 export function captureFormRecovery(form: HTMLFormElement, options: FormRecoveryOptions = {}): FormRecovery {
+  return captureRecovery(form, options, false);
+}
+
+export function captureRecovery(form: HTMLFormElement, options: FormRecoveryOptions, complex: boolean): FormRecovery {
   const rowKeys = new Map(Object.entries(options.rowKeys ?? {}));
-  const submitted = capture(form, rowKeys);
+  const submitted = capture(form, rowKeys, complex);
 
   return Object.freeze({
     plan(state: FormState): FormState {
-      const current = capture(form, rowKeys);
+      const current = capture(form, rowKeys, complex);
       const unchanged = (name: string) => {
         if (!form.isConnected) return false;
         const before = submitted.fields.get(name);
@@ -127,13 +150,18 @@ export function captureFormRecovery(form: HTMLFormElement, options: FormRecovery
           const key = submitted.rows.get(row);
           if (key === undefined || key !== current.rows.get(row)) return false;
         }
-        return before.every(({ control, value, checked }, index) => {
+        return before.every(({ control, value, checked, type, files, options }, index) => {
           const field = after[index]!;
-          return field.control === control && field.checked === checked && sameValue(value, field.value);
+          if (field.control !== control || field.type !== type || field.checked !== checked || !sameValue(value, field.value)) return false;
+          if (files && (files.length !== field.files?.length || files.some((file, i) => field.files?.[i] !== file))) return false;
+          return !options || options.length === field.options?.length && options.every((item, i) => {
+            const next = field.options?.[i];
+            return next?.option === item.option && next.value === item.value && next.selected === item.selected && next.disabled === item.disabled;
+          });
         });
       };
       const values: Record<string, FormRawValue> = Object.create(null);
-      for (const [name, value] of Object.entries(state.rawValues)) if (unchanged(name)) values[name] = value;
+      for (const [name, value] of Object.entries(state.rawValues)) if (unchanged(name) && !current.fields.get(name)?.some(field => field.files)) values[name] = value;
       const issues = state.issues.map((issue) => issue.field === null || unchanged(issue.field) ? issue : { ...issue, field: null });
       return createFormState(values, issues, { locale: state.locale });
     },
