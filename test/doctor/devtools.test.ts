@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Readable, Writable } from 'node:stream';
+import { generateFiles } from '../../src/generate.ts';
+import { getKeyedRowProps } from '../../src/form/row-address.ts';
 import { defineForm } from '../../src/form/definition.ts';
 import { loadForm, projectForm } from '../../src/form/manifest.ts';
 import { collectRenderedHtml, writeRenderedCollection } from '../../src/doctor/capture.ts';
@@ -199,6 +201,50 @@ describe('Doctor development integrations', () => {
     expect(previews[1].params.diagnostics).toContainEqual(expect.objectContaining({ code: 'BC010' }));
     expect(previews[2].params.diagnostics).toEqual([]);
     expect(messages.find(m => m.id === 2).result.uri).toBe(pathToFileURL(join(root, 'form.json')).href);
+  });
+
+  test('live definitions resolve stable row addresses to the matching collection member', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'typehtml-keyed-definition-'));
+    dirs.push(root);
+    const contractPath = join(root, 'form.json');
+    const configPath = join(root, 'doctor.json');
+    const htmlPath = join(root, 'index.html');
+    const uri = pathToFileURL(htmlPath).href;
+    const source = JSON.stringify({ format: 'typehtml-form/2', formId: 'orders', primaryActionId: 'save',
+      fields: { quantity: { type: 'integer' } },
+      collections: { items: { rowKey: 'rowId', maxItems: 3, fields: {
+        rowId: { type: 'string', required: true, minLength: 1, maxLength: 64 }, quantity: { type: 'integer', required: true },
+      } } }, actions: { save: { path: '/save', label: 'Save', output: 'opaque' } },
+    });
+    await writeFile(contractPath, source);
+    const { files } = await generateFiles({ contractPath, rootDir: root, outDir: join(root, 'generated') });
+    await writeFile(configPath, JSON.stringify({ format: 'boundary-doctor/0.5-draft', root,
+      inputs: files.filter(file => file.startsWith('action-')).map(file => ({ kind: 'form-projection', path: 'generated/' + file })),
+      documents: [{ path: 'index.html', documentUrl: 'https://example.test/form', sourceKind: 'rendered-snapshot',
+        executionAssumption: 'native', bindings: [{ formId: 'orders', actionId: 'save', required: true }] }],
+    }));
+    const row = getKeyedRowProps('items', '한😀', 'rowId');
+    const member = row.field('quantity').name;
+    const text = '<form id="orders" action="/save" method="post"><input type="hidden" name="_bc_csrf">' +
+      '<input type="hidden" name="' + row.order.name + '" value="' + row.order.value + '">' +
+      '<input type="hidden" name="' + row.identity.name + '" value="' + row.identity.value + '">' +
+      '<input name="' + member + '" value="2"><button>Save</button></form>';
+    await writeFile(htmlPath, text);
+    const chunks: Uint8Array[] = [];
+    await runDoctorLanguageServer(configPath, Readable.from([
+      packet({ id: 1, method: 'initialize', params: { initializationOptions: { liveHtml: true } } }),
+      packet({ method: 'initialized' }),
+      packet({ method: 'textDocument/didOpen', params: { textDocument: { uri, version: 1, text } } }),
+      packet({ id: 2, method: 'textDocument/definition', params: {
+        textDocument: { uri }, position: { line: 0, character: text.indexOf(member) },
+      } }),
+      packet({ id: 3, method: 'shutdown' }), packet({ method: 'exit' }),
+    ]), { write(chunk, done) { chunks.push(chunk); done(); } });
+    const offset = source.lastIndexOf('"quantity"');
+    expect(unpack(Buffer.concat(chunks)).find(m => m.id === 2).result).toEqual({
+      uri: pathToFileURL(contractPath).href,
+      range: { start: { line: 0, character: offset }, end: { line: 0, character: offset + '"quantity"'.length } },
+    });
   });
 
   test('stdio LSP frames initialize, persisted diagnostics, shutdown and exit', async () => {

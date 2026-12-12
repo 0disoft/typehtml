@@ -2,6 +2,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { sourceSha256 } from '../contract/behavior.ts';
+import { decodeRowKey, splitRowAddress } from '../form/row-address.ts';
 import { projectionKey } from '../form/contract-projection.ts';
 import type { previewDoctorDocument } from './analyze.ts';
 import { MAX_DOCUMENT_BYTES } from './config.ts';
@@ -94,9 +95,15 @@ export async function editorTools(loaded: LoadedDoctorConfig, document: DoctorDo
       if (name && Object.hasOwn(fields, name)) keys = 'transport' in check ? ['fields', name] : ['input', 'properties', name];
       else if (name && 'uploads' in check && Object.hasOwn(check.uploads, name)) keys = ['uploads', name];
       else if (name) {
-        const row = /^([^\[]+)\[\d+\]\.(.+)$/.exec(name);
-        if (!row) return null;
-        keys = ['collections', row[1]!, 'fields', row[2]!];
+        const address = loaded.formChecks.has(canonical) ? splitRowAddress(name) : undefined;
+        if (address) {
+          if (decodeRowKey(address.token) === undefined) return null;
+          keys = ['collections', address.collection, 'fields', address.member];
+        } else {
+          const row = /^([^\[]+)\[\d+\]\.(.+)$/.exec(name);
+          if (!row) return null;
+          keys = ['collections', row[1]!, 'fields', row[2]!];
+        }
       } else {
         const pointer = findings.find(f => f.schemaPath)?.schemaPath;
         if (pointer?.startsWith('/transport/declarations/')) keys = ['fields', pointer.split('/')[3]!.replaceAll('~1','/').replaceAll('~0','~')];
