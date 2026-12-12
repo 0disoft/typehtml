@@ -6,7 +6,6 @@ import type { DefinedFormContract } from '../form/contract-definition.ts';
 import { bindContractAction } from '../form/bind-contract.ts';
 import { bindSchemaForm } from '../form/schema-form.ts';
 import { readSchemaRequest } from '../form/schema-request.ts';
-import { parseSchemaRequest, readUrlEncodedSchemaTransport } from '../form/schema-request-core.ts';
 import { getActiveTransportFields } from '../form/transport.ts';
 import { ACTION_FIELD } from '../form/action-selector.ts';
 import { renderKeyedRows } from '../form/keyed-transport.ts';
@@ -41,7 +40,7 @@ export function limitReplayTargets(domain: 'limits' | 'multipart', key: string, 
 
 type TextPart = FormEntry & { maxLength?: number };
 type FilePart = { name: string; bytes: number };
-type Mode = 'minimal' | 'text' | 'files' | 'rows';
+type Mode = 'minimal' | 'text' | 'files' | 'rows' | 'combined';
 const MAX_PARTS = 256;
 const MAX_BODY_BYTES = 256 * 1024;
 const MAX_REPLAYS = 64;
@@ -79,14 +78,10 @@ function prepareReplay(form: ReplayForm, canonical?: DefinedFormContract) {
   const requestKey = form.definition.protocol !== undefined;
   if ('prepared' in form) {
     if (form.prepared.fields.some(({ codec }) => pattern(codec))) return;
-    if (canonical !== undefined) {
-      const schema = canonical.actions[form.id]!.declaration.output === 'opaque'
+    const schema = canonical === undefined ? bindSchemaForm(form, { input: identity, output: identity })
+      : canonical.actions[form.id]!.declaration.output === 'opaque'
         ? bindContractAction(canonical, form.id, { input: identity, output: identity })
         : bindContractAction(canonical, form.id, { input: identity });
-      return async (request: Request) =>
-        parseSchemaRequest(schema, request, requestKey, await readUrlEncodedSchemaTransport(schema, request)).validate();
-    }
-    const schema = bindSchemaForm(form, { input: identity, output: identity });
     return async (request: Request) => {
       const input = await readSchemaRequest(schema, request, requestKey, discardUploads);
       try { return await input.validate(); }
@@ -145,7 +140,7 @@ function sampleKeyedRows(form: DefinedWireForm, fields: ReturnType<typeof getAct
   }
 }
 
-function candidate(form: ReplayForm, target: ReplayTarget, mode: Mode, keyed: boolean) {
+function candidate(form: ReplayForm, target: ReplayTarget, mode: Mode, keyed: boolean, nextFileLimit?: number) {
   const rich = 'prepared' in form ? form : undefined;
   const { limits } = form.definition;
   const multipart = rich?.definition.multipart;
@@ -187,7 +182,7 @@ function candidate(form: ReplayForm, target: ReplayTarget, mode: Mode, keyed: bo
     let wanted = target.kind === 'limit' && ['/limits/maxEntries', '/multipart/maxParts'].includes(target.path)
       ? Math.max(0, target.threshold + 1 - minimum) : room;
     const active = Object.fromEntries(rows.map(({ name, maximum, width, count }) => {
-      const more = mode !== 'rows' ? 0 : Math.min(maximum - count, Math.floor(room / width), Math.ceil(wanted / width));
+      const more = mode !== 'rows' && mode !== 'combined' ? 0 : Math.min(maximum - count, Math.floor(room / width), Math.ceil(wanted / width));
       room -= more * width;
       wanted = Math.max(0, wanted - more * width);
       return [name, Array.from({ length: count + more }, (_, index) => index)];
@@ -233,7 +228,10 @@ function candidate(form: ReplayForm, target: ReplayTarget, mode: Mode, keyed: bo
     const partLimit = path === '/limits/maxEntries' || path === '/multipart/maxParts';
     const fileSize = path === '/multipart/maxFileBytes' || path === '/multipart/maxTotalFileBytes';
     const maxFiles = path === '/multipart/maxFiles';
-    if (mode === 'text' && (partLimit || bodyLimit || path === '/limits/maxKeyBytes' || path === '/limits/maxValueBytes')) {
+    // Isolate an aggregate rejection even when the per-file limit also decreased.
+    const fileLimit = Math.min(multipart?.maxFileBytes ?? Infinity,
+      path === '/multipart/maxTotalFileBytes' ? nextFileLimit ?? Infinity : Infinity);
+    if ((mode === 'text' || mode === 'combined') && (partLimit || bodyLimit || path === '/limits/maxKeyBytes' || path === '/limits/maxValueBytes')) {
       for (const { part, copies } of optional) {
         if (path === '/limits/maxKeyBytes' && part.key.length <= threshold ||
             path === '/limits/maxValueBytes' && (part.maxLength ?? part.value.length) <= threshold) continue;
@@ -249,10 +247,11 @@ function candidate(form: ReplayForm, target: ReplayTarget, mode: Mode, keyed: bo
         if (bodyLimit && bodyBytes > threshold) break;
       }
     }
-    if (mode === 'files' && multipart !== undefined && (partLimit || bodyLimit || fileSize || maxFiles)) {
+    if ((mode === 'files' || mode === 'combined') && multipart !== undefined && (partLimit || bodyLimit || fileSize || maxFiles)) {
       for (const { name, min, max } of uploads) {
         const needed = maxFiles ? threshold + 1 - files.length : partLimit ? threshold + 1 - text.length - files.length :
-          path === '/multipart/maxFileBytes' ? Number(files.length === 0) : Infinity;
+          path === '/multipart/maxFileBytes' ? Number(files.length === 0) :
+          fileSize && nextFileLimit !== undefined ? Math.ceil((threshold + 1) / fileLimit) - files.length : Infinity;
         const count = Math.min(max - min, partRoom(), multipart.maxFiles - files.length, Math.max(0, needed));
         const size = emptyFileBytes(name);
         for (let index = 0; index < count; index++) {
@@ -278,7 +277,7 @@ function candidate(form: ReplayForm, target: ReplayTarget, mode: Mode, keyed: bo
       let total = 0;
       for (const file of files) {
         const needed = bodyLimit ? threshold + 1 - bodyBytes : path === '/multipart/maxFileBytes' ? threshold + 1 : threshold + 1 - total;
-        file.bytes = Math.max(0, Math.min(needed, multipart.maxFileBytes, multipart.maxTotalFileBytes - total, maxBytes - bodyBytes));
+        file.bytes = Math.max(0, Math.min(needed, fileLimit, multipart.maxTotalFileBytes - total, maxBytes - bodyBytes));
         total += file.bytes;
         bodyBytes += file.bytes;
         if (bodyLimit ? bodyBytes > threshold : path === '/multipart/maxFileBytes' && file.bytes > threshold) break;
@@ -313,14 +312,19 @@ export function createTransportReplay(before: ReplayForm, after: ReplayForm, str
     if (parseBefore === undefined || parseAfter === undefined || before.path !== after.path ||
         before.definition.protocol?.requestKey !== after.definition.protocol?.requestKey ||
         ('prepared' in before && before.definition.multipart !== undefined) !== ('prepared' in after && after.definition.multipart !== undefined)) return unknown('out-of-scope');
-    if (canonical !== undefined && (target.kind === 'upload' ||
+    const canonicalMultipart = canonical !== undefined && 'prepared' in before && before.definition.multipart !== undefined;
+    if (canonical !== undefined && !canonicalMultipart && (target.kind === 'upload' ||
       target.kind === 'limit' && target.path !== '/limits/maxBytes' && target.path !== '/limits/maxEntries')) return unknown('out-of-scope');
-    const modes: readonly Mode[] = target.kind === 'limit' ? ['minimal', 'text', 'files', 'rows'] : ['minimal'];
+    const modes: Mode[] = target.kind === 'limit' ? ['minimal', 'text', 'files', 'rows'] : ['minimal'];
+    if (canonicalMultipart && target.kind === 'limit' && (target.path === '/multipart/maxParts' || target.path === '/limits/maxEntries')) {
+      modes.push('combined');
+    }
     const seen = new Set<string>();
     let acceptedBefore = false;
     for (const mode of modes) {
       if (!strictAttribution && budget <= 0) break;
-      const sample = candidate(before, target, mode, canonical !== undefined);
+      const sample = candidate(before, target, mode, canonical !== undefined,
+        canonicalMultipart && 'prepared' in after ? after.definition.multipart?.maxFileBytes : undefined);
       if (sample === undefined) continue;
       const sha256 = sourceSha256(sample.bytes);
       if (seen.has(sha256)) continue;

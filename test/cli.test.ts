@@ -24,7 +24,7 @@ describe('TypeHTML CLI', () => {
     expect(help.stdout).toContain('--runtime bun|node');
     expect(help.stdout).toContain('--with-verify');
     expect(help.stdout).toContain('typehtml verify --workspace <file> [--format json|text]');
-    expect(help.stdout).toContain('--format v1|v2|v3|v4|v5|v6');
+    expect(help.stdout).toContain('--format v1|v2|v3|v4|v5|v6|v7');
     expect(help.stdout).toContain('does not install dependencies');
   });
 

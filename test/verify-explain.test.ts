@@ -38,10 +38,10 @@ const canonical = {
 };
 
 test('comparison support follows each verify schema, including implicit v2 in verify/1', () => {
-  expect(comparisonNames).toEqual(['v1', 'v2', 'v3', 'v4', 'v5', 'v6']);
+  expect(comparisonNames).toEqual(['v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'v7']);
   expect([1, 2, 3, 4, 5].map(version => comparisonNames.filter(name => supportsVerifyProfile(name, version)))).toEqual([
     ['v2'], ['v2', 'v3', 'v4'], ['v2', 'v3', 'v4', 'v5'],
-    ['v2', 'v3', 'v4', 'v5', 'v6'], ['v2', 'v3', 'v4', 'v5', 'v6'],
+    ['v2', 'v3', 'v4', 'v5', 'v6', 'v7'], ['v2', 'v3', 'v4', 'v5', 'v6', 'v7'],
   ]);
   expect(supportsVerifyProfile('constructor', 5)).toBe(false);
 });
@@ -98,7 +98,7 @@ test('verify/5 explains required consumer files and samples and rejects incompat
   await writeFile(config, JSON.stringify({ ...canonical, comparisons: [{ ...canonical.comparisons[0], profile: 'v1' }] }));
   const error = run('--config', config, '--explain');
   expect(error.exit).toBe(2);
-  expect(JSON.parse(error.out).error).toContain('v2, v3, v4, v5 or v6');
+  expect(JSON.parse(error.out).error).toContain('v2, v3, v4, v5, v6 or v7');
 }));
 
 test('a workspace plan refuses escaped project configs and includes the other projects', () => fixture(async (root, config) => {
