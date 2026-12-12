@@ -1,8 +1,7 @@
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import { sourceSha256 } from '../contract/behavior.ts';
 import { decodeStrictJson, type JsonValue } from '../contract/strict-json.ts';
-import { projectionIdentity, projectionKey } from '../form/contract-projection.ts';
-import { RICH_FORM_CHECK_FORMAT } from '../form/wire-manifest.ts';
+import { doctorProjectionIdentity, selectProjection } from './projection.ts';
 import type { AnalysisCost } from './budget.ts';
 import type { Collector, CollectorEvent } from './collector.ts';
 import { ActivationEvidence, type BindingEvidence } from './evidence.ts';
@@ -180,17 +179,14 @@ export class IncrementalBindings {
 
   key(loaded: LoadedDoctorConfig, document: number, binding: number, hash: string, config: DoctorBindingConfig): string {
     const dependencies = [config.actionId, ...config.additionalActionIds ?? []].map((id) => {
-      const canonicalKey = projectionKey(config.formId, id);
-      const key = loaded.formChecks.has(canonicalKey) ? canonicalKey : id;
-      const projection = loaded.formChecks.get(key);
+      const { check: projection, sourceIssue: issue } = selectProjection(loaded, config.formId, id);
       if (projection === undefined) return null;
       let identity = this.projectionDigests.get(projection);
       if (identity === undefined) {
         // Include the source digest and canonical identity because replay also returns provenance.
-        identity = digest([projection, projection.format === RICH_FORM_CHECK_FORMAT ? projectionIdentity(projection) : undefined]);
+        identity = digest([projection, doctorProjectionIdentity(projection)]);
         this.projectionDigests.set(projection, identity);
       }
-      const issue = loaded.sourceIssues.get(key);
       return [identity, issue === undefined || issue.length <= 128 ? issue ?? null : { sha256: sourceSha256(Buffer.from(issue)) }];
     });
     return digest([this.config, document, binding, hash, dependencies]);

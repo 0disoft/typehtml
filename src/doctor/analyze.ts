@@ -7,7 +7,7 @@ import { RICH_FORM_CHECK_FORMAT, type RichFormCheck } from '../form/wire-manifes
 import { analyzeRichForm } from './rich-analyze.ts';
 import { checkFlatConstraints, checkFlatSupply } from './flat-analyze.ts';
 import { contractControlFacts } from './contract-controls.ts';
-import { projectionIdentity, projectionKey } from '../form/contract-projection.ts';
+import { doctorProjectionIdentity, selectProjection } from './projection.ts';
 import { ACTION_FIELD, selectFormAction } from '../form/action-selector.ts';
 import { collectRichFormControls, type RichCollectionResult } from './rich-controls.ts';
 import { FormControlChoices } from './control-choices.ts';
@@ -430,9 +430,7 @@ function resolveBinding(
 
 function resolveActionBinding(loaded: LoadedDoctorConfig, snapshot: DocumentSnapshot, binding: DoctorBindingConfig, collector: Collector, form: FormFact): BoundForm | null {
   const { document } = snapshot;
-  const canonicalKey = projectionKey(binding.formId, binding.actionId);
-  const key = loaded.formChecks.has(canonicalKey) ? canonicalKey : binding.actionId;
-  const check = loaded.formChecks.get(key);
+  const { check, sourceIssue } = selectProjection(loaded, binding.formId, binding.actionId);
   if (!check) {
     collector.add(diagnosticError('BC014', 'binding-missing', `${binding.actionId}/binding/action-missing`, 'action-missing',
       `declared action id ${noteForName(binding.actionId)} has no form projection input`, form.location));
@@ -440,7 +438,6 @@ function resolveActionBinding(loaded: LoadedDoctorConfig, snapshot: DocumentSnap
       evidenceRef: form.location, note: 'explicit binding references an action without a selected projection' });
     return null;
   }
-  const sourceIssue = loaded.sourceIssues.get(key);
   if (sourceIssue) {
     collector.add(diagnosticUnknown('BC193', 'stale-projection', `${document.path}/${binding.formId}/projection`, 'stale-projection', `selected form projection cannot be verified against its authoritative source: ${sourceIssue}`, form.location));
     collector.cover({ target: targetPath(document.path, binding), ruleGroup: 'binding', actualStatus: 'unknown', evidenceRef: form.location, note: 'source bytes, behavior digest, and exact projection must agree before connection checks' });
@@ -494,7 +491,7 @@ function analyzeBinding(
   }
   const { form } = bound;
   const { document } = snapshot;
-  const identity = bound.check.format === RICH_FORM_CHECK_FORMAT ? projectionIdentity(bound.check) : undefined;
+  const identity = doctorProjectionIdentity(bound.check);
   const boundActions = new Set([binding.actionId, ...binding.additionalActionIds ?? []]);
   if (identity !== undefined && (identity.formId !== binding.formId || identity.primaryActionId !== binding.actionId || identity.actionIds.length !== boundActions.size || identity.actionIds.some(id => !boundActions.has(id)))) {
     collector.add(diagnosticError('BC014', 'binding-missing', `${binding.actionId}/binding/form-contract`, 'form-contract-mismatch', 'binding must name the canonical form and its primary and alternate actions', form.location));
@@ -507,7 +504,7 @@ function analyzeBinding(
     for (const actionId of binding.additionalActionIds ?? []) {
       const alternative = resolveActionBinding(loaded, snapshot, { ...binding, actionId }, collector, form);
       if (alternative === null) return;
-      if (identity !== undefined && (alternative.check.format !== RICH_FORM_CHECK_FORMAT || projectionIdentity(alternative.check)?.formSha256 !== identity.formSha256)) {
+      if (identity !== undefined && (doctorProjectionIdentity(alternative.check)?.formSha256 !== identity.formSha256)) {
         collector.add(diagnosticError('BC014', 'binding-missing', `${actionId}/binding/form-contract`, 'form-contract-mismatch', 'alternate action must belong to the same canonical form contract', form.location));
         return;
       }
@@ -655,7 +652,7 @@ function analyzeRichActivation(state: AnalysisState, bound: BoundForm, check: Ri
   const skipValidation = resolved.target?.skipValidation ?? false;
   let collection: RichCollectionResult | undefined;
   let verifiedRowLayout = false;
-  if (projectionIdentity(check) !== undefined) {
+  if (doctorProjectionIdentity(check) !== undefined) {
     try {
       const normalized = contractControlFacts(form, submitter, check);
       collection = collectRichFormControls(normalized.form, normalized.submitter, skipValidation, redacted);

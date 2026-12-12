@@ -10,7 +10,8 @@ import { verifyFormCheckSource } from '../contract/project.ts';
 import { FORM_FORMAT } from '../form/definition.ts';
 import { formFromSnapshot, verifyFormSource } from '../form/manifest.ts';
 import { RICH_FORM_CHECK_FORMAT, validateRichFormCheck, wireFormFromSnapshot, verifyWireFormSource } from '../form/wire-manifest.ts';
-import { FORM_CONTRACT_PROJECTION_FORMAT, loadContractProjection, projectionIdentity, projectionKey, verifyContractProjection } from '../form/contract-projection.ts';
+import { doctorProjectionIdentity, doctorProjectionKey } from './projection.ts';
+import { FORM_CONTRACT_PROJECTION_FORMAT, loadContractProjection, verifyContractProjection } from '../form/contract-projection.ts';
 import { CAPTURE_STATE_ID, redactionNames } from './capture-redaction.ts';
 import type { JsonObject, JsonValue } from '../contract/strict-json.ts';
 import type {
@@ -280,7 +281,7 @@ async function readProjection(
 
 function verifySource(check: DoctorProjection, snapshot: ContractSnapshot): void {
   if (check.format === RICH_FORM_CHECK_FORMAT) {
-    if (projectionIdentity(check) !== undefined) verifyContractProjection(check, snapshot);
+    if (doctorProjectionIdentity(check) !== undefined) verifyContractProjection(check, snapshot);
     else verifyWireFormSource(check, wireFormFromSnapshot(snapshot));
   }
   else if (snapshot.format === FORM_FORMAT) verifyFormSource(check, formFromSnapshot(snapshot));
@@ -332,20 +333,20 @@ async function loadProjections(
     throw new DoctorConfigError('CONFIG_ROOT_UNREADABLE', error instanceof Error ? error.message : 'cannot read Doctor root');
   }
   const recordProjection = (check: DoctorProjection) => {
-    const key = projectionKey(check.format === RICH_FORM_CHECK_FORMAT ? projectionIdentity(check)?.formId : undefined, check.action.id);
+    const key = doctorProjectionKey(check);
     if (formChecks.has(key)) {
       throw new DoctorConfigError('CONFIG_DUPLICATE_ACTION', `duplicate form projection for ${check.action.id}`);
     }
     formChecks.set(key, check);
   };
   const recordIssue = (check: DoctorProjection, issue: string | null) => {
-    if (issue !== null) sourceIssues.set(projectionKey(check.format === RICH_FORM_CHECK_FORMAT ? projectionIdentity(check)?.formId : undefined, check.action.id), issue);
+    if (issue !== null) sourceIssues.set(doctorProjectionKey(check), issue);
   };
   if (cache === undefined) {
     for (const input of inputs) {
       const { check, input: projection } = await readProjection(baseDir, realBaseDir, input, undefined, onInput);
       recordProjection(check);
-      const identity = check.format === RICH_FORM_CHECK_FORMAT ? projectionIdentity(check) : undefined;
+      const identity = doctorProjectionIdentity(check);
       const onVerified: InputDigestSink | undefined = onVerifiedProjection && ((path, sha256) => onVerifiedProjection({
         actionId: check.action.id, actionPath: check.action.path,
         source: { path, sha256, behaviorSha256: identity?.contractSha256 ?? check.source.behaviorSha256 }, projection,

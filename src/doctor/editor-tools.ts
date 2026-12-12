@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { sourceSha256 } from '../contract/behavior.ts';
 import { decodeRowKey, splitRowAddress } from '../form/row-address.ts';
-import { projectionKey } from '../form/contract-projection.ts';
+import { selectProjection } from './projection.ts';
 import type { previewDoctorDocument } from './analyze.ts';
 import { MAX_DOCUMENT_BYTES } from './config.ts';
 import { hasAttribute, type FormFact } from './html.ts';
@@ -66,16 +66,14 @@ export async function editorTools(loaded: LoadedDoctorConfig, document: DoctorDo
     const bindings = document.bindings.filter(binding => binding.formId === form.id);
     const binding = bindings[0];
     if (!binding || bindings.length !== 1) return none;
-    const canonical = projectionKey(form.id, binding.actionId);
-    const key = loaded.formChecks.has(canonical) ? canonical : binding.actionId;
-    const check = loaded.formChecks.get(key);
-    if (!check || loaded.sourceIssues.has(key)) return none;
+    const { check, canonical, sourceIssue } = selectProjection(loaded, form.id, binding.actionId);
+    if (!check || sourceIssue !== undefined) return none;
     if (binding.additionalActionIds?.length) {
       // Only shared declarations of one verified canonical contract are unambiguous.
-      if (!loaded.formChecks.has(canonical) || !definition) return none;
+      if (!canonical || !definition) return none;
       for (const id of binding.additionalActionIds) {
-        const action = projectionKey(form.id, id);
-        if (loaded.sourceIssues.has(action) || loaded.formChecks.get(action)?.source.sha256 !== check.source.sha256) return none;
+        const action = selectProjection(loaded, form.id, id);
+        if (!action.canonical || action.sourceIssue !== undefined || action.check?.source.sha256 !== check.source.sha256) return none;
       }
     }
     const name = 'name' in item ? item.name : null;
@@ -91,11 +89,11 @@ export async function editorTools(loaded: LoadedDoctorConfig, document: DoctorDo
       text = bytes.toString('utf8');
     } catch { return none; }
     if (definition) {
-      let keys = loaded.formChecks.has(canonical) ? ['actions', binding.actionId] : ['path'];
+      let keys = canonical ? ['actions', binding.actionId] : ['path'];
       if (name && Object.hasOwn(fields, name)) keys = 'transport' in check ? ['fields', name] : ['input', 'properties', name];
       else if (name && 'uploads' in check && Object.hasOwn(check.uploads, name)) keys = ['uploads', name];
       else if (name) {
-        const address = loaded.formChecks.has(canonical) ? splitRowAddress(name) : undefined;
+        const address = canonical ? splitRowAddress(name) : undefined;
         if (address) {
           if (decodeRowKey(address.token) === undefined) return null;
           keys = ['collections', address.collection, 'fields', address.member];
