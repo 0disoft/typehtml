@@ -15,6 +15,7 @@ Usage:
   typehtml verify --config <file> [--format json|text]
   typehtml verify --workspace <file> [--format json|text]
   typehtml verify --workspace <file> --incremental <checkpoint> --environment <key> [--format json|text]
+  typehtml verify --explain (--config <file> | --workspace <file>) [--format json|text]
   typehtml lsp --config <file>
   typehtml generate --form <file> --out-dir <directory> [--root <directory>] [--with-fetch] [--check]
   typehtml generate --contract <file> --out-dir <directory> [--root <directory>] [--with-fetch] [--check]
@@ -89,12 +90,15 @@ async function main(): Promise<void> {
     return;
   }
   if (args[0] === 'verify') {
+    const explainIndex = args.indexOf('--explain');
+    const explain = explainIndex !== -1;
+    if (explain) args.splice(explainIndex, 1);
     const format = args.at(-2) === '--format' ? args.pop() : undefined;
     if (format !== undefined) args.pop();
     const file = args[2];
     const validFormat = format === undefined || format === 'json' || format === 'text';
     const flags = new Map<string, string>();
-    let validOptions = true;
+    let validOptions = !explain || (explainIndex % 2 === 1 && !args.includes('--explain'));
     for (let index = 3; index < args.length; index += 2) {
       const flag = args[index]!;
       const value = args[index + 1];
@@ -105,9 +109,22 @@ async function main(): Promise<void> {
     const selected = validFormat && validOptions && (flags.size === 0 || flags.size === 2) && file && !file.startsWith('--') ? file : undefined;
     const checkpoint = flags.get('--incremental');
     const environment = flags.get('--environment');
+    const incremental = checkpoint === undefined || environment === undefined ? undefined : { checkpoint, environment };
+    if (explain) {
+      const { explainVerification, formatVerificationPlan } = await import('./verify-explain.ts');
+      if (selected === undefined || (args[1] !== '--config' && args[1] !== '--workspace')) {
+        const error = 'usage: typehtml verify --explain (--config <file> | --workspace <file> [--incremental <checkpoint> --environment <key>]) [--format json|text]';
+        process.stdout.write((format === 'text' ? error : JSON.stringify({ format: 'typehtml-verify-plan/1', status: 'error', exitCode: 2, error })) + '\n');
+        process.exitCode = 2;
+        return;
+      }
+      const plan = await explainVerification(selected, args[1] === '--workspace', incremental);
+      process.stdout.write(format === 'text' ? formatVerificationPlan(plan) : JSON.stringify(plan, null, 2) + '\n');
+      process.exitCode = plan.exitCode;
+      return;
+    }
     const report = args[1] === '--workspace' ? await import('./verify-workspace.ts').then(({ verifyWorkspace, verifyWorkspaceUsageError }) =>
-      selected === undefined ? verifyWorkspaceUsageError() : verifyWorkspace(selected,
-        checkpoint === undefined || environment === undefined ? undefined : { checkpoint, environment }))
+      selected === undefined ? verifyWorkspaceUsageError() : verifyWorkspace(selected, incremental))
       : await import('./verify.ts').then(({ verifyProject, verifyUsageError }) =>
         args[1] === '--config' && selected !== undefined ? verifyProject(selected) : verifyUsageError());
     if (format === 'text') {

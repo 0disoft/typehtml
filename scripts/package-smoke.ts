@@ -214,6 +214,11 @@ async function checkCapturedStarter(
   };
   await writeFile(join(directory, 'verify.json'), JSON.stringify(verifyConfig));
   const verifyCommand = [runtime === 'bun' ? bun : node!, cli, 'verify', '--config', 'verify.json'];
+  const plan = JSON.parse(await run('installed verification plan', [...verifyCommand, '--explain'], directory));
+  expect(plan.format === 'typehtml-verify-plan/1' && plan.status === 'planned' && plan.projects.length === 1
+    && plan.projects[0].steps.map((step: { kind: string }) => step.kind).join(',') === 'generation,generation,comparison,comparison,doctor'
+    && plan.projects[0].steps[2].profile === 'v2', 'installed verification plan differs from the starter configuration');
+  checks.push(`standalone rich ${runtime}: installed verify --explain and default comparison profile`);
   const verification = JSON.parse(await run('installed CI verification', verifyCommand, directory));
   expect(verification.format === 'typehtml-verify-report/1' && verification.exitCode === 0 && verification.steps.length === 5
     && verification.steps.every((step: { exitCode: number; inputs: unknown[] }) => step.exitCode === 0 && step.inputs.length > 0),

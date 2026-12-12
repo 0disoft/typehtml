@@ -194,6 +194,10 @@ export async function writeCheckpoint(previous: CheckpointFile, checkpoint: Chec
   }
 }
 
+export function supportsProjectCheckpoint(version: number): boolean {
+  return version === 4;
+}
+
 export class VerificationCheckpoint {
   private prior?: ProjectCheckpoint;
   private config?: string;
@@ -208,10 +212,10 @@ export class VerificationCheckpoint {
   constructor(private readonly root: string, private readonly runtime: string, private readonly candidate?: ProjectCheckpoint) {}
 
   start(configPath: string, config: string, version: number) {
-    this.fallback = version !== 4 ? 'legacy-project' : this.candidate === undefined ? 'project-checkpoint-missing'
+    this.fallback = !supportsProjectCheckpoint(version) ? 'legacy-project' : this.candidate === undefined ? 'project-checkpoint-missing'
       : this.candidate.runtime !== this.runtime ? 'runtime-inputs-changed'
       : this.candidate.config !== fingerprint([configPath, config]) ? 'project-config-changed' : undefined;
-    if (version !== 4) return false;
+    if (!supportsProjectCheckpoint(version)) return false;
     this.config = fingerprint([configPath, config]);
     if (this.fallback === undefined) this.prior = this.candidate;
     return true;
