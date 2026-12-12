@@ -20,7 +20,7 @@ interface IncrementalProject {
   readonly mode: 'full' | 'partial';
   readonly fallback?: string;
   readonly doctorBindingsReused?: number;
-  readonly reused: { readonly doctor: boolean; readonly comparisons: readonly string[]; readonly scenarios: readonly string[] };
+  readonly reused: { readonly doctor: boolean; readonly comparisons: readonly string[]; readonly scenarios: readonly string[]; readonly outputConsumers?: readonly string[] };
 }
 interface IncrementalReport {
   readonly checkpoint: 'written' | 'unchanged' | 'unavailable';
@@ -41,10 +41,11 @@ export function verifyWorkspaceUsageError() {
 }
 
 function selection(id: string, state?: VerificationCheckpoint, fallback?: string): IncrementalProject {
-  const reused = state?.reused ?? { doctor: false, comparisons: [], scenarios: [] };
+  const reused = state === undefined ? { doctor: false, comparisons: [], scenarios: [] }
+    : { ...state.reused, ...(state.reusedConsumers.length ? { outputConsumers: state.reusedConsumers } : {}) };
   const reason = fallback ?? state?.fallback;
   const doctorBindingsReused = state?.doctorBindingsReused ?? 0;
-  return { id, mode: reused.doctor || doctorBindingsReused > 0 || reused.comparisons.length > 0 || reused.scenarios.length > 0 ? 'partial' : 'full',
+  return { id, mode: reused.doctor || doctorBindingsReused > 0 || reused.comparisons.length > 0 || reused.scenarios.length > 0 || reused.outputConsumers?.length ? 'partial' : 'full',
     ...(reason === undefined ? {} : { fallback: reason }),
     ...(doctorBindingsReused === 0 ? {} : { doctorBindingsReused }), reused };
 }

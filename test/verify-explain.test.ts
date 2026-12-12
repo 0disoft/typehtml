@@ -90,11 +90,11 @@ test('verify/5 explains required consumer files and samples and rejects incompat
   await writeFile(config, JSON.stringify({ ...canonical, format: 'typehtml-verify/5', outputConsumers: [consumer] }));
   const report = await explainVerification(config, false);
   expect(report.exitCode).toBe(0);
-  expect(report.projects?.[0]).toMatchObject({ incremental: { eligible: false, reasons: expect.arrayContaining(['verify/5 does not support checkpoints']) } });
+  expect(report.projects?.[0]).toMatchObject({ incremental: { eligible: false, reasons: ['incremental verification requires a workspace'] } });
   const project = report.projects?.[0];
   if (!project || 'error' in project) throw new Error('missing project plan');
   expect(project.steps.at(-1)).toEqual({ kind: 'output-consumer', comparison: 'send', path: 'report.json',
-    samples: ['success'], sources: ['consumer.ts'] });
+    samples: ['success'], sources: ['consumer.ts'], checkpointEligible: false });
   await writeFile(config, JSON.stringify({ ...canonical, comparisons: [{ ...canonical.comparisons[0], profile: 'v1' }] }));
   const error = run('--config', config, '--explain');
   expect(error.exit).toBe(2);

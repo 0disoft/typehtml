@@ -49,7 +49,7 @@ async function projectPlan(file: string, workspace?: WorkspaceContext) {
     ...selected.suites.map((suite, index) => ({ kind: 'submission-suite', index, ...suite })),
     ...(selected.browserEvidence ? [{ kind: 'browser-evidence', ...selected.browserEvidence,
       checkpointEligible: incremental.eligible && selected.browserEvidence.profile === 'v4' }] : []),
-    ...selected.outputConsumers.map(spec => ({ kind: 'output-consumer', ...spec })),
+    ...selected.outputConsumers.map(spec => ({ kind: 'output-consumer', ...spec, checkpointEligible: incremental.eligible })),
   ];
   return { config, root: selected.root, version, incremental, runtimeInputs: workspace?.runtimeInputs, steps };
 }

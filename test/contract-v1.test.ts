@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { bindContractAction, createIdempotencyKey, createSchemaFormHandler, defineContractFormView, defineFormContract, executeIdempotent, idempotencyDigest, InMemoryIdempotencyStore, readFormActionIdentity } from '../src/index.ts';
 import { CONTRACT_SUBMISSION_MEDIA_TYPE, encodeRowKey, keyedFieldName, rowOrderName, sendStructuredSubmission, STRUCTURED_SUBMISSION_MEDIA_TYPE, SubmissionHttpError, SubmissionTransportError } from '../src/browser.ts';
-import { defineContractVerification, defineContractBrowserVerification, writeContractPlaywrightEvidence, type BrowserEvidenceEngine,
+import { writeFormOutputConsumerEvidence, defineContractVerification, defineContractBrowserVerification, writeContractPlaywrightEvidence, type BrowserEvidenceEngine,
   type BrowserSubmissionMatrixReport, type BrowserSubmissionReportV4, type ContractPlaywrightRecording } from '../src/testing/index.ts';
 import { compareFormFiles } from '../src/contract/form-diff.ts';
 import { migrateFormContract } from '../src/contract/migrate-form.ts';
@@ -643,5 +643,71 @@ test('verify/4 reuses strict profiles and drops replay results on baseline chang
     await check(1, []);
     await writeFile(baseline, JSON.stringify(contract.definition));
     await check(0, ['action-1', 'action-2']);
+  } finally { await rm(root, { recursive: true, force: true }); }
+}, 60000);
+
+test('verify/5 only reuses fresh output proof and preserves full diagnostics and the last successful checkpoint', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'typehtml-consumer-cache-'));
+  try {
+    const contractPath = join(root, 'form.json');
+    const baseline = join(root, 'baseline.json');
+    const workspace = join(root, 'workspace.json');
+    const options = { checkpoint: join(root, 'cache'), environment: 'consumer' };
+    await writeFile(workspace, JSON.stringify({ format: 'typehtml-verify-workspace/2', sharedInputs: [],
+      projects: [{ id: 'app', root: '.', config: 'verify.json', runtimeInputs: [] }] }));
+    await writeFile(contractPath, JSON.stringify(contract.definition));
+    await writeFile(baseline, JSON.stringify(contract.definition));
+    await generateFiles({ contractPath, outDir: join(root, 'generated'), rootDir: root });
+    const { verify } = await recordCanonicalEvidence(root, contract, undefined, undefined, true);
+    const config = JSON.parse(await readFile(verify, 'utf8'));
+    const key = config.comparisons.find((step: { actionId: string }) => step.actionId === 'save').id;
+    const spec = { comparison: key, path: 'output.json', requiredSamples: ['receipt'], sources: ['renderer.js'] };
+    config.format = 'typehtml-verify/5';
+    config.outputConsumers = [spec];
+    await writeFile(verify, JSON.stringify(config));
+    const renderer = join(root, 'renderer.js');
+    await writeFile(renderer, 'original');
+    await writeFormOutputConsumerEvidence({
+      baseline: contract, candidate: contract, actionId: 'save',
+      samples: [{ id: 'receipt', output: { receipt: 'example' } }],
+      consumer: { schema: z.object({ receipt: z.string() }), consume() {} },
+    }, { root, comparisonId: key, path: spec.path, sources: spec.sources });
+    async function check(exit: 0 | 1 | 2 | 3, hit = false, environment = options.environment) {
+      const { result: { incremental, ...actual }, phases } = await measureVerification(() => verifyWorkspace(workspace, { ...options, environment }));
+      expect(actual.exitCode).toBe(exit);
+      expect(JSON.stringify(actual)).toBe(JSON.stringify(await verifyWorkspace(workspace)));
+      expect(incremental?.projects[0]?.reused.outputConsumers).toEqual(hit ? [key] : undefined);
+      if (hit) expect(phases['output-consumer']?.parses).toBe(0);
+      return incremental;
+    }
+    await check(0);
+    await check(0, true);
+    const prior = await readFile(options.checkpoint);
+    await writeFile(renderer, 'modified');
+    await check(3);
+    await rm(renderer);
+    await check(3);
+    await writeFile(renderer, 'original');
+    const file = join(root, spec.path);
+    const evidence = await readFile(file, 'utf8');
+    await rm(file);
+    await check(3);
+    await writeFile(file, evidence.replace('"passed"', '"consumer-rejected"'));
+    await check(1);
+    await writeFile(file, evidence);
+    spec.requiredSamples.push('another');
+    await writeFile(verify, JSON.stringify(config));
+    await check(3);
+    spec.requiredSamples.pop();
+    await writeFile(verify, JSON.stringify(config));
+    const changed = { ...contract.definition.actions.save, path: '/other' };
+    await writeFile(baseline, JSON.stringify({ ...contract.definition, actions: { ...contract.definition.actions, save: changed } }));
+    const result = await verifyWorkspace(workspace, options);
+    expect(JSON.stringify(result.projects)).toContain('action-contract-mismatch');
+    expect(result.projects).toEqual((await verifyWorkspace(workspace)).projects);
+    expect(await readFile(options.checkpoint)).toEqual(prior);
+    await writeFile(baseline, JSON.stringify(contract.definition));
+    await check(0, true);
+    expect((await check(0, false, 'different'))?.fallback).toBe('environment-changed');
   } finally { await rm(root, { recursive: true, force: true }); }
 }, 60000);

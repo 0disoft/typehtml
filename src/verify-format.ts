@@ -111,6 +111,7 @@ export function formatVerifyText(report: VerifyReport | VerifyWorkspaceReport): 
         ...listDetails(reused.comparisons, id => `  reused comparison ${quote(id)}`),
         ...(reused.doctor ? ['  reused Doctor analysis'] : []),
         ...(selected.doctorBindingsReused === undefined ? [] : ['  reused Doctor bindings: ' + selected.doctorBindingsReused]),
+        ...listDetails(reused.outputConsumers ?? [], id => `  reused output consumer ${quote(id)}`),
         ...listDetails(reused.scenarios, id => `  reused browser scenario ${quote(id)}`));
     }
   }

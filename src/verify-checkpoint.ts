@@ -8,6 +8,7 @@ import { withinRoot, type VerifiedProjection } from './doctor/config.ts';
 import { IncrementalBindings, decodeDoctorBindings, encodeDoctorBindings } from './doctor/incremental.ts';
 import type { DoctorEvidenceReport } from './doctor/types.ts';
 import type { IncrementalComparison } from './contract/form-diff.ts';
+import { MAX_OUTPUT_CONSUMER_SAMPLES, outputConsumerSampleId } from './testing/output-consumer-evidence.ts';
 import { VERSION } from './version.ts';
 import { readVerificationBytes, recordVerificationParse } from './verify-metrics.ts';
 
@@ -66,6 +67,12 @@ export interface DoctorCheckpoint {
   readonly projections: readonly VerifiedProjection[];
   readonly bindings?: string;
 }
+interface ConsumerEntry {
+  readonly key: string;
+  readonly digest: string;
+  readonly sources: readonly string[];
+  readonly samples: readonly string[];
+}
 interface BrowserEntry { readonly id: string; readonly digest: string }
 export interface ProjectCheckpoint {
   readonly config: string;
@@ -73,6 +80,7 @@ export interface ProjectCheckpoint {
   readonly doctor?: DoctorCheckpoint;
   readonly comparisons: readonly ComparisonEntry[];
   readonly browser: readonly BrowserEntry[];
+  readonly consumers?: readonly ConsumerEntry[];
 }
 interface Checkpoint {
   readonly workspace: string;
@@ -129,6 +137,14 @@ function decodeCheckpoint(bytes: Uint8Array): Checkpoint | undefined {
     const browser = list(project?.browser, 1024);
     if (project === undefined || !hash(project.config) || !hash(project.runtime) ||
         (project.doctor !== undefined && !validDoctor(project.doctor)) || comparisons === undefined || browser === undefined) return;
+    if (project.consumers !== undefined && !list(project.consumers, 64)?.every(value => {
+      const entry = object(value);
+      const sources = list(entry?.sources, 64);
+      const samples = list(entry?.samples, MAX_OUTPUT_CONSUMER_SAMPLES);
+      return typeof entry?.key === 'string' && hash(entry.digest) && sources?.length && sources.every(hash) &&
+        samples?.length && new Set(samples).size === samples.length &&
+        samples.every(id => typeof id === 'string' && outputConsumerSampleId.test(id));
+    })) return;
     if (!comparisons.every(value => {
       const comparison = object(value);
       const report = object(comparison?.report);
@@ -195,7 +211,7 @@ export async function writeCheckpoint(previous: CheckpointFile, checkpoint: Chec
 }
 
 export function supportsProjectCheckpoint(version: number): boolean {
-  return version === 4;
+  return version === 4 || version === 5;
 }
 
 export class VerificationCheckpoint {
@@ -205,6 +221,9 @@ export class VerificationCheckpoint {
   private reusedDoctorInputs?: readonly ObservedVerifyInput[];
   doctorBindingsReused = 0;
   private readonly comparisons: ComparisonEntry[] = [];
+  private readonly consumers: ConsumerEntry[] = [];
+  private readonly reusedConsumerInputs: ObservedVerifyInput[] = [];
+  readonly reusedConsumers: string[] = [];
   private readonly browser: BrowserEntry[] = [];
   readonly reused = { doctor: false, comparisons: [] as string[], scenarios: [] as string[] };
   fallback?: string;
@@ -231,6 +250,18 @@ export class VerificationCheckpoint {
     const report = await compute();
     this.comparisons.push({ key, digest, report });
     return report;
+  }
+
+  consumer(key: string, digest: string) {
+    return this.prior?.consumers?.find(entry => entry.key === key && entry.digest === digest);
+  }
+
+  recordConsumer(entry: ConsumerEntry, reusedFiles?: readonly ObservedVerifyInput[]) {
+    this.consumers.push(entry);
+    if (reusedFiles) {
+      this.reusedConsumers.push(entry.key);
+      this.reusedConsumerInputs.push(...reusedFiles);
+    }
   }
 
   checkScenario(id: string, digest: string): boolean {
@@ -267,13 +298,17 @@ export class VerificationCheckpoint {
     }
   }
 
-  async recheck() { return this.reusedDoctorInputs === undefined || await this.matches(this.reusedDoctorInputs); }
+  async recheck() {
+    return (this.reusedDoctorInputs === undefined || await this.matches(this.reusedDoctorInputs)) &&
+      await this.matches(this.reusedConsumerInputs);
+  }
 
   invalidate(reason: string) {
     this.fallback = reason;
     this.config = undefined;
     this.reused.doctor = false;
     this.doctorBindingsReused = 0;
+    this.reusedConsumers.length = 0;
     this.reused.comparisons.length = 0;
     this.reused.scenarios.length = 0;
   }
@@ -281,7 +316,7 @@ export class VerificationCheckpoint {
   snapshot(): ProjectCheckpoint | undefined {
     if (this.config === undefined || this.comparisons.length > 1024 || this.browser.length > 1024) return;
     return { config: this.config, runtime: this.runtime, ...(this.doctor === undefined ? {} : { doctor: this.doctor }),
-      comparisons: this.comparisons, browser: this.browser };
+      comparisons: this.comparisons, browser: this.browser, ...(this.consumers.length ? { consumers: this.consumers } : {}) };
   }
 
   private async matches(files: readonly ObservedVerifyInput[], observed?: ReadonlyMap<string, string>): Promise<boolean> {

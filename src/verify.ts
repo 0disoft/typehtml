@@ -178,7 +178,7 @@ export async function verifyProject(configPath: string, appRoot?: string, checkp
       }
     }
     for (const spec of selected.outputConsumers) {
-      steps.push(await step('output-consumer', (input) => inspectOutputConsumer(selected.root, spec, consumerComparisons.get(spec.comparison), input), spec.comparison));
+      steps.push(await step('output-consumer', (input) => inspectOutputConsumer(selected.root, spec, consumerComparisons.get(spec.comparison), input, incremental), spec.comparison));
     }
     if (incremental !== undefined) {
       let unchanged = false;
