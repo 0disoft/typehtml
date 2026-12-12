@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.27.0 — Live HTML previews in Doctor
+
+- Opt into versioned editor diagnostics via LSP `initializationOptions.liveHtml` or VS Code 0.2.0's `typehtml.liveHtml`. Saved diagnostics remain the default.
+- Navigate to verified JSON declarations and review versioned quick fixes for unambiguous field typos and missing multipart encoding.
+
 ## 1.26.0 — Recover choices and ordered inputs after a 422
 
 - Opt into `restoreChoices: true` for checkbox, radio, multiple-select and repeated text patches. The existing scalar `values` patch keeps its format.

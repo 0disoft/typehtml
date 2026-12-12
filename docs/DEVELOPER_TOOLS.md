@@ -383,7 +383,7 @@ callbacks. User callbacks and per-code overrides continue to work.
 
 ## Connect saved HTML snapshots to VS Code
 
-The optional `typehtml-vscode-0.1.4.vsix` is separate from the npm archive. Install
+The optional `typehtml-vscode-0.2.0.vsix` is separate from the npm archive. Install
 `@0disoft/typehtml` (or a local tarball) in the application, build the VSIX from the public repository as described below, use VS Code's **Extensions: Install from
 VSIX...**, then configure a trusted local workspace:
 
@@ -400,8 +400,19 @@ not run workspace executables. Open/save HTML files to refresh diagnostics; use
 recapturing HTML externally. Clients shut down before replacement and are
 disposed on deactivation.
 
-Diagnostics describe saved HTML explicitly selected by the Doctor config. They
-do not analyze unsaved edits or JSX/TSX/Astro/Svelte sources. Capturing selected
+Saved HTML is the default. Set `"typehtml.liveHtml": true` in the trusted
+folder to send full HTML buffers to its local CLI. Only files with a unique
+entry in the Doctor config receive previews. Changes refresh that document
+only. The Problems panel marks them **TypeHTML (preview)**. Save or close
+to restore disk diagnostics. Previews never update verification evidence.
+
+Use **Go to Definition** on a control to open the matching verified JSON
+declaration. **Quick Fix** offers a versioned edit for a unique one-edit
+field typo or missing multipart enctype. It skips conflicts, existing
+encoding overrides and forms with alternate actions. No change is automatic.
+The extension limits JSON-encoded text to 960 KiB to fit the 1 MiB RPC
+frame. Save larger files for normal disk checks. JSX/TSX/Astro/Svelte
+sources are outside this mode. Capturing selected
 rendered states remains a separate explicit operation. A successful snapshot
 check does not prove complete application correctness. The extension source and
 build instructions are under `integrations/vscode` in the source repository;
@@ -416,7 +427,7 @@ npm ci
 npm run package
 ```
 
-The generated archive is `../../artifacts/typehtml-vscode-0.1.4.vsix`. It has no Marketplace listing. See the extension's [source README](https://github.com/0disoft/typehtml/blob/main/integrations/vscode/README.md) for workspace/trust behavior.
+The generated archive is `../../artifacts/typehtml-vscode-0.2.0.vsix`. It has no Marketplace listing. See the extension's [source README](https://github.com/0disoft/typehtml/blob/main/integrations/vscode/README.md) for workspace/trust behavior.
 
 ## Generate a static form catalog
 
