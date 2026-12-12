@@ -1,3 +1,4 @@
+import { comparisonNames as profileNames, supportsVerifyProfile } from './contract/comparison-profiles.ts';
 import { dirname, posix, resolve, win32 } from 'node:path';
 import type { JsonObject, JsonValue } from './contract/strict-json.ts';
 import { CAPTURE_STATE_ID } from './doctor/capture-redaction.ts';
@@ -161,8 +162,9 @@ export function parseVerifyConfig(value: JsonValue, configPath: string, version:
     const failOn = step.failOn === undefined ? 'breaking' : step.failOn;
     if (failOn !== 'breaking' && failOn !== 'any-risk') throw new TypeError(`${path}.failOn must be breaking or any-risk`);
     const profile = step.profile === undefined ? 'v2' : step.profile;
-    if (profile !== 'v2' && profile !== 'v3' && profile !== 'v4' && !(named && profile === 'v5') && !(canonical && profile === 'v6')) {
-      throw new TypeError(`${path}.profile must be ${canonical ? 'v2, v3, v4, v5 or v6' : named ? 'v2, v3, v4 or v5' : 'v2, v3 or v4'}`);
+    if (!supportsVerifyProfile(profile, version)) {
+      const allowed = profileNames.filter(name => supportsVerifyProfile(name, version));
+      throw new TypeError(path + '.profile must be ' + allowed.slice(0, -1).join(', ') + ' or ' + allowed.at(-1));
     }
     return { key, before: toPath(step.before, `${path}.before`), after: toPath(step.after, `${path}.after`), failOn, profile,
       actionId: canonical ? text(step.actionId, `${path}.actionId`) : undefined,

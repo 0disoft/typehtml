@@ -1,3 +1,4 @@
+import type { NativeComparisonProfile } from '../contract/comparison-profiles.ts';
 import { win32 } from 'node:path';
 import { validateNativeFormActions, type NativeFormActions, type NativeFormActionTarget } from '../form/native-actions.ts';
 import { validateFormAddress } from '../form/form-options.ts';
@@ -13,7 +14,7 @@ interface NativeVerificationContract {
   readonly outDir: string;
   /** Defaults to action-1, action-2, and so on in native submitter order. */
   readonly stepId?: string;
-  readonly profile?: 'v2' | 'v3' | 'v4' | 'v5';
+  readonly profile?: NativeComparisonProfile;
   readonly failOn?: 'breaking' | 'any-risk';
 }
 interface NativeVerificationScenario {
@@ -41,7 +42,7 @@ interface VerificationContract {
   readonly formId: string;
   readonly states: readonly string[];
   readonly generation: { id: string; source: string; outDir: string };
-  readonly comparison: { id: string; before: string; after: string; failOn: 'breaking' | 'any-risk'; profile: 'v2' | 'v3' | 'v4' | 'v5' };
+  readonly comparison: { id: string; before: string; after: string; failOn: 'breaking' | 'any-risk'; profile: NativeComparisonProfile };
 }
 
 type RecoveryScenario = FormSubmissionScenario & Readonly<Pick<FormSubmissionFixtureOptions, 'invalid' | 'corrected'>>;

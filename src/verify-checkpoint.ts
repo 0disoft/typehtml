@@ -1,3 +1,4 @@
+import { comparisonProfiles } from './contract/comparison-profiles.ts';
 import { randomUUID } from 'node:crypto';
 import { link, lstat, opendir, realpath, rename, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, relative, resolve } from 'node:path';
@@ -132,7 +133,7 @@ function decodeCheckpoint(bytes: Uint8Array): Checkpoint | undefined {
       const comparison = object(value);
       const report = object(comparison?.report);
       return typeof comparison?.key === 'string' && hash(comparison.digest) && Array.isArray(report?.changes) &&
-        (report.format === 'typehtml-form-diff/2' || report.format === 'typehtml-form-diff/3') &&
+        Object.values(comparisonProfiles).some(profile => profile.cacheable && profile.format === report.format) &&
         typeof report.status === 'string' && typeof report.decodedShape === 'string';
     }) || !browser.every(value => {
       const scenario = object(value);

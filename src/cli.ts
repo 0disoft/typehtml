@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { runDoctor, runDoctorEvidence, configErrorReport } from './doctor/analyze.ts';
+import { comparisonNames, comparisonProfiles, isComparisonProfile } from './contract/comparison-profiles.ts';
 import { VERSION } from './version.ts';
 import { formatDoctorReport, type DoctorOutputFormat } from './doctor/format.ts';
 
@@ -10,7 +11,7 @@ Usage:
   typehtml doctor --config <file> [--format json|text|sarif|json-v2] [--watch]
   typehtml capture --config <file> --out-dir <new-directory>
   typehtml catalog --config <file> --out-dir <new-directory>
-  typehtml compare --before <manifest> --after <manifest> [--action <id>] [--format v1|v2|v3|v4|v5|v6] [--fail-on breaking|any-risk]
+  typehtml compare --before <manifest> --after <manifest> [--action <id>] [--format ${comparisonNames.join('|')}] [--fail-on breaking|any-risk]
   typehtml verify --config <file> [--format json|text]
   typehtml verify --workspace <file> [--format json|text]
   typehtml verify --workspace <file> --incremental <checkpoint> --environment <key> [--format json|text]
@@ -56,7 +57,7 @@ async function main(): Promise<void> {
     return;
   }
   if (args[0] === 'compare') {
-    let reportFormat = 'typehtml-form-diff/1';
+    let reportFormat: string = comparisonProfiles.v1.format;
     try {
       const values = new Map<string, string>();
       for (let index = 1; index < args.length; index++) {
@@ -69,14 +70,12 @@ async function main(): Promise<void> {
       const after = values.get('--after');
       const gate = values.get('--fail-on');
       const version = values.get('--format') ?? 'v1';
-      if (version === 'v2') reportFormat = 'typehtml-form-diff/2';
-      if (version === 'v3') reportFormat = 'typehtml-form-diff/3';
-      if (version === 'v4') reportFormat = 'typehtml-form-diff/4';
-      if (version === 'v5') reportFormat = 'typehtml-form-diff/5';
-      if (version === 'v6') reportFormat = 'typehtml-form-diff/6';
+      if (isComparisonProfile(version)) reportFormat = comparisonProfiles[version].format;
       if (before === undefined || after === undefined || gate !== undefined && gate !== 'breaking' && gate !== 'any-risk' ||
-          version !== 'v1' && version !== 'v2' && version !== 'v3' && version !== 'v4' && version !== 'v5' && version !== 'v6') {
-        const formats = version === 'v6' ? 'v1|v2|v3|v4|v5|v6' : version === 'v5' ? 'v1|v2|v3|v4|v5' : version === 'v4' ? 'v1|v2|v3|v4' : 'v1|v2';
+          !isComparisonProfile(version)) {
+        // Preserve the historical usage text of older profiles.
+        const end = comparisonNames.indexOf(isComparisonProfile(version) ? version : 'v1');
+        const formats = comparisonNames.slice(0, end < 3 ? 2 : end + 1).join('|');
         throw new TypeError('usage: typehtml compare --before <manifest> --after <manifest> [--format ' + formats + '] [--fail-on breaking|any-risk]');
       }
       const { compareFormFiles, formDiffFailsGate } = await import('./contract/form-diff.ts');

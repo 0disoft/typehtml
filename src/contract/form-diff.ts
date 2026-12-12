@@ -1,3 +1,4 @@
+import { cacheableComparison, comparisonProfiles, type ComparisonProfile } from './comparison-profiles.ts';
 import { realpath } from 'node:fs/promises';
 import { canonicalJson } from './canonical-json.ts';
 import { readContractSnapshot, type ContractSnapshot, type ContractSnapshotCache } from './json-snapshot.ts';
@@ -14,7 +15,6 @@ import { contractFromSnapshot } from '../form/contract-projection.ts';
 import { describeOutputChanges, type OutputChangeDetail } from './form-diff-output.ts';
 import type { OutputContract } from './types.ts';
 
-type ComparisonProfile = 'v1' | 'v2' | 'v3' | 'v4' | 'v5' | 'v6';
 type Effect = 'breaking' | 'compatible' | 'unknown';
 type Change = Readonly<{ path: string; effect: Effect; message: string; outputChanges?: readonly OutputChangeDetail[] }>;
 type DecodedShape = 'changed' | 'unchanged' | 'unknown';
@@ -126,7 +126,8 @@ function addComparisons(before: DeclaredForm, after: DeclaredForm, version: Comp
   if (sameDeclaration) {
     return { status: 'compatible' as const, changes, shapes, evidence, replayTargets };
   }
-  const withReplay = version === 'v4' || version === 'v5' || version === 'v6';
+  const profile = comparisonProfiles[version];
+  const withReplay = profile.replay !== 'none';
   const canonical = before.identity === undefined ? undefined : { id: before.id, primary: before.id === before.identity.primaryActionId };
   const add: AddFormChange = (path, effect, message, decoded = 'unchanged', counts, targets) => {
     if (targets?.length) replayTargets.set(changes.length, targets);
@@ -153,7 +154,7 @@ function addComparisons(before: DeclaredForm, after: DeclaredForm, version: Comp
         'unchanged', undefined, limitReplayTargets('multipart', key, next));
     }
   } else if (!equal(before.multipart, after.multipart)) {
-    if (version === 'v3' && before.rich !== undefined && after.rich !== undefined) compareMultipartFileLimit(before.rich, after.rich, add, equal, canonical);
+    if (profile.counts && before.rich !== undefined && after.rich !== undefined) compareMultipartFileLimit(before.rich, after.rich, add, equal, canonical);
     else add('/multipart', 'unknown', 'Multipart limits changed. Review existing uploads.');
   }
   for (const key of Object.keys(before.limits).sort() as (keyof FormReadLimits)[]) {
@@ -192,9 +193,9 @@ function addComparisons(before: DeclaredForm, after: DeclaredForm, version: Comp
         }
       }
     }
-    if ((version === 'v3' || withReplay) && before.rich !== undefined && after.rich !== undefined) {
-      compareRichDeclarations(before.rich, after.rich, add, equal, pointer, version === 'v3', canonical,
-        version === 'v6' && keyedReplayActions(before, after) !== undefined);
+    if ((profile.counts || withReplay) && before.rich !== undefined && after.rich !== undefined) {
+      compareRichDeclarations(before.rich, after.rich, add, equal, pointer, profile.counts, canonical,
+        profile.replay === 'strict-with-canonical-urlencoded' && keyedReplayActions(before, after) !== undefined);
     } else {
       if (!equal(before.collections, after.collections)) add('/collections', 'unknown', 'Collection declarations changed.', 'unknown');
       if (!equal(before.uploads, after.uploads)) add('/uploads', 'unknown', 'File field declarations changed.', 'unknown');
@@ -216,13 +217,13 @@ function changeStatus(changes: readonly Change[]): Effect {
 }
 
 function formatDiffV1(status: Effect, changes: Change[]) {
-  return { format: 'typehtml-form-diff/1' as const, status, scope: 'declared-wire' as const,
+  return { format: comparisonProfiles.v1.format, status, scope: 'declared-wire' as const,
     applicationBehavior: 'not-evaluated' as const, changes };
 }
 
 function formatDiffV2(status: Effect, changes: Change[], shapes: DecodedShape[]) {
   const decodedShape: DecodedShape = shapes.includes('changed') ? 'changed' : shapes.includes('unknown') ? 'unknown' : 'unchanged';
-  return { format: 'typehtml-form-diff/2' as const, status, decodedShape, scope: 'declared-wire-and-decoded-input' as const,
+  return { format: comparisonProfiles.v2.format, status, decodedShape, scope: 'declared-wire-and-decoded-input' as const,
     applicationBehavior: 'not-evaluated' as const, changes: changes.map(({ effect, ...change }, index) => ({
       ...change, wireEffect: effect, decodedShape: shapes[index]!,
     })) };
@@ -230,7 +231,7 @@ function formatDiffV2(status: Effect, changes: Change[], shapes: DecodedShape[])
 
 function formatDiffV3(status: Effect, changes: Change[], shapes: DecodedShape[], evidence: readonly (CountEvidence | undefined)[]) {
   const report = formatDiffV2(status, changes, shapes);
-  return { ...report, format: 'typehtml-form-diff/3' as const, changes: report.changes.map((change, index) =>
+  return { ...report, format: comparisonProfiles.v3.format, changes: report.changes.map((change, index) =>
     evidence[index] === undefined ? change : { ...change, counts: evidence[index] },
   ) };
 }
@@ -239,8 +240,8 @@ type FormDiffV1 = ReturnType<typeof formatDiffV1>;
 type FormDiffV2 = ReturnType<typeof formatDiffV2>;
 type FormDiffV3 = ReturnType<typeof formatDiffV3>;
 type FormDiffV4 = Awaited<ReturnType<typeof compareV4>>;
-type FormDiffV5 = Awaited<ReturnType<typeof compareStrict<5>>>;
-type FormDiffV6 = Awaited<ReturnType<typeof compareStrict<6>>>;
+type FormDiffV5 = Awaited<ReturnType<typeof compareStrict<'v5'>>>;
+type FormDiffV6 = Awaited<ReturnType<typeof compareStrict<'v6'>>>;
 
 const reasonOrder = ['budget-exhausted', 'no-confirmed-rejection', 'before-rejected', 'no-candidate', 'out-of-scope'] as const;
 
@@ -293,12 +294,13 @@ type DeclaredComparison = ReturnType<typeof addComparisons>;
 
 async function compareV4(before: DeclaredForm, after: DeclaredForm, comparison: DeclaredComparison) {
   const { result } = await compareWithReplay(before, after, comparison, false);
-  return { ...result, format: 'typehtml-form-diff/4' as const };
+  return { ...result, format: comparisonProfiles.v4.format };
 }
 
-async function compareStrict<Version extends 5 | 6>(version: Version, before: DeclaredForm, after: DeclaredForm, comparison: DeclaredComparison) {
-  const { result, reasons } = await compareWithReplay(before, after, comparison, true, version === 6);
-  return { ...result, format: `typehtml-form-diff/${version}` as const, changes: result.changes.map((change, index) => {
+async function compareStrict<Version extends 'v5' | 'v6'>(version: Version, before: DeclaredForm, after: DeclaredForm, comparison: DeclaredComparison) {
+  const { result, reasons } = await compareWithReplay(before, after, comparison, true, comparisonProfiles[version].replay === 'strict-with-canonical-urlencoded');
+  const format: (typeof comparisonProfiles)[Version]['format'] = comparisonProfiles[version].format;
+  return { ...result, format, changes: result.changes.map((change, index) => {
     const reason = reasons.get(index);
     return reason === undefined ? change : { ...change, replay: { reason } };
   }) };
@@ -312,8 +314,8 @@ function compareDeclared(before: DeclaredForm, after: DeclaredForm, version: Com
 function compareDeclared(before: DeclaredForm, after: DeclaredForm, version: ComparisonProfile): FormDiffV1 | DetailedComparison {
   const comparison = addComparisons(before, after, version);
   if (version === 'v4') return compareV4(before, after, comparison);
-  if (version === 'v5') return compareStrict(5, before, after, comparison);
-  if (version === 'v6') return compareStrict(6, before, after, comparison);
+  if (version === 'v5') return compareStrict('v5', before, after, comparison);
+  if (version === 'v6') return compareStrict('v6', before, after, comparison);
   const { status, changes, shapes, evidence } = comparison;
   if (version === 'v3') return formatDiffV3(status, changes, shapes, evidence);
   return version === 'v1' ? formatDiffV1(status, changes) : formatDiffV2(status, changes, shapes);
@@ -346,7 +348,7 @@ export async function inspectFormComparison(beforePath: string, afterPath: strin
   if (after.status === 'rejected') throw after.reason;
   const { value: left } = before;
   const { value: right } = after;
-  const report = reuse !== undefined && (profile === 'v2' || profile === 'v3') && left.identity !== undefined && right.identity !== undefined
+  const report = reuse !== undefined && cacheableComparison(profile) && left.identity !== undefined && right.identity !== undefined
     ? reuse([profile, left.identity.contractSha256, right.identity.contractSha256, 'output-diagnostics/1'],
       () => compareDeclared(left, right, profile))
     : await compareDeclared(left, right, profile);
