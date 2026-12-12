@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.26.0 — Recover choices and ordered inputs after a 422
+
+- Opt into `restoreChoices: true` for checkbox, radio, multiple-select and repeated text patches. The existing scalar `values` patch keeps its format.
+- Apply a freshly resolved plan with `captureFormFeedback(...).apply(state)` or merge `feedbackValuePatch(plan)` into controlled React or Svelte state. File errors can prompt reselection without assigning file values.
+
 ## 1.25.0 — Replay canonical multipart submissions
 
 - Opt into `compare --format v7` or select v7 in verify/4 and verify/5. Check action-specific upload requirements, file counts, byte limits and multipart part budgets using bounded synthetic requests.

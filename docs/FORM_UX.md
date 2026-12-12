@@ -32,9 +32,8 @@ It returns the original submission result and displays and focuses a structured
 422 in the dedicated mount. The application still handles success and transport
 failures. Set `title`, `fieldErrorClass` and `rowKeys` to match the layout.
 Use `data-typehtml-field-error` on server-rendered field feedback with matching
-`aria-describedby` IDs so it is replaced on the next response. Repeated
-controls and choice groups retain their values; custom normalization for those
-controls can use the lower-level recovery API.
+`aria-describedby` IDs so it is replaced on the next response. By default, repeated
+controls and choice groups retain their values.
 
 ### Submit and commit host-rendered feedback
 
@@ -95,9 +94,62 @@ void sent?.then(result => {
 });
 ```
 
-The plan changes no DOM or framework state. Repeated fields, file inputs and
-choice groups receive no automatic value patch. They can still use the
-applicable error metadata or a custom recovery policy.
+### Restore choices and repeated inputs
+
+Set `restoreChoices: true` when calling `createNativeFormFeedback`,
+`captureFormFeedback` or `submitFormWithFeedback`. The default plan contains
+only scalar strings in `values`, plus field and summary information.
+Opting in adds three properties while keeping `values` unchanged.
+
+| Property | Meaning |
+| --- | --- |
+| `choices` | A boolean for a lone checkbox, ordered string arrays for checkbox groups, radios and multiple selects |
+| `repeated` | One string per same-name text control, in submission order, including duplicates |
+| `reselectFiles` | Names of unchanged file inputs with field errors |
+
+For direct DOM updates, capture once at submission. Calling `plan(state)`
+only computes a plan. Calling `apply(state)` checks the controls again,
+applies the value patches and returns the plan for rendering messages.
+
+```ts
+const recovery = captureFormFeedback(form, {
+  restoreChoices: true, rowKeys: { items: 'rowId' },
+});
+const result = await submitNativeForm(event, task);
+if (result?.status === 'invalid') {
+  const plan = recovery.apply(result.state);
+  renderFeedback(plan.fields, plan.summary.items);
+}
+```
+
+For controlled state, import `feedbackValuePatch` and `submitFormWithFeedback`
+from the browser, React or Svelte entry point. The helper combines all
+three value maps into a frozen object keyed by the original control names.
+Use the same commit and focus sequence as above.
+
+```ts
+submitFormWithFeedback(event, task, {
+  restoreChoices: true,
+  async apply(plan) {
+    const patch = feedbackValuePatch(plan);
+    setValues(previous => ({ ...previous, ...patch }));
+    renderFeedback(plan.fields, plan.summary.items);
+    await afterRender();
+  },
+});
+```
+
+Only explicitly returned values are patched. A missing name leaves a
+selection untouched. An empty array clears a selection. A checked single
+checkbox must match its submitted value, usually `"on"`. The helper skips
+unavailable choices, ambiguous duplicates, out-of-order selections and
+repeated groups with a different number of values. It also skips controls
+edited or replaced while waiting. Move existing keyed rows with their
+hidden keys and order controls.
+
+File values are never assigned. Native feedback appends a configurable
+`fileReselectHint` to file errors. Controlled renderers can use
+`plan.reselectFiles` to provide the same guidance.
 
 Use `collectionRows` when the application owns row ordering. Give the view a
 list of keys and member defaults per declared collection. Use wire strings or
