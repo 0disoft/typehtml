@@ -3,7 +3,7 @@ import type { HtmlAttributes } from '../form/attributes.ts';
 
 export { focusNativeErrorSummary } from '../form/focus.ts';
 export { captureFormRecovery, type FormRecovery, type FormRecoveryOptions } from '../form/browser-recovery.ts';
-export { captureFormFeedback, type FormFeedbackPlan, type FormFeedbackField, type FormFeedbackSummaryItem, type FormFeedbackRecovery } from '../form/feedback-plan.ts';
+export { captureFormFeedback, feedbackValuePatch, type FormFeedbackOptions, type FormFeedbackChoice, type FormChoicePatch, type FormFeedbackPlan, type FormFeedbackField, type FormFeedbackSummaryItem, type FormFeedbackRecovery } from '../form/feedback-plan.ts';
 export { submitFormWithFeedback, type FormFeedbackSubmissionOptions } from '../form/feedback-submission.ts';
 export { submitNativeForm, sendStructuredSubmission, type BrowserSubmissionOptions, type StructuredSubmissionSendOptions } from '../form/browser-submission.ts';
 export { SubmissionHttpError, SubmissionTransportError, type SubmissionRetryAfter } from '../form/submission-failure.ts';

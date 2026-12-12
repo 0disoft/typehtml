@@ -1,10 +1,11 @@
-import { recoveryControls, type FormRecoveryOptions, type RecoveryControl } from './browser-recovery.ts';
-import { captureResolvedFormFeedback, type ResolvedFormFeedback } from './feedback-plan.ts';
+import { recoveryControls, type RecoveryControl } from './browser-recovery.ts';
+import { applyResolvedValues, captureResolvedFormFeedback, type FormFeedbackOptions, type ResolvedFormFeedback } from './feedback-plan.ts';
 import { submitNativeForm, type BrowserSubmissionOptions } from './browser-submission.ts';
 import type { StructuredSubmissionResult } from './submission-response.ts';
 import type { SubmissionTask } from './submission.ts';
 
-export interface NativeFormFeedbackOptions extends FormRecoveryOptions {
+export interface NativeFormFeedbackOptions extends FormFeedbackOptions {
+  readonly fileReselectHint?: string;
   readonly title?: string;
   readonly fieldErrorClass?: string;
 }
@@ -23,7 +24,7 @@ export function createNativeFormFeedback(form: HTMLFormElement, mount: HTMLEleme
     const initial = Element.prototype.querySelectorAll.call(form, feedbackSelector);
     const messages = new Set([...initial, ...rendered]);
     const ids = new Set(Array.from(messages, message => message.id).filter(Boolean));
-    for (const control of new Set([...recoveryControls(form), ...prior.keys()])) {
+    for (const control of new Set([...recoveryControls(form, options.restoreChoices), ...prior.keys()])) {
       const saved = prior.get(control);
       const current = describedBy(control);
       const remaining = current.filter(id => !ids.has(id) && id !== saved?.id);
@@ -61,7 +62,7 @@ export function createNativeFormFeedback(form: HTMLFormElement, mount: HTMLEleme
 
     if (feedback !== undefined) {
       const { controls, plan } = feedback;
-      for (const [name, value] of Object.entries(plan.values)) controls.get(name)![0]!.value = value;
+      applyResolvedValues(feedback);
       if (plan.summary.items.length > 0) {
         const list = doc.createElement('ul');
         for (const { targetId, message } of plan.summary.items) {
@@ -82,7 +83,8 @@ export function createNativeFormFeedback(form: HTMLFormElement, mount: HTMLEleme
         feedback.id = uniqueId((group[0]?.id || 'typehtml-field') + '-error');
         feedback.setAttribute('data-typehtml-field-error', '');
         if (options.fieldErrorClass !== undefined) feedback.className = options.fieldErrorClass;
-        feedback.textContent = messages.join(' ');
+        const hint = plan.reselectFiles?.includes(name) ? options.fileReselectHint ?? 'Select the file again before submitting.' : '';
+        feedback.textContent = [...messages, hint].filter(Boolean).join(' ');
         for (const control of group) {
           prior.set(control, { id: feedback.id, invalid: control.getAttribute('aria-invalid') });
           control.setAttribute('aria-invalid', 'true');
