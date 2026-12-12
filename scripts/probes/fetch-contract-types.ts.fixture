@@ -1,4 +1,5 @@
-import { bindContractAction, createContractFormRouter, type DecodedContractInput, type DecodedContractInputWithUploads, type TemporaryUploadStore, type UploadedFile } from '@0disoft/typehtml/fetch';
+import { verifyIdempotencyStore } from '@0disoft/typehtml/testing/idempotency';
+import { defineFormContract, idempotencyDigest, type IdempotencyStore, bindContractAction, createContractFormRouter, type DecodedContractInput, type DecodedContractInputWithUploads, type TemporaryUploadStore, type UploadedFile } from '@0disoft/typehtml/fetch';
 import { formContract } from './generated/form-definition.fetch.ts';
 import { formContract as uploadContract } from './generated-multipart/form-definition.fetch.ts';
 
@@ -64,4 +65,26 @@ export function makeUploadRoute(uploadStore: TemporaryUploadStore) {
     project: value => value,
     success: () => ({ location: '/done' }),
   }) }));
+}
+
+export function check(store: IdempotencyStore) {
+  const digest: Promise<string> = idempotencyDigest({ fixture: true });
+  return Promise.all([digest, verifyIdempotencyStore(store, { digest: idempotencyDigest })]);
+}
+
+export async function makeKeyedRoute(store: IdempotencyStore) {
+  const keyed = await defineFormContract({ ...contract.definition, protocol: { requestKey: 'required' } });
+  const bind = (id: 'save' | 'preview') => bindContractAction(keyed, id, {
+    validateDecoded: input => ({ value: { reason: input.reason ?? '' } }),
+  });
+  return createContractFormRouter(keyed, {
+    allowedOrigins: ['https://fetch-contract.test'], authenticate: () => ({ id: 'buyer' }), csrfToken: () => 'fixture',
+  }, prepare => {
+    const register = (form: ReturnType<typeof bind>) => prepare<typeof form.input, typeof form.output, { receipt: string }>(form, {
+      authorize: () => true, execute: ({ input }) => ({ receipt: input.reason }),
+      project: value => value, success: () => ({ location: '/done' }),
+      idempotency: { store, principalScope: principal => principal.id, identifyInput: input => ({ reason: input.reason }) },
+    });
+    return { save: register(bind('save')), preview: register(bind('preview')) };
+  });
 }

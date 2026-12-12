@@ -51,6 +51,7 @@ const preview = form('preview', '');
 const named = { description: 'Clips' };
 const exact = preview + 'x'.repeat(definition.limits.maxBytes - preview.length);
 const cases = [
+  ['idempotency', '/probe/idempotency', {}, 200],
   ['digests', '/probe/digests', {}, 200],
   ['preview blank', '/purchase', post(preview), 303],
   ['save missing reason and rows', '/purchase', post(form('save', '')), 422],
@@ -128,6 +129,11 @@ try {
     assert.deepEqual(workerReport[index], reference, 'workerd: ' + reference.name);
   }
   assert.deepEqual(workerReport.map(({ status }) => status), cases.map(([, , , status]) => status));
+  const checked = JSON.parse(workerReport.find(({ name }) => name === 'idempotency').body);
+  assert.deepEqual(checked.results, [[303, '/receipt/1'], [303, '/receipt/1'], [409, null], [404, null]]);
+  assert.equal(checked.effects, 1);
+  assert.equal(checked.authorizations, 4);
+  assert.equal(checked.store, 'passed');
   const blank = workerReport.find(({ name }) => name === 'enhanced blank description');
   assert.deepEqual(JSON.parse(blank.body).issues.map(issue => issue.field), [descriptionKey]);
   const aborted = workerReport.find(({ name }) => name === 'cancel pending body');

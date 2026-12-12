@@ -40,6 +40,10 @@
       "types": "./dist/runtime/index.d.ts",
       "import": "./dist/runtime/index.js"
     },
+    "./testing/idempotency": {
+      "types": "./dist/testing/idempotency.d.ts",
+      "import": "./dist/testing/idempotency.js"
+    },
     "./testing": {
       "types": "./dist/testing/index.d.ts",
       "import": "./dist/testing/index.js"

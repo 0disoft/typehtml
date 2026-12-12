@@ -1,4 +1,5 @@
 import * as api from '@0disoft/typehtml/fetch';
+import { verifyIdempotencyStore } from '@0disoft/typehtml/testing/idempotency';
 import { formContract } from './generated/form-definition.fetch.ts';
 import { formContract as multipartContract } from './generated-multipart/form-definition.fetch.ts';
 import { createMultipartProbe } from './fetch-multipart-fixture.mjs';
@@ -22,6 +23,37 @@ const options = id => ({
 const route = api.createContractFormRouter(contract, {
   allowedOrigins: [origin], authenticate: () => ({ session: 'fixture' }), csrfToken: () => token,
 }, prepare => ({ save: prepare(save, options('save')), preview: prepare(preview, options('preview')) }));
+
+async function idempotencyCase() {
+  const verification = await verifyIdempotencyStore(new api.InMemoryIdempotencyStore(), { digest: api.idempotencyDigest });
+  const keyed = await api.defineFormContract({ ...definition, protocol: { requestKey: 'required' } });
+  const key = api.createIdempotencyKey();
+  let effects = 0, authorizations = 0, allowed = true;
+  const store = new api.InMemoryIdempotencyStore();
+  const handler = api.createContractFormRouter(keyed, {
+    allowedOrigins: [origin], authenticate: () => ({ id: 'buyer' }), csrfToken: () => token,
+  }, prepare => {
+    const register = id => prepare(api.bindContractAction(keyed, id, { validateDecoded: value => ({ value }) }), {
+      authorize: () => { authorizations++; return allowed; },
+      execute: () => ({ receipt: String(++effects) }),
+      project: value => value, success: ({ receipt }) => ({ location: '/receipt/' + receipt }),
+      ...(id === 'preview' ? { idempotency: { store, principalScope: principal => principal.id } } : {}),
+    });
+    return { save: register('save'), preview: register('preview') };
+  });
+  const post = async reason => {
+    const response = await handler(new Request(origin + '/purchase', {
+      method: 'POST', headers: { Origin: origin },
+      body: new URLSearchParams({ reason, _bc_csrf: token, _bc_action: 'preview', _bc_request: key }),
+    }));
+    return [response.status, response.headers.get('location')];
+  };
+  const results = [await post('한😀'), await post('한😀'), await post('other')];
+  allowed = false;
+  results.push(await post('한😀'));
+  return Response.json({ results, effects, authorizations, store: verification.status,
+    digest: await api.idempotencyDigest({ reason: '한😀' }) }, { headers: { 'Content-Type': 'application/json' } });
+}
 
 async function streamCase(mode) {
   const controller = new AbortController();
@@ -56,6 +88,7 @@ async function streamCase(mode) {
 export default {
   async fetch(request) {
     const path = new URL(request.url).pathname;
+    if (path === '/probe/idempotency') return idempotencyCase();
     if (path === '/probe/globals') return Response.json({ node: typeof process, buffer: typeof Buffer });
     if (path === '/probe/digests') return Response.json({
       form: contract.behaviorSha256,

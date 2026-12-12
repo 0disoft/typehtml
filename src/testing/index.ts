@@ -18,3 +18,4 @@ export { composeNativeFormVerification, defineNativeFormVerification, definePair
 export { runFormOutputConsumerFixture, writeFormOutputConsumerEvidence, type FormOutputConsumerFixture,
   type FormOutputConsumerReport, type FormOutputConsumerEvidenceOptions } from './output-consumer.ts';
 export type { FormOutputConsumerEvidence, FormOutputConsumerSampleStatus } from './output-consumer-evidence.ts';
+export { verifyIdempotencyStore } from './idempotency.ts';
