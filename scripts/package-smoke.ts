@@ -459,11 +459,11 @@ async function starter(directory: string, installedCli: string, runtime: 'node' 
   if (captured !== undefined) await checkCapturedStarter(directory, cli, runtime, origin, captured.initial, captured.invalid);
 }
 
-async function checkCanonicalFastStarter(directory: string, installedCli: string, runtime: 'node' | 'bun'): Promise<void> {
+async function checkCanonicalFastStarter(directory: string, installedCli: string, runtime: 'node' | 'bun', shared = false): Promise<void> {
   const manager = runtime === 'node' ? 'npm' : 'bun';
   const command = manager === 'npm' ? npm : [bun];
   const created = JSON.parse(await run('installed CLI canonical init', [node!, installedCli, 'init', directory,
-    '--profile', 'contract', '--with-verify', '--runtime', runtime, '--package-manager', manager, '--package-source', artifact], dirname(directory)));
+    '--profile', 'contract', shared ? '--with-verification-plan' : '--with-verify', '--runtime', runtime, '--package-manager', manager, '--package-source', artifact], dirname(directory)));
   expect(created.status === 'created', 'installed init did not create the canonical starter');
   await run(`canonical starter ${manager} install`, [...command, 'install', '--ignore-scripts',
     ...(manager === 'npm' ? ['--no-audit', '--no-fund'] : [])], directory, 300_000);
@@ -472,6 +472,7 @@ async function checkCanonicalFastStarter(directory: string, installedCli: string
   await run('canonical starter generate', [...command, 'run', 'generate'], directory);
   const verify = [...command, 'run', 'verify:fast'];
   const output = await run('canonical starter verify:fast', verify, directory);
+  if (shared) expect(output.split('typehtml-form-diff/6').length === 3, 'expected a v6 comparison for each action');
   const line = output.split(/\r?\n/).find(item => item.startsWith('{"format":"typehtml-submission-fixture/3"'));
   expect(line, 'verify:fast did not emit a submission report');
   const report = JSON.parse(line);
@@ -496,7 +497,7 @@ async function checkCanonicalFastStarter(directory: string, installedCli: string
   await writeFile(appPath, altered);
   await run('canonical verify:fast rejects the wrong preview redirect', verify, directory, 90_000, 1);
   expect(!(await readdir(directory)).some(name => name.startsWith('.typehtml-verify-')), 'verify:fast left temporary evidence behind');
-  checks.push(`standalone canonical ${runtime} verify:fast: both native actions, Doctor coverage, stale output and redirect regression`);
+  checks.push(`standalone canonical ${runtime}${shared ? " shared plan" : ""} verify:fast: both native actions, Doctor coverage, stale output and redirect regression`);
 }
 
 async function cleanup(directory: string, parent: string): Promise<void> {
@@ -532,6 +533,7 @@ async function main(): Promise<void> {
     for (const runtime of ['bun', 'node'] as const) await starter(join(fixture, `${runtime} starter app`), join(npmConsumer, 'node_modules/@0disoft/typehtml/dist/cli.js'), runtime);
     for (const runtime of ['bun', 'node'] as const) await starter(join(fixture, `${runtime} rich starter`), join(npmConsumer, 'node_modules/@0disoft/typehtml/dist/cli.js'), runtime, 'rich');
     for (const runtime of ['bun', 'node'] as const) await checkCanonicalFastStarter(join(fixture, `${runtime} canonical starter`), join(npmConsumer, 'node_modules/@0disoft/typehtml/dist/cli.js'), runtime);
+    for (const runtime of ['bun', 'node'] as const) await checkCanonicalFastStarter(join(fixture, `${runtime} planned starter`), join(npmConsumer, 'node_modules/@0disoft/typehtml/dist/cli.js'), runtime, true);
     expect(hash(await readFile(artifact)) === artifactSha256, 'tarball changed while package smoke was running');
   } catch (error) {
     failure = error;

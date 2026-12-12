@@ -7,7 +7,7 @@ import { formatDoctorReport, type DoctorOutputFormat } from './doctor/format.ts'
 const HELP = `TypeHTML ${VERSION}
 
 Usage:
-  typehtml init <directory> [--profile plain|rich|contract] [--with-verify] [--with-scenarios] [--with-browser] [--runtime bun|node] [--package-manager bun|npm] [--package-source <local.tgz>]
+  typehtml init <directory> [--profile plain|rich|contract] [--with-verify] [--with-verification-plan] [--with-scenarios] [--with-browser] [--runtime bun|node] [--package-manager bun|npm] [--package-source <local.tgz>]
   typehtml doctor --config <file> [--format json|text|sarif|json-v2] [--watch]
   typehtml capture --config <file> --out-dir <new-directory>
   typehtml catalog --config <file> --out-dir <new-directory>
@@ -205,6 +205,7 @@ async function main(): Promise<void> {
     let profile: 'plain' | 'rich' | 'contract' | undefined;
     let selectedManager = false;
     let selectedRuntime = false;
+    let withVerificationPlan = false;
     let withVerify = false;
     let withScenarios = false;
     let withBrowser = false;
@@ -227,6 +228,9 @@ async function main(): Promise<void> {
         const value = args[++index];
         if (value !== 'plain' && value !== 'rich' && value !== 'contract') usage();
         profile = value;
+      } else if (argument === '--with-verification-plan') {
+        if (withVerificationPlan) usage();
+        withVerificationPlan = true;
       } else if (argument === '--with-verify') {
         if (withVerify) usage();
         withVerify = true;
@@ -250,7 +254,7 @@ async function main(): Promise<void> {
     if (directory === undefined || directory === '') usage();
     try {
       const { initProject } = await import('./init.ts');
-      process.stdout.write(`${JSON.stringify(await initProject({ directory, packageManager, packageSource, runtime, profile, withVerify, withScenarios, withBrowser }), null, 2)}\n`);
+      process.stdout.write(`${JSON.stringify(await initProject({ directory, packageManager, packageSource, runtime, profile, withVerify, withScenarios, withBrowser, withVerificationPlan }), null, 2)}\n`);
     } catch (error) {
       process.stdout.write(`${JSON.stringify({ format: 'typehtml-init/1', status: 'error', message: error instanceof Error ? error.message : 'starter creation failed' })}\n`);
       process.exitCode = 2;

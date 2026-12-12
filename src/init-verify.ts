@@ -110,15 +110,29 @@ export const CONTRACT_STARTER_SCENARIOS = `[
     { id: 'preview-greeting', actionId: 'greeting.preview', location: '/thanks?message=' + encodeURIComponent('Hello Fixture! Quantity: 2') + '&preview=1' },
   ]`;
 
-export function starterCanonicalVerifyScript(runtime: StarterRuntime): string {
-  return `import { mkdtemp, readFile, rm } from 'node:fs/promises';
+export const starterVerificationPlan = `import { defineContractVerification } from '@0disoft/typehtml/testing';
+import { formContract } from './generated/form-definition.ts';
+
+export const plan = defineContractVerification(formContract, {
+  source: 'form.json', outDir: 'generated', baseline: 'baselines/form.json',
+  comparison: { profile: 'v6', failOn: 'any-risk' },
+});
+export const cases = ${CONTRACT_STARTER_SCENARIOS} as const;
+`;
+
+export function starterCanonicalVerifyScript(runtime: StarterRuntime, shared = false): string {
+  return `${shared ? `import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { dirname, resolve } from 'node:path';
+import { plan, cases } from './verification.ts';
+` : ''}import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getKeyedRowProps } from '@0disoft/typehtml';
-import { loadDoctorConfig, runDoctorEvidence } from '@0disoft/typehtml/doctor';
-import { runFormSubmissionSuite, writeFormSubmissionSuite, type FormSubmissionScenarioV3 } from '@0disoft/typehtml/testing';
+import { ${shared ? '': 'loadDoctorConfig, '}runDoctorEvidence } from '@0disoft/typehtml/doctor';
+import { runFormSubmissionSuite, writeFormSubmissionSuite${shared ? '' : ', type FormSubmissionScenarioV3'} } from '@0disoft/typehtml/testing';
 import { createApp, nativeActions, origin } from './app.ts';
-import { formContract } from './generated/form-definition.ts';
+${shared ? '' : "import { formContract } from './generated/form-definition.ts';"}
 
 const root = fileURLToPath(new URL('${runtime === 'node' ? '../' : './'}', import.meta.url));
 const bindings = [nativeActions.binding];
@@ -131,7 +145,12 @@ function entries(quantity: string) {
     [otherRow.order.name, otherRow.order.value], [otherRow.identity.name, otherRow.identity.value], [otherRow.field('quantity').name, '3'],
   ] as const;
 }
-const cases = ${CONTRACT_STARTER_SCENARIOS} as const;
+${shared ? `const scenarios = plan.native(cases.map(({ id, actionId, location }) => ({
+  id, actionId,
+  initial: { id: id + '-initial', path: '/', bindings },
+  invalid: { id: id + '-invalid', entries: entries('0'), bindings },
+  corrected: { entries: entries('2'), location },
+})));` : `const cases = ${CONTRACT_STARTER_SCENARIOS} as const;
 if (Object.keys(formContract.actions).some(actionId => !cases.some(item => item.actionId === actionId))) {
   throw new Error('Add an in-process scenario for each contract action');
 }
@@ -145,9 +164,23 @@ const scenarios = cases.map(({ id, actionId, location }) => {
     invalid: { id: id + '-invalid', entries: entries('0'), bindings },
     corrected: { entries: entries('2'), location },
   } satisfies FormSubmissionScenarioV3;
-});
+});`}
 
-async function verify(): Promise<number> {
+async function verify(): Promise<number> {${shared ? `
+  const manifestPath = createRequire(import.meta.url).resolve('@0disoft/typehtml/package.json');
+  const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+  const cli = resolve(dirname(manifestPath), manifest.bin.typehtml);
+  const { source, outDir, withFetch } = plan.generation;
+  const checks = [
+    ['generate', '--check', '--form', source, '--out-dir', outDir, '--root', '.', ...(withFetch ? ['--with-fetch'] : [])],
+    ...plan.comparisons.map(step => ['compare', '--action', step.actionId, '--before', step.before,
+      '--after', step.after, '--format', step.profile, '--fail-on', step.failOn]),
+  ];
+  for (const args of checks) {
+    const result = spawnSync(process.execPath, [cli, ...args], { cwd: root, stdio: 'inherit' });
+    if (result.error) throw result.error;
+    if (result.status !== 0) return result.status ?? 2;
+  }` : ''}
   const app = createApp(await readFile(join(root, 'index.html'), 'utf8'));
   let cookie: string | undefined;
   const suite = await runFormSubmissionSuite({
@@ -170,7 +203,7 @@ async function verify(): Promise<number> {
 
   const workspace = await mkdtemp(join(root, '.typehtml-verify-'));
   try {
-    const { config, baseDir } = await loadDoctorConfig(join(root, 'doctor.config.json'));
+    ${shared ? 'const config = plan, baseDir = root;' : "const { config, baseDir } = await loadDoctorConfig(join(root, 'doctor.config.json'));"}
     const saved = await writeFormSubmissionSuite(suite, { root: baseDir, directory: join(workspace, 'capture'), inputs: config.inputs });
     const doctor = await runDoctorEvidence(saved.configPath);
     const missing = scenarios.flatMap(({ formId, action, initial, invalid }) => [initial.id, invalid.id]

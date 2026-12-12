@@ -222,3 +222,20 @@ describe('standalone starter creation', () => {
     }
   });
 });
+
+it('shares a canonical plan between fast and optional browser verification', async () => {
+  const parent = await mkdtemp(join(tmpdir(), 'typehtml-init-plan-'));
+  try {
+    await expect(initProject({ directory: join(parent, 'rich'), profile: 'rich', withVerificationPlan: true })).rejects.toThrow('--profile contract');
+    for (const withBrowser of [false, true]) {
+      const directory = join(parent, String(withBrowser));
+      await initProject({ directory, profile: 'contract', withVerificationPlan: true, withBrowser });
+      const read = (file: string) => readFile(join(directory, file), 'utf8');
+      expect(await read('baselines/form.json')).toBe(await read('form.json'));
+      expect(await read('verification.ts')).toContain('defineContractVerification(formContract');
+      expect(await read('verify-fast.ts')).toContain('plan.native(cases.map');
+      if (withBrowser) expect(await read('verify-browser.ts')).toContain('plan.browser(');
+      else expect(await readdir(directory)).not.toContain('verify-browser.ts');
+    }
+  } finally { await rm(parent, { recursive: true, force: true }); }
+});

@@ -1,8 +1,8 @@
 import type { StarterRuntime } from './init.ts';
 import { CONTRACT_STARTER_SCENARIOS, NAMED_ACTIONS } from './init-verify.ts';
 
-export function starterBrowserFiles(runtime: StarterRuntime, canonical = false) {
-  return { 'client.ts': starterClient(canonical), 'verify-browser.ts': browserVerify(runtime, canonical) };
+export function starterBrowserFiles(runtime: StarterRuntime, canonical = false, shared = false) {
+  return { 'client.ts': starterClient(canonical), 'verify-browser.ts': browserVerify(runtime, canonical, shared) };
 }
 
 export function starterBrowserReadme(run: string, canonical = false): string {
@@ -59,7 +59,7 @@ function confirmWebKitRedirect(observed: Awaited<ReturnType<typeof observePlaywr
   }
 }`;
 
-function browserVerify(runtime: StarterRuntime, canonical: boolean): string {
+function browserVerify(runtime: StarterRuntime, canonical: boolean, shared: boolean): string {
   const media = canonical ? 'CONTRACT_SUBMISSION_MEDIA_TYPE' : 'STRUCTURED_SUBMISSION_MEDIA_TYPE';
   return `import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -73,13 +73,14 @@ import { chromium${canonical ? ', firefox, webkit' : ''}, type Browser${canonica
 import { ${media}${canonical ? ', encodeRowKey, keyedFieldName, rowOrderName' : ''} } from '@0disoft/typehtml/browser';
 import { toNodeListener } from '@0disoft/typehtml/adapters/node';
 import { ${canonical ?
-    'defineContractBrowserVerification, observePlaywrightResponse, observePlaywrightInvalidDom, trackPlaywrightPosts, writeContractPlaywrightEvidence, type ContractPlaywrightRecording' :
+    (shared ? '' : 'defineContractBrowserVerification, ') + 'observePlaywrightResponse, observePlaywrightInvalidDom, trackPlaywrightPosts, writeContractPlaywrightEvidence, type ContractPlaywrightRecording' :
     'defineNativeFormVerification, definePairedBrowserVerification, writeBrowserSubmissionEvidence'} } from '@0disoft/typehtml/testing';
 import { createApp, nativeActions } from './app.ts';
 ${canonical ? "import { formContract } from './generated/form-definition.ts';" : "import { wireForm } from './generated/form-definition.ts';\nimport { wireForm as preview } from './generated-preview/form-definition.ts';"}
 
 const root = fileURLToPath(new URL('${runtime === 'node' ? '../' : './'}', import.meta.url));
-${canonical ? CONTRACT_SCENARIOS : NAMED_ACTIONS + '\nconst paired = definePairedBrowserVerification(plan);'}
+${shared ? `import { plan, cases } from './verification.ts';
+const paired = plan.browser({ requiredEngines: ['chromium', 'firefox', 'webkit'], scenarios: cases });` : canonical ? CONTRACT_SCENARIOS : NAMED_ACTIONS + '\nconst paired = definePairedBrowserVerification(plan);'}
 type Scenario = (typeof paired.scenarios)[number];
 ${canonical ? '\n' + CONTRACT_REDIRECTS + '\n' : ''}
 ${canonical ? '' : `async function observe(response: BrowserResponse, keepHtml = false) {
