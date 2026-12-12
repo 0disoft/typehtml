@@ -1,7 +1,7 @@
 import { resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
-import { MAX_TOTAL_DOCUMENT_BYTES } from './config.ts';
+import { fileUri, LiveDocuments } from './lsp-documents.ts';
 import { editorTools } from './editor-tools.ts';
 import { previewDoctorDocument, createDoctorAnalysis } from './analyze.ts';
 import { DOCTOR_RECONCILE_MS } from './incremental.ts';
@@ -29,14 +29,6 @@ function diagnostic(finding: Diagnostic) {
     } };
 }
 
-function fileUri(uri: unknown) {
-  if (typeof uri !== 'string') return;
-  try {
-    const path = fileURLToPath(uri).replace(/^[a-z]:/, drive => drive.toUpperCase());
-    return pathToFileURL(path).href;
-  } catch { return; }
-}
-
 /** Saved and opt-in editor diagnostics over stdio. Does not analyze unsaved JSX, execute app code, or discover routes. */
 export async function runDoctorLanguageServer(configPath: string, input: AsyncIterable<Uint8Array | string>, output: DoctorLspOutput): Promise<void> {
   let shutdown = false;
@@ -52,19 +44,17 @@ export async function runDoctorLanguageServer(configPath: string, input: AsyncIt
   };
   let live = false;
   let loaded: LoadedDoctorConfig | undefined;
-  const buffers = new Map<string, { uri: string; text: string; version: number; saved: boolean; bytes: number }>();
-  const documents = new Map<string, DoctorDocumentConfig | undefined>();
-  const preview = (uri: string) => {
-    const buffer = buffers.get(uri);
-    const document = documents.get(uri);
-    if (!buffer || !document || !loaded || buffer.text === '\0') return;
-    try { return previewDoctorDocument(loaded, document, buffer.text); }
+  const documents = new LiveDocuments();
+  const preview = (document: DoctorDocumentConfig, text: string) => {
+    if (!loaded || text === '\0') return;
+    try { return previewDoctorDocument(loaded, document, text); }
     catch { return; }
   };
   const publishBuffer = async (uri: string) => {
-    const buffer = buffers.get(uri);
-    if (!buffer || !documents.get(uri)) return;
-    const result = preview(uri);
+    const current = documents.current(uri);
+    if (!current) return;
+    const { buffer, document } = current;
+    const result = preview(document, buffer.text);
     const diagnostics: unknown[] = (result?.findings ?? []).map(finding => {
       const entry = diagnostic(finding);
       return { ...entry, source: 'TypeHTML (preview)', data: { ...entry.data, preview: true } };
@@ -81,16 +71,7 @@ export async function runDoctorLanguageServer(configPath: string, input: AsyncIt
     const { report } = analysis;
     const sameInputs = !live || !reconcile || isDeepStrictEqual(loaded, analysis.loaded);
     loaded = analysis.loaded;
-    documents.clear();
-    if (live && loaded) {
-      for (const document of loaded.config.documents) {
-        const uri = fileUri(pathToFileURL(resolve(loaded.baseDir, document.path)).href);
-        // Multiple declarations of the same normalized URI remain ambiguous.
-        if (uri !== undefined) documents.set(uri, documents.has(uri) ? undefined : document);
-      }
-    }
-    // A failed configuration read does not close documents in the editor.
-    if (loaded) for (const uri of buffers.keys()) if (!documents.get(uri)) buffers.delete(uri);
+    documents.configure(loaded, live);
     if (reconcile && sameInputs && isDeepStrictEqual(report, previousReport)) return;
     previousReport = report;
     const root = loaded?.baseDir ?? process.cwd();
@@ -113,8 +94,8 @@ export async function runDoctorLanguageServer(configPath: string, input: AsyncIt
     for (const uri of lastUris) if (!byUri.has(uri)) byUri.set(uri, []);
     for (const [uri, diagnostics] of byUri) {
       const key = live && fileUri(uri);
-      const buffer = key && buffers.get(key);
-      if (key && buffer && !buffer.saved && documents.get(key)) await publishBuffer(key);
+      const buffer = key && documents.current(key)?.buffer;
+      if (key && buffer && !buffer.saved) await publishBuffer(key);
       else await send({ method: 'textDocument/publishDiagnostics', params: { uri, diagnostics } });
     }
     lastUris = new Set(byUri.keys());
@@ -147,44 +128,32 @@ export async function runDoctorLanguageServer(configPath: string, input: AsyncIt
       const method = message.method.slice('textDocument/'.length);
       if (method === 'definition' || method === 'codeAction') {
         await pending;
-        const buffer = uri && buffers.get(uri);
-        const document = uri && documents.get(uri);
-        const result = uri && preview(uri);
+        const current = uri ? documents.current(uri) : undefined;
+        const result = current && preview(current.document, current.buffer.text);
         const point = method === 'definition' ? message.params?.position : (message.params?.range as { start?: unknown })?.start;
-        const answer = buffer && loaded && document && result
-          ? await editorTools(loaded, document, result, buffer.uri, buffer.version, buffer.text,
+        const answer = current && loaded && result
+          ? await editorTools(loaded, current.document, result, current.buffer.uri, current.buffer.version, current.buffer.text,
               point as { line: number; character: number }, method === 'definition') : undefined;
         await send({ id: message.id ?? null, result: answer ?? (method === 'definition' ? null : []) });
         return;
       }
       if (uri && doc?.uri && ['didOpen', 'didChange', 'didSave', 'didClose'].includes(method)) {
         if (!loaded) await enqueuePublish();
-        if (!documents.get(uri) && !buffers.has(uri)) return;
+        if (!documents.tracks(uri)) return;
         if (method === 'didClose' || method === 'didSave') {
           await pending;
-          const current = buffers.get(uri);
-          if (current && method === 'didSave') current.saved = true;
-          else buffers.delete(uri);
+          if (method === 'didSave') documents.save(uri);
+          else documents.close(uri);
           await enqueuePublish();
           return;
         }
         const changes = message.params?.contentChanges;
         const text = method === 'didOpen' ? doc.text :
           Array.isArray(changes) && changes.length === 1 && !changes[0]?.range ? changes[0]?.text : undefined;
-        const version = doc.version;
-        const prior = buffers.get(uri);
-        if (typeof text !== 'string' || typeof version !== 'number' || !Number.isSafeInteger(version) ||
-            (method === 'didChange' && (!prior || version <= prior.version))) return;
-        const used = [...buffers.values()].reduce((sum, entry) => sum + entry.bytes, 0) - (prior?.bytes ?? 0);
-        const bytes = Buffer.byteLength(text);
-        const buffer = { text, version, uri: doc.uri, saved: false, bytes };
-        if (used + bytes > MAX_TOTAL_DOCUMENT_BYTES) {
-          buffer.text = '\0';
-          buffer.bytes = 0;
-        }
-        buffers.set(uri, buffer);
+        const buffer = documents.update(uri, doc.uri, doc.version, text, method === 'didOpen');
+        if (!buffer) return;
         pending = pending.then(async () => {
-          if (buffers.get(uri) === buffer) await publishBuffer(uri);
+          if (documents.current(uri)?.buffer === buffer) await publishBuffer(uri);
         });
         return;
       }
