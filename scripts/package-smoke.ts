@@ -650,15 +650,35 @@ const catalog=createFormCatalog([form,rich],{title:'Developer <catalog>'});asser
 console.log(JSON.stringify({passed:true}));
 `;
 
-const TYPE_PROBE = `import { defineForm, createFormHandler, defineNativeFormView, defineWireForm, bindTypedSchemaForm, bindSchemaForm, type InferInput } from '@0disoft/typehtml';
+const TYPE_PROBE = `import { defineFormContract, bindContractAction, type DecodedContractInputWithUploads, type UploadedFile, defineForm, createFormHandler, defineNativeFormView, defineWireForm, bindTypedSchemaForm, bindSchemaForm, type InferInput } from '@0disoft/typehtml';
 import { createFormHelpers, createFormMessages, resolveFormLocale } from '@0disoft/typehtml';
 import { createFormRequest, createFormTestClient, runFormSubmissionFixture, trackFixtureUploads, writeFormSubmissionFixture } from '@0disoft/typehtml/testing';
 import { createFormCatalog, renderFormCatalog } from '@0disoft/typehtml/catalog';
 import { defineSchemaForm, createSchemaFormHandler, type StandardSchemaV1, type SchemaFormInput } from '@0disoft/typehtml';
 import { toHono, toAstro } from '@0disoft/typehtml/adapters/web';
 import { collectRenderedHtml, doctorToSarif, runDoctorLanguageServer } from '@0disoft/typehtml/doctor';
+const uploads = defineFormContract({ format: 'typehtml-form/2', formId: 'purchase', primaryActionId: 'submit',
+  actions: { submit: { label: 'Submit', path: '/submit', output: 'opaque' } },
+  fields: { 'order.qty': { type: 'integer', required: true } }, multipart: {},
+  uploads: { 'order.files': { multiple: true, minFiles: 2 }, cover: {} },
+});
+type Purchase = DecodedContractInputWithUploads<typeof uploads>;
+function verifyUploadTypes(input: Purchase) {
+  const pair: readonly [UploadedFile, UploadedFile, ...UploadedFile[]] = input.order.files;
+  // @ts-expect-error an optional single upload may be absent
+  const cover: UploadedFile = input.cover;
+  // @ts-expect-error the file list cannot be mutated
+  input.order.files.push(pair[0]);
+  // @ts-expect-error the declaration guarantees two files
+  const missing: Purchase['order']['files'] = [pair[0]];
+  return { name: pair[1].name, qty: input.order.qty.toFixed() };
+}
 void collectRenderedHtml;void doctorToSarif;void runDoctorLanguageServer;
 const schema: StandardSchemaV1<unknown,{name:string}> = {'~standard':{version:1,vendor:'consumer',validate:(value)=>({value:value as {name:string}})}};
+const purchase = bindContractAction(uploads, 'submit', {
+  inferUploads: true, validateDecoded: input => ({ value: verifyUploadTypes(input) }), output: schema,
+});
+const qty: SchemaFormInput<typeof purchase>['qty'] = '2';
 const rich=defineSchemaForm({id:'typed.rich',path:'/rich',fields:{name:{type:'string',required:true}},input:schema,output:schema});
 const wire=defineWireForm({id:'typed.bound',path:'/bound',fields:{name:{type:'string'}},multipart:{},uploads:{receipt:{}},collections:{items:{maxItems:2,rowKey:'rowId',fields:{rowId:{type:'string',required:true,minLength:1,maxLength:40},quantity:{type:'integer'}}}}});
 const boundHelpers=createFormHelpers(bindTypedSchemaForm(wire,{input:schema,output:schema}));
