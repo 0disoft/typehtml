@@ -1,5 +1,5 @@
-import { writeFile } from 'node:fs/promises';
-import { dirname, relative, resolve } from 'node:path';
+import { open, rename, rm, rmdir } from 'node:fs/promises';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import type { DoctorBindingConfig } from '../doctor/types.ts';
 import { writeBrowserSubmissionEvidence, type BrowserSubmissionEvidenceOptionsV4 } from './browser-submission.ts';
 import { BROWSER_SUBMISSION_MATRIX_FORMAT, BROWSER_SUBMISSION_V4_FORMAT, browserScenarioKey, type BrowserEvidenceEngine } from './browser-pair-report.ts';
@@ -112,7 +112,28 @@ export async function writeContractPlaywrightEvidence(plan: BrowserPlan, options
     : await writeBrowserSubmissionEvidence({ ...context, format: BROWSER_SUBMISSION_MATRIX_FORMAT, engines: plan.requiredEngines.map(engine => ({
       engine, scenarios: scenarios.filter(scenario => scenario.engine === engine),
     })) }, capture);
-  const config = plan.config({ root, doctorConfig: saved.configPath, browserReport: saved.reportPath });
-  await writeFile(configPath, JSON.stringify(config, null, 2) + '\n');
-  return { config, configPath };
+  const temporary = join(dirname(configPath), '.typehtml-verify-' + crypto.randomUUID() + '.tmp');
+  let staged = false;
+  try {
+    const config = plan.config({ root, doctorConfig: saved.configPath, browserReport: saved.reportPath });
+    const handle = await open(temporary, 'wx', 0o600);
+    staged = true;
+    try { await handle.writeFile(JSON.stringify(config, null, 2) + '\n'); }
+    finally { await handle.close(); }
+    await rename(temporary, configPath);
+    return { config, configPath };
+  } catch (cause) {
+    // The bundle writer only publishes to a new directory. Leave unrelated files intact.
+    const directory = dirname(saved.configPath);
+    const cleanup: unknown[] = [];
+    const files = [saved.configPath, saved.reportPath, join(directory, 'capture-metadata.json'),
+      ...saved.config.documents.map(document => join(directory, basename(document.path)))];
+    if (staged) files.push(temporary);
+    for (const file of files) {
+      try { await rm(file, { force: true }); } catch (error) { cleanup.push(error); }
+    }
+    try { await rmdir(directory); } catch (error) { cleanup.push(error); }
+    if (cleanup.length) throw new AggregateError([cause, ...cleanup], 'Verification config failed and capture rollback was incomplete', { cause });
+    throw cause;
+  }
 }

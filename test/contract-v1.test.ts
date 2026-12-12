@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from 'bun:test';
 import { appendFileSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, rmdir, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, rmdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -250,6 +250,24 @@ async function recordCanonicalEvidence(root: string, declaration = contract, eng
   const report: BrowserSubmissionReportV4 | BrowserSubmissionMatrixReport = JSON.parse(await readFile(reportPath, 'utf8'));
   return { verify, reportPath, report };
 }
+
+test('Playwright evidence rolls back a failed config publication and permits retry', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'typehtml-config-failure-'));
+  const target = join(root, 'verify.json');
+  try {
+    await mkdir(target);
+    await writeFile(join(target, 'existing'), 'keep');
+    await expect(recordCanonicalEvidence(root)).rejects.toMatchObject({ syscall: 'rename' });
+    expect(await readdir(root)).toEqual(['verify.json']);
+    expect(await readFile(join(target, 'existing'), 'utf8')).toBe('keep');
+    await rm(target, { recursive: true });
+    const saved = await recordCanonicalEvidence(root);
+    expect(JSON.parse(await readFile(target, 'utf8')).browserEvidence.path).toBe(saved.reportPath);
+    const report = await readFile(saved.reportPath, 'utf8');
+    await expect(recordCanonicalEvidence(root)).rejects.toThrow('already exists');
+    expect(await readFile(saved.reportPath, 'utf8')).toBe(report);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
 
 test('Fetch generation is additive, checks freshness and preserves unrelated files', async () => {
   const root = await mkdtemp(join(tmpdir(), 'typehtml-fetch-generate-'));
