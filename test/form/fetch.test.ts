@@ -47,7 +47,18 @@ test('Fetch compiles multipart contracts and checks storage capabilities at regi
   const bound = portable.bindContractAction(keyed, 'send', { validateDecoded: value => ({ value }) });
   expect(() => portable.createContractFormRouter(keyed, common, prepare =>
     ({ send: Reflect.apply(prepare, undefined, [bound, { idempotency: {} }]) })))
-    .toThrow('built-in idempotency is unavailable');
+    .toThrow('Fetch idempotency requires a store');
+  const keyedUpload = await portable.defineFormContract({ ...multipart, protocol: { requestKey: 'required' } });
+  const upload = portable.bindContractAction(keyedUpload, 'send', { validateDecoded: value => ({ value }) });
+  const policy = { store: new portable.InMemoryIdempotencyStore(), principalScope: () => 'tenant/user' };
+  const hooks = { authorize: () => true, execute: () => ({ receipt: 'ok' }), project: () => ({ receipt: 'ok' }),
+    success: () => ({ location: '/ok' }), idempotency: policy };
+  expect(() => portable.createContractFormRouter(keyedUpload, { ...common,
+    uploadStore: { open: () => { throw new Error('unexpected upload'); } },
+  }, prepare => ({ send: prepare(upload, hooks) }))).toThrow('require identifyInput');
+  const unkeyed = portable.bindContractAction(contract, 'send', { validateDecoded: value => ({ value }) });
+  expect(() => portable.createContractFormRouter(contract, common, prepare =>
+    ({ send: prepare(unkeyed, hooks) }))).toThrow('require a declared request key');
 });
 
 test('Fetch keeps custom CSRF hooks, shared error identity and authorization cancellation', async () => {

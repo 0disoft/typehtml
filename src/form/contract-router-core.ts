@@ -28,9 +28,9 @@ interface RouteTransport {
 interface RouterRuntime {
   readonly assertCsrf: AssertCsrf;
   readonly transport: (form: DefinedSchemaForm) => RouteTransport;
-  readonly wrapExecute?: <Input, Principal extends object, Result>(
+  readonly wrapExecute: <Input, Principal extends object, Result>(
     action: FormActionIdentity, policy: ContractRouteIdempotencyOptions<Input, Principal>,
-    execute: (context: FormContext<Input, Principal>) => Result | Promise<Result>,
+    execute: (context: FormContext<Input, Principal>) => Result | Promise<Result>, hasUploads: boolean,
   ) => (context: FormContext<Input, Principal>) => Result | Promise<Result>;
 }
 
@@ -61,8 +61,7 @@ export function createContractRouter<const D extends FormContractDefinition, Pri
     const hooks = { ...options, csrfToken, verifyCsrf };
     if (options.idempotency !== undefined) {
       if (!boundary.acceptRequestKey) throw new TypeError('idempotent actions require a declared request key');
-      if (platform.wrapExecute === undefined) throw new TypeError('built-in idempotency is unavailable in this runtime');
-      hooks.execute = platform.wrapExecute(boundary.action, options.idempotency, hooks.execute);
+      hooks.execute = platform.wrapExecute(boundary.action, options.idempotency, hooks.execute, Object.keys(form.uploads).length > 0);
     }
     const action = prepareBoundaryAction(boundary, hooks, platform.assertCsrf);
     const token = Object.freeze({ id: form.id });
