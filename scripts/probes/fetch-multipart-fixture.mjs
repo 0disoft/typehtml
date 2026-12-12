@@ -25,7 +25,7 @@ export function createMultipartProbe(api, contract, origin, token) {
         };
       },
     };
-    const action = api.bindContractAction(contract, 'submit', { validateDecoded: value => ({ value }) });
+    const action = api.bindContractAction(contract, 'submit', { inferUploads: true, validateDecoded: value => ({ value }) });
     const route = api.createContractFormRouter(contract, {
       allowedOrigins: [origin],
       authenticate: () => mode === 'unauthenticated' ? null : { session: 'fixture' },

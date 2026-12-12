@@ -1,4 +1,4 @@
-import { bindContractAction, createContractFormRouter, type DecodedContractInput, type TemporaryUploadStore, type UploadedFile } from '@0disoft/typehtml/fetch';
+import { bindContractAction, createContractFormRouter, type DecodedContractInput, type DecodedContractInputWithUploads, type TemporaryUploadStore, type UploadedFile } from '@0disoft/typehtml/fetch';
 import { formContract } from './generated/form-definition.fetch.ts';
 import { formContract as uploadContract } from './generated-multipart/form-definition.fetch.ts';
 
@@ -23,6 +23,15 @@ bindContractAction(contract, 'save', {
 
 const multipart = await uploadContract;
 export type QuoteInputRequiresValidation = Assert<Equal<DecodedContractInput<typeof multipart, 'submit'>, unknown>>;
+type QuoteInput = DecodedContractInputWithUploads<typeof multipart, 'submit'>;
+export type QuoteFiles = Assert<Equal<QuoteInput['quotes'], readonly [UploadedFile, ...UploadedFile[]]>>;
+bindContractAction(multipart, 'submit', {
+  inferUploads: true,
+  validateDecoded(input) {
+    const first: UploadedFile = input.quotes[0];
+    return { value: { first } };
+  },
+});
 function isUploadedFile(value: unknown): value is UploadedFile {
   return value !== null && typeof value === 'object'
     && 'kind' in value && value.kind === 'typehtml-upload/1'
