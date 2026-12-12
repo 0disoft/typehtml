@@ -1,6 +1,7 @@
 import type { FormActionIdentity } from './action-identity.ts';
 import { FormHttpError, type FormContext } from './boundary.ts';
-import { executeIdempotent, idempotencyDigest, type IdempotencyIdentity, type IdempotencyJson, type IdempotencyStore } from './idempotency.ts';
+import { executeIdempotentCore, type IdempotencyIdentity, type IdempotencyStore } from './idempotency-core.ts';
+import type { IdempotencyJson } from './idempotency-codec.ts';
 
 export interface ContractRouteRequestIdentityOptions<Input, Principal extends object> {
   /** Stable app, tenant and principal identity within the selected store. */
@@ -17,9 +18,18 @@ export interface ContractRouteIdempotencyOptions<Input, Principal extends object
 
 type MaybePromise<T> = T | Promise<T>;
 
+type Digest = (input: unknown) => MaybePromise<string>;
+
+// SQLite needs a synchronous identity before entering its transaction.
 export function prepareContractActionIdentity<Input, Principal extends object>(
-  action: FormActionIdentity, policy: ContractRouteRequestIdentityOptions<Input, Principal>,
-): (context: FormContext<Input, Principal>) => IdempotencyIdentity {
+  action: FormActionIdentity, policy: ContractRouteRequestIdentityOptions<Input, Principal>, digest: (input: unknown) => string,
+): (context: FormContext<Input, Principal>) => IdempotencyIdentity;
+export function prepareContractActionIdentity<Input, Principal extends object>(
+  action: FormActionIdentity, policy: ContractRouteRequestIdentityOptions<Input, Principal>, digest: Digest,
+): (context: FormContext<Input, Principal>) => MaybePromise<IdempotencyIdentity>;
+export function prepareContractActionIdentity<Input, Principal extends object>(
+  action: FormActionIdentity, policy: ContractRouteRequestIdentityOptions<Input, Principal>, digest: Digest,
+): (context: FormContext<Input, Principal>) => MaybePromise<IdempotencyIdentity> {
   const principalScope = policy.principalScope.bind(policy);
   const identifyInput = policy.identifyInput?.bind(policy);
   const { formId, actionId } = action;
@@ -31,24 +41,28 @@ export function prepareContractActionIdentity<Input, Principal extends object>(
       throw new TypeError('invalid action idempotency principal scope');
     }
     const scope = JSON.stringify(['typehtml-contract-action/1', formId, actionId, principal]);
-    return { scope, key, inputDigest: idempotencyDigest(identifyInput === undefined ? context.input : identifyInput(context.input)) };
+    const inputDigest = digest(identifyInput === undefined ? context.input : identifyInput(context.input));
+    return typeof inputDigest === 'string' ? { scope, key, inputDigest }
+      : inputDigest.then(hash => ({ scope, key, inputDigest: hash }));
   };
 }
 
 export function prepareContractActionExecution<Input, Principal extends object, Result>(
   action: FormActionIdentity, policy: ContractRouteIdempotencyOptions<Input, Principal>,
   execute: (context: FormContext<Input, Principal>) => MaybePromise<Result>,
+  platform: Readonly<{ digest: Digest; newToken: () => string }>,
 ): (this: unknown, context: FormContext<Input, Principal>) => Promise<Result> {
   const { store, ttlMs, timeoutMs } = policy;
-  const identify = prepareContractActionIdentity(action, policy);
+  const identify = prepareContractActionIdentity(action, policy, platform.digest);
   return async function (context) {
-    const { value } = await executeIdempotent<Result & IdempotencyJson>({
-      ...identify(context), store, ttlMs, timeoutMs, signal: context.request.signal,
+    const identity = identify(context);
+    const { value } = await executeIdempotentCore<Result & IdempotencyJson>({
+      ...('then' in identity ? await identity : identity), store, ttlMs, timeoutMs, signal: context.request.signal,
       // prepareBoundaryAction has already authorized this request, including a replay.
       authorize: () => true,
       // The router types require a JSON receipt, and executeIdempotent validates it before storing.
       execute: signal => execute.call(this, Object.freeze({ ...context, signal })) as MaybePromise<Result & IdempotencyJson>,
-    });
+    }, platform.newToken);
     return value;
   };
 }

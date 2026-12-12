@@ -1,3 +1,5 @@
+import { canonicalResult, decodeResult } from '../../form/idempotency-codec.ts';
+import { existingClaim } from '../../form/idempotency-core.ts';
 import { Database } from 'bun:sqlite';
 import { isAsyncFunction } from 'node:util/types';
 import { FormHttpError, type FormContext } from '../../form/boundary.ts';
@@ -7,7 +9,7 @@ import type { ContractRouteActionOptions, PrepareRouteAction } from '../../form/
 import type { DefinedSchemaForm } from '../../form/schema-form.ts';
 import type { AnyStandardSchema, InferStandardInput, InferStandardOutput } from '../../form/standard-schema.ts';
 import {
-  assertIdempotencyClaim, assertIdempotencyIdentity, createIdempotencyKey, encodeIdempotencyValue, IdempotencyError,
+  assertIdempotencyClaim, assertIdempotencyIdentity, createIdempotencyKey, idempotencyDigest, encodeIdempotencyValue, IdempotencyError,
   type IdempotencyClaim, type IdempotencyClaimResult, type IdempotencyIdentity, type IdempotencyJson, type IdempotencyStore,
 } from '../../form/idempotency.ts';
 import { createPrivateDatabaseFile } from './database-file.ts';
@@ -44,7 +46,7 @@ export function registerSqliteAtomicAction<Principal extends object, Input exten
   }
   const { store, ttlMs } = idempotency;
   if (!(store instanceof SqliteIdempotencyStore)) throw new TypeError('atomic SQLite actions require a SqliteIdempotencyStore');
-  const identify = prepareContractActionIdentity(identity, idempotency);
+  const identify = prepareContractActionIdentity(identity, idempotency, idempotencyDigest);
   return register(form, {
     ...response,
     // Authorization runs under the SQLite write lock, including for completed keys.
@@ -109,16 +111,12 @@ export class SqliteIdempotencyStore implements IdempotencyStore {
         (row.state === 'complete' ? typeof row.outcome_json !== 'string' : row.outcome_json !== null)) {
       throw new IdempotencyError(503, 'IDEMPOTENCY_CORRUPT_RECORD');
     }
-    if (row.input_digest !== claim.inputDigest) return { status: 'conflict' };
-    if (claim.now >= row.expires_at) return { status: 'expired' };
-    if (row.state === 'complete') return { status: 'replay', json: row.outcome_json!, expiresAt: row.expires_at };
-    return { status: row.state === 'unknown' ? 'unknown' : 'busy' };
+    return existingClaim(claim, row.input_digest, row.expires_at, row.state, row.outcome_json);
   }
 
   complete(identity: IdempotencyIdentity, token: string, json: string, signal?: AbortSignal): boolean {
     signal?.throwIfAborted(); assertIdempotencyIdentity(identity);
-    if (typeof json !== 'string' || json.length > 65_536) throw new RangeError('idempotency JSON exceeds 64 KiB');
-    const canonical = encodeIdempotencyValue(JSON.parse(json));
+    const canonical = canonicalResult(json);
     return this.db.query(`UPDATE typehtml_idempotency SET state = 'complete', outcome_json = ?
       WHERE scope = ? AND request_key = ? AND input_digest = ? AND token = ? AND state = 'pending'`)
       .run(canonical, identity.scope, identity.key, identity.inputDigest, token).changes === 1;
@@ -167,9 +165,7 @@ export class SqliteIdempotencyStore implements IdempotencyStore {
         signal?.throwIfAborted();
         let value: T;
         try {
-          if (result.json.length > 65_536) throw new RangeError('idempotency JSON exceeds 64 KiB');
-          value = JSON.parse(result.json) as T;
-          encodeIdempotencyValue(value);
+          value = decodeResult<T>(result.json);
         } catch (cause) { throw new IdempotencyError(503, 'IDEMPOTENCY_CORRUPT_RESULT', { cause }); }
         signal?.throwIfAborted();
         return Object.freeze({ value, replayed: true });

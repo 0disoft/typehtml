@@ -12,6 +12,50 @@ async function filename(): Promise<string> { const directory = await mkdtemp(joi
 const claim: IdempotencyClaim = { scope: 'tenant/user/checkout', key: 'request_1234567890', inputDigest: idempotencyDigest({ q: 1 }), token: 'fence_12345678901', now: 100, expiresAt: 200 };
 
 describe('durable generic SQLite idempotency', () => {
+  it('reopens the 1.27 table and preserves replay, conflict, busy, unknown and expiry without writes', async () => {
+    const file = await filename();
+    const db = new Database(file);
+    const scope = '["typehtml-contract-action/1","purchase","send","team/한"]';
+    const inputDigest = '7a175fb5e396146e0638242c2806882fb809970099e1681f932a05740daf05f6';
+    const key = (state: string) => state + '_1234567890123456';
+    const snapshot = (db: Database) => [
+      db.query('PRAGMA schema_version').get(),
+      db.query('SELECT * FROM typehtml_idempotency ORDER BY request_key').all(),
+    ];
+    // Frozen schema and receipt from 1.27. Never populate via the current adapter.
+    db.exec(`CREATE TABLE typehtml_idempotency (
+      scope TEXT NOT NULL, request_key TEXT NOT NULL, input_digest TEXT NOT NULL,
+      token TEXT NOT NULL, expires_at INTEGER NOT NULL,
+      state TEXT NOT NULL CHECK (state IN ('pending', 'complete', 'unknown')),
+      outcome_json TEXT,
+      PRIMARY KEY (scope, request_key),
+      CHECK ((state = 'complete' AND outcome_json IS NOT NULL) OR (state != 'complete' AND outcome_json IS NULL))
+    ) STRICT`);
+    for (const name of ['complete', 'pending', 'unknown', 'expired']) {
+      const state = name === 'expired' ? 'complete' : name;
+      db.query('INSERT INTO typehtml_idempotency VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+        scope, key(name), inputDigest, 'fence_12345678901', name === 'expired' ? 150 : 200,
+        state, state === 'complete' ? '{"id":"한😀","ok":true}' : null);
+    }
+    const before = snapshot(db);
+    db.close();
+    const store = new SqliteIdempotencyStore(file);
+    try {
+      const options = { scope, inputDigest, key: key('complete'), authorize: () => true, now: () => 150,
+        execute: (): { id: string; ok: boolean } => { throw new Error('legacy key must never execute again'); } };
+      const receipt = { replayed: true, value: { id: '한😀', ok: true } };
+      expect(store.executeAtomic(options)).toEqual(receipt);
+      expect(await executeIdempotent({ ...options, store })).toEqual(receipt);
+      for (const [state, status] of [['pending', 'busy'], ['unknown', 'unknown'], ['expired', 'expired']] as const) {
+        const existing = { ...claim, ...options, now: 150, key: key(state) };
+        expect(store.claim(existing)).toEqual({ status });
+        expect(store.claim({ ...existing, inputDigest: 'b'.repeat(64) })).toEqual({ status: 'conflict' });
+      }
+    } finally { store.close(); }
+    const reopened = new Database(file, { readonly: true });
+    try { expect(snapshot(reopened)).toEqual(before); } finally { reopened.close(); }
+  });
+
   it('shares atomic claims, fencing, replays and expiry tombstones across connections and restarts', async () => {
     const file = await filename(); const a = new SqliteIdempotencyStore(file); const b = new SqliteIdempotencyStore(file);
     try {

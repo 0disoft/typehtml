@@ -3,7 +3,7 @@ import { ACTION_FIELD, selectFormAction } from './action-selector.ts';
 import { createBoundaryRequestHandler, prepareBoundaryAction, type AssertCsrf, type BoundaryCsrf, type BoundaryGuards, type FormContext } from './boundary.ts';
 import { contractAction, type DefinedFormContract, type FormContractDefinition } from './contract-definition.ts';
 import type { ContractRouteIdempotencyOptions } from './contract-idempotency.ts';
-import type { IdempotencyJson } from './idempotency.ts';
+import type { IdempotencyJson } from './idempotency-codec.ts';
 import type { FormActionIdentity } from './action-identity.ts';
 import { prepareSchemaResponse, type DefinedSchemaForm, type SchemaFormHandlerOptions } from './schema-definition.ts';
 import { parseSchemaRequest, type SchemaWireRequest } from './schema-request-core.ts';
