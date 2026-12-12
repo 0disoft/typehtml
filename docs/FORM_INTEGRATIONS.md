@@ -151,6 +151,49 @@ keep their existing behavior. Use the option only with `validateDecoded`.
 The [upload lifetime rules](UPLOADS.md) still apply. Read or persist files
 during the authorized operation and finish before the response.
 
+## Require files for specific actions
+
+Declare file slots once. Leave a file optional in the shared declaration
+when drafts can omit it.
+
+```ts
+const purchase = defineFormContract({
+  format: 'typehtml-form/2', formId: 'purchase', primaryActionId: 'submit',
+  fields: {}, multipart: { maxFiles: 4 },
+  uploads: { quotation: {}, attachments: { multiple: true, maxFiles: 3 } },
+  actions: {
+    draft: { path: '/purchase', label: 'Save draft', output: 'opaque' },
+    submit: { path: '/purchase', label: 'Submit', output: 'opaque',
+      validation: { requiredUploads: ['quotation'], minFiles: { attachments: 2 } } },
+  },
+});
+```
+
+The router reads the request once using the shared multipart limits.
+After action selection, missing required files or too few selected files
+produce a 422 before the application's validator runs. A draft still
+respects the shared file limits. Supply an output validator for each opaque
+action when binding it.
+
+Use distinct, declared names in `requiredUploads`. A required slot needs
+at least one file. Each `minFiles` value must be an integer between the
+shared minimum count and the slot maximum. Zero cannot remove a shared
+required flag. The sum of effective minima must fit the multipart file
+limit. Allow room for protocol fields and other controls in the part and
+entry budgets.
+
+With `inferUploads: true`, the submit callback receives a definite
+`quotation` and at least two entries in `attachments`. Drafts retain the
+optional file and a possibly empty list. These guarantees depend on literal
+action declarations.
+
+The shared file control gets HTML `required` only when every action running
+browser validation requires the file. If all buttons skip browser validation,
+the primary attributes remain. Use `formNoValidate` on a draft button only
+if you want it to skip all browser constraints. HTML cannot enforce a minimum
+of two files. Doctor uses the selected action's projection and reports
+conditional supply when the snapshot cannot prove the count.
+
 ## Declare validation for each action
 
 Keep a field optional in the shared declaration when one action may submit
@@ -197,7 +240,7 @@ lists refine the decoded type. A dynamically assembled list can enforce addition
 runtime, while its type retains the guarantees of the shared declaration.
 Row minima remain runtime bounds on ordinary arrays.
 
-The shared native view renders field attributes from the primary action.
+The shared native view renders non-file field attributes from the primary action.
 `formNoValidate` on Preview lets it submit that form even when the primary
 action's browser constraints are unmet. The server selects and validates the
 action for both a native POST and a structured submission. Regenerate after

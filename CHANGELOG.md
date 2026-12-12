@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.24.0 — Require uploads per action
+
+- Set `validation.requiredUploads` and `validation.minFiles` on canonical actions. File names and transport limits remain shared. The selected action validates file counts before application validation.
+- Literal rules refine `DecodedContractInputWithUploads` and callbacks using `inferUploads: true`. Doctor checks each action's effective bounds. Native file inputs use the common requirement of buttons that run browser validation.
+
 ## 1.23.0 — Infer uploaded files in canonical forms
 
 - Import `DecodedContractInputWithUploads` from the default or Fetch entry point to infer optional and required files, nested fields and minimum-length readonly file lists.
