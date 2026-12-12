@@ -1,6 +1,6 @@
 import { validateOutputObject } from '../runtime/output.ts';
 import { contractAction, type DefinedFormContract, type FormContractDefinition } from './contract-definition.ts';
-import type { DecodedContractInput } from './contract-input.ts';
+import type { DecodedContractInput, DecodedContractInputWithUploads } from './contract-input.ts';
 import type { ActionCollections, ActionFields } from './contract-validation.ts';
 import { boundAction, registerBoundAction } from './contract-runtime.ts';
 import type { InferSchema } from './definition.ts';
@@ -17,7 +17,9 @@ type BoundActionForm<D extends FormContractDefinition, K extends ActionKey<D>, I
   DefinedSchemaForm<ActionFields<D['fields'], D['actions'][K]>, I, OutputValidator<D['actions'][K]['output'], O>,
     ActionCollections<NonNullable<D['collections']>, D['actions'][K]>, NonNullable<D['uploads']>>;
 type Validators<D extends FormContractDefinition, K extends ActionKey<D>, I extends AnyStandardSchema, O extends AnyStandardSchema> =
-  Readonly<{ input: I; validateDecoded?: never; validationTimeoutMs?: number }> & OutputOption<D['actions'][K]['output'], O>;
+  Readonly<{ input: I; validateDecoded?: never; inferUploads?: never; validationTimeoutMs?: number }> & OutputOption<D['actions'][K]['output'], O>;
+type DecodedInput<D extends FormContractDefinition, K extends ActionKey<D>, Files extends boolean> =
+  Files extends true ? DecodedContractInputWithUploads<DefinedFormContract<D>, K> : DecodedContractInput<DefinedFormContract<D>, K>;
 type DecodedValidator<Input, Output> =
   (input: Input, options?: StandardSchemaV1.Options) => StandardSchemaV1.Result<Output> | Promise<StandardSchemaV1.Result<Output>>;
 type DecodedResult = ReturnType<DecodedValidator<unknown, unknown>>;
@@ -32,15 +34,15 @@ const unavailableDecodedInput: AnyStandardSchema = { '~standard': {
 export function bindContractAction<const D extends FormContractDefinition, K extends ActionKey<D>, I extends AnyStandardSchema, O extends AnyStandardSchema>(
   contract: DefinedFormContract<D>, actionId: K, validators: Validators<D, K, I, O>,
 ): BoundActionForm<D, K, I, O>;
-/** Validate and transform input after the canonical decoder, with the decoded shape inferred from the declaration. */
-export function bindContractAction<const D extends FormContractDefinition, K extends ActionKey<D>, Result extends DecodedResult, O extends AnyStandardSchema>(
+/** Validate and transform input after the canonical decoder, with inferUploads: true to include request-owned files. */
+export function bindContractAction<const D extends FormContractDefinition, K extends ActionKey<D>, Result extends DecodedResult, O extends AnyStandardSchema, const Files extends boolean = false>(
   contract: DefinedFormContract<D>, actionId: K,
-  validators: Readonly<{ input?: never; validateDecoded: (input: DecodedContractInput<DefinedFormContract<NoInfer<D>>, NoInfer<K>>, options?: StandardSchemaV1.Options) => Result;
+  validators: Readonly<{ input?: never; inferUploads?: Files; validateDecoded: (input: DecodedInput<NoInfer<D>, NoInfer<K>, Files>, options?: StandardSchemaV1.Options) => Result;
     validationTimeoutMs?: number }> & OutputOption<D['actions'][K]['output'], O>,
 ): BoundActionForm<D, K, StandardSchemaV1<unknown, DecodedOutput<Result>>, O>;
-export function bindContractAction<const D extends FormContractDefinition, K extends ActionKey<D>>(contract: DefinedFormContract<D>, actionId: K,
-  { input, validateDecoded, output, validationTimeoutMs }: { input?: AnyStandardSchema;
-    validateDecoded?: DecodedValidator<DecodedContractInput<DefinedFormContract<D>, K>, unknown>;
+export function bindContractAction<const D extends FormContractDefinition, K extends ActionKey<D>, Files extends boolean>(contract: DefinedFormContract<D>, actionId: K,
+  { input, validateDecoded, output, validationTimeoutMs, inferUploads }: { input?: AnyStandardSchema; inferUploads?: Files;
+    validateDecoded?: DecodedValidator<DecodedInput<D, K, Files>, unknown>;
     output?: AnyStandardSchema; validationTimeoutMs?: number },
 ): DefinedSchemaForm {
   const { formId, contractSha256, wire, declaration } = contractAction(contract, actionId);
@@ -53,9 +55,12 @@ export function bindContractAction<const D extends FormContractDefinition, K ext
   if ((input === undefined) === (validateDecoded === undefined) || validateDecoded !== undefined && typeof validateDecoded !== 'function') {
     throw new TypeError('bind an input schema or a decoded validator');
   }
+  if (inferUploads !== undefined && (typeof inferUploads !== 'boolean' || validateDecoded === undefined)) {
+    throw new TypeError('inferUploads requires a boolean and a decoded validator');
+  }
   const decoded: AnyStandardSchema | undefined = validateDecoded === undefined ? undefined
     : { '~standard': { version: 1, vendor: decodedVendor, validate: (value, options) =>
-      validateDecoded(value as DecodedContractInput<DefinedFormContract<D>, K>, options),
+      validateDecoded(value as DecodedInput<D, K, Files>, options),
     } };
   const form = bindTypedSchemaForm(wire, { input: input === undefined ? unavailableDecodedInput : input, output: schema, validationTimeoutMs });
   registerBoundAction(form, { formId, actionId, contractSha256, primary: actionId === contract.definition.primaryActionId,

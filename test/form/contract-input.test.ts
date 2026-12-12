@@ -42,6 +42,8 @@ test('canonical input types describe decoder defaults, nested paths, literals an
 
 test('canonical binding rejects malformed JavaScript validators at registration', () => {
   const bind = (options: object) => Reflect.apply(bindContractAction, undefined, [contract, 'save', options]);
+  expect(() => bind({ inferUploads: 'yes', validateDecoded: () => ({ value: {} }) })).toThrow('inferUploads');
+  expect(() => bind({ inferUploads: true, input: {} })).toThrow('inferUploads');
   expect(() => bind({ input: null })).toThrow('expected a Standard Schema v1 validator');
   expect(() => bind({ validateDecoded: null })).toThrow('bind an input schema or a decoded validator');
   expect(() => bind({ input: null, validateDecoded: () => ({ value: {} }) })).toThrow('bind an input schema or a decoded validator');
@@ -120,4 +122,56 @@ test('widened and indexed upload shapes remain unknown', () => {
   expectTypeOf<DecodedContractInputWithUploads<ReturnType<typeof mode>>>().toBeUnknown();
   expectTypeOf<DecodedContractInputWithUploads<typeof indexed>>().toBeUnknown();
   expectTypeOf<DecodedContractInputWithUploads<DefinedFormContract>>().toBeUnknown();
+});
+
+test('typed upload validation runs only after successful multipart decoding and preserves the handler lifetime', async () => {
+  const form = defineFormContract({ ...schema, fields: { 'order.title': { type: 'string', required: true } },
+    multipart: {}, uploads: { 'order.quote': { minFiles: 1 }, optional: {}, extras: { multiple: true },
+      receipts: { multiple: true, minFiles: 2 } } });
+  bindContractAction(form, 'save', { validateDecoded(input) {
+    expectTypeOf(input).toBeUnknown();
+    return { value: input };
+  } });
+  let calls = 0;
+  let captured: UploadedFile | undefined;
+  const saved = bindContractAction(form, 'save', { inferUploads: true, validateDecoded: async input => {
+    expectTypeOf(input).toEqualTypeOf<DecodedContractInputWithUploads<typeof form, 'save'>>();
+    calls++;
+    captured = input.order.quote;
+    expect(input.optional).toBeUndefined();
+    expect(input.extras).toEqual([]);
+    expect(input.order.lines).toEqual([]);
+    return { value: { title: input.order.title, file: input.receipts[1], quote: input.order.quote } };
+  } });
+  expectTypeOf<SchemaFormInput<typeof saved>['file']>().toEqualTypeOf<UploadedFile>();
+  expect((await saved.input['~standard'].validate({})).issues).toBeDefined();
+  const post = createContractFormRouter(form, {
+    allowedOrigins: [origin], authenticate: () => ({}), csrfToken: () => 'decoded-test-token',
+  }, action => ({ save: action(saved, {
+    authorize: () => true,
+    execute: async ({ input }) => {
+      expect(input.title).toBe('Pens');
+      expect(await new Response(input.file.stream()).text()).toBe('second');
+      return input.quote.size;
+    },
+    project: total => ({ total }),
+    success: ({ total }) => ({ location: '/done/' + total }),
+  }) }));
+  function submit(second: boolean) {
+    const body = new FormData();
+    body.set('_bc_csrf', 'decoded-test-token');
+    body.set('order.title', 'Pens');
+    body.set('order.quote', new Blob(['abc']), 'quote.txt');
+    body.append('receipts', new Blob(['first']), 'first.txt');
+    if (second) body.append('receipts', new Blob(['second']), 'second.txt');
+    return post(new Request(origin + '/save', { method: 'POST', headers: { Origin: origin }, body }));
+  }
+  expect((await submit(false)).status).toBe(422);
+  expect(calls).toBe(0);
+  const response = await submit(true);
+  expect(response.status).toBe(303);
+  expect(response.headers.get('location')).toBe('/done/3');
+  expect(calls).toBe(1);
+  expect(captured?.name).toBe('quote.txt');
+  expect(() => captured?.stream()).toThrow();
 });
