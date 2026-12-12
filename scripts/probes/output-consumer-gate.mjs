@@ -99,6 +99,16 @@ try {
   assert.equal(output(passed).inputs.length, 2);
   assert.ok(passed.steps.find(step => step.kind === 'comparison').result.changes
     .some(change => change.path === '/output' && change.wireEffect === 'unknown'));
+  await writeFile(join(root, 'workspace.json'), JSON.stringify({ format: 'typehtml-verify-workspace/2', sharedInputs: [],
+    projects: [{ id: 'purchase', root: '.', config: 'verify.json', runtimeInputs: [] }] }));
+  const incremental = ['verify', '--workspace', 'workspace.json', '--incremental', 'cache.json', '--environment', 'installed'];
+  const plan = JSON.parse(run([...incremental, '--explain']));
+  assert.equal(plan.projects[0].steps.find(step => step.kind === 'output-consumer').checkpointEligible, true);
+  assert.equal(JSON.parse(run(incremental)).incremental.checkpoint, 'written');
+  const warm = JSON.parse(run(incremental));
+  assert.deepEqual(warm.projects[0].report, passed);
+  assert.deepEqual(warm.incremental.projects[0].reused.outputConsumers, ['legacy']);
+  assert.match(run([...incremental, '--format', 'text']), /reused output consumer "legacy"/);
   const compare = ['compare', '--before', 'baseline.json', '--after', 'form.json', '--action', 'submit', '--format', 'v3', '--fail-on'];
   assert.equal(run([...compare, 'breaking']).includes('"wireEffect":"unknown"'), true);
   run([...compare, 'any-risk'], 1);
