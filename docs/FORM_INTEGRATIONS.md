@@ -311,10 +311,57 @@ contract and pass `uploadStore` to the Fetch router. The host supplies a
 private `TemporaryUploadStore` and can copy files to durable storage during
 authorized execution. [Request-owned uploads](UPLOADS.md#fetch-runtimes)
 
-Use the existing Node or Bun entry points for the packaged idempotency
-adapters and the Bun SQLite reference runtime.
-Declaring a request key makes the key available to the action. Durable
-replay requires a host implementation.
+### Idempotent Fetch actions
+
+Declare `protocol: { requestKey: 'required' }` in the contract and send the
+same hidden `_bc_request` value on retries. Generate it once per operation
+with `createIdempotencyKey()` from `@0disoft/typehtml/fetch`. In the router
+configuration, opt in only on actions that need replay. For example, given
+a bound save action, authenticated principals and a host-supplied store:
+
+```ts
+import type { IdempotencyStore } from '@0disoft/typehtml/fetch';
+
+// Inside the configure callback, with store: IdempotencyStore
+const save = prepare(boundSave, {
+  authorize: ({ principal, input }) => canSave(principal, input),
+  idempotency: {
+    store,
+    principalScope: principal => JSON.stringify([principal.tenantId, principal.id]),
+  },
+  execute: ({ input, signal }) => saveReceipt(input, signal),
+  project: receipt => receipt,
+  success: receipt => ({ location: '/receipt/' + receipt.id }),
+});
+```
+
+The router rechecks authorization before any claim or replay. Use bounded
+JSON receipts. The Fetch `idempotencyDigest` returns a Promise using Web
+Crypto and matches the synchronous root export. Actions with upload slots
+require `identifyInput`. Compute a trusted content digest during validation
+and return it with every other effect-relevant field from this synchronous
+selector. File names alone do not establish content identity.
+
+Use a shared atomic store for production. The in-memory implementation is
+for local testing only. A crash between an external effect and completion
+can leave a blocked key requiring reconciliation. See [idempotency](#optional-idempotency)
+for the store contract and Bun SQLite atomic alternative.
+
+### Check a store implementation
+
+```ts
+import { verifyIdempotencyStore } from '@0disoft/typehtml/testing/idempotency';
+import { idempotencyDigest } from '@0disoft/typehtml/fetch';
+
+const report = await verifyIdempotencyStore(disposableStore, { digest: idempotencyDigest });
+console.log(report.checks);
+```
+
+Also exported by `@0disoft/typehtml/testing` for Node and Bun. The probe writes
+synthetic records under fresh scopes, including pending and unknown keys.
+Use an isolated test database. It advances the supplied claim clock without
+sleeping and throws on the first failed check. Passing these checks does
+not establish durability across crashes or consistency across replicas.
 
 ## Define a Standard Schema form
 
@@ -732,8 +779,7 @@ key rotation is required.
 A mismatched digest remains a conflict even after expiration. At or after
 expiry, a matching digest cannot replay or reclaim the key. Before expiry,
 pending and unknown records block execution. A completed result still
-requires authorization. The portable execution core is internal. The Fetch
-router does not yet offer built-in idempotency.
+requires authorization. Fetch actions use the same execution core with an asynchronous digest.
 
 Adapt the principal type to the host session. The saved outcome must be bounded plain JSON, such as a public receipt reference, not a database connection, Date, undefined-valued object, or private user record. `encodeIdempotencyValue` supplies canonical JSON; `idempotencyDigest` hashes it; result encoding rejects cycles, holes, accessors, nonfinite numbers, negative zero, depth above 32, more than 10,000 nodes, and data above 64 KiB. `executeIdempotent` returns `{ value, replayed }` and rechecks authorization on every call, including replay. It makes at most one automatic business attempt.
 

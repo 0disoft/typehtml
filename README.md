@@ -4,7 +4,7 @@ Typed contracts for native HTML forms and server boundaries.
 
 `@0disoft/typehtml` connects typed input schemas, native forms, and server handlers. Use a flat JSON contract or a Standard Schema validator with explicit transport fields. It provides bounded URL-encoded and opt-in multipart parsing, typed decoded input, public output validation, and a Doctor CLI that finds form/contract mismatches. It uses ordinary HTML and standard `Request`/`Response` routes.
 
-This checkout contains **`1.28.0`**. The public npm package is `@0disoft/typehtml`.
+This checkout contains **`1.29.0`**. The public npm package is `@0disoft/typehtml`.
 
 For a v1 project, select `--profile contract`. The same declaration drives the
 runtime, the native form, generated browser action identities, and Doctor. Add
@@ -24,9 +24,9 @@ Opt in to [choice and repeated input recovery](docs/FORM_UX.md#restore-choices-a
 For an existing project:
 
 ```sh
-npm install @0disoft/typehtml@1.28.0
+npm install @0disoft/typehtml@1.29.0
 # Or:
-bun add @0disoft/typehtml@1.28.0
+bun add @0disoft/typehtml@1.29.0
 ```
 
 For typed multipart forms, use [upload inference](docs/FORM_INTEGRATIONS.md#infer-files-in-a-decoded-validator)
@@ -44,7 +44,7 @@ generation, run `npm run verify:fast` or `bun run verify:fast`.
 Requirements: Node.js 22+ or Bun 1.4+ for the package and CLI. Choose a Node.js 22+ compiled ESM or Bun 1.4+ starter with --runtime node|bun, independently of the package manager.
 
 ```sh
-npx --yes --package=@0disoft/typehtml@1.28.0 typehtml init ./my-typehtml-app --runtime node --package-manager npm
+npx --yes --package=@0disoft/typehtml@1.29.0 typehtml init ./my-typehtml-app --runtime node --package-manager npm
 cd my-typehtml-app
 npm install
 npm run generate
@@ -144,7 +144,7 @@ The [developer tools guide](docs/DEVELOPER_TOOLS.md) covers opt-in field-name ty
 - Node.js 22+ and Bun 1.4+ for the core and CLI. The SQLite order reference is a separate Bun-only entry point.
 - `bun run example` binds the order demo to loopback by default. For an explicit external bind, set `DEMO_HOST`, a non-default `DEMO_PASSWORD`, and the corresponding `ALLOWED_ORIGIN`.
 - HTML attribute/state/i18n helpers; Hono, Node/Express, Fastify, Astro, React Router, and SvelteKit endpoint adapters.
-- Optional signed CSRF, bounded rate-limit integration, generic fenced idempotency stores, and a separate Bun SQLite idempotency adapter.
+- Optional signed CSRF, bounded rate-limit integration, [Fetch action idempotency](docs/FORM_INTEGRATIONS.md#idempotent-fetch-actions), fenced store checks, and a separate Bun SQLite idempotency adapter.
 
 The generic handler does not supply an account system or automatically coordinate database transactions. Your application owns side effects. The generic idempotency wrapper makes no exactly-once claim for external effects; the Bun SQLite adapter can commit same-database business writes and outcomes atomically. Memory stores are development-only.
 

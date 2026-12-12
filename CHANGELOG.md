@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.29.0 — Fetch action idempotency
+
+- Enable optional host-backed idempotency per Fetch action using Web Crypto. Upload actions require an explicit input identity.
+- Check store behavior with `verifyIdempotencyStore` from `@0disoft/typehtml/testing` or the portable `@0disoft/typehtml/testing/idempotency` entry point.
+
 ## 1.28.0 — Portable idempotency core
 
 - Separate canonical JSON, token-fenced execution and the memory store from Node crypto. Node and Bun retain the synchronous digest and request-key APIs.
