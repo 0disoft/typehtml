@@ -2,6 +2,8 @@ import type { DefinedFormContract, FormContractDefinition } from './contract.ts'
 import type { ActionCollections, ActionFields } from './contract-validation.ts';
 import type { FormCollection, FormCollections } from './collections.ts';
 import type { FormField, FormFields, ScalarFormField } from './fields.ts';
+import type { UploadedFile } from './upload-capability.ts';
+import type { UploadField, UploadFields, UPLOAD_LIMITS } from './uploads.ts';
 
 type ScalarValue<F extends ScalarFormField> = F extends { readonly const: infer Value } ? Value
   : F extends { readonly enum: readonly (infer Value)[] } ? Value
@@ -44,16 +46,39 @@ type UnsupportedFields<F> = F extends FormFields
     : true
   : false;
 
-type DecodedFields<D extends FormContractDefinition, F extends FormFields, C extends FormCollections> =
+// Mirror uploadCountBounds and stop at the runtime limit even for invalid literal counts.
+type FileListAtLeast<N extends number, Prefix extends readonly UploadedFile[] = []> =
+  Prefix['length'] extends N ? readonly [...Prefix, ...UploadedFile[]]
+    : Prefix['length'] extends typeof UPLOAD_LIMITS.maxFilesPerField ? readonly UploadedFile[]
+    : FileListAtLeast<N, [...Prefix, UploadedFile]>;
+type FileMinimum<F extends UploadField> = F extends { readonly minFiles: infer N extends number }
+  ? 0 extends N ? F extends { readonly required: true } ? 1 : 0 : N
+  : F extends { readonly required: true } ? 1 : 0;
+type UploadLeaf<F extends UploadField> = F extends { readonly multiple: true }
+  ? { value: FileListAtLeast<FileMinimum<F>>; present: true }
+  : { value: UploadedFile; present: 0 extends FileMinimum<F> ? false : true };
+type UploadLeaves<U extends UploadFields> = { [P in keyof U]: UploadLeaf<U[P]> };
+type DynamicUpload<F extends UploadField> = F extends unknown
+  ? 'multiple' extends keyof F ? boolean extends F['multiple'] ? true
+    : undefined extends F['multiple'] ? true : DynamicCount<F>
+  : DynamicCount<F> : never;
+type DynamicCount<F extends UploadField> =
+  boolean extends F[Extract<'required', keyof F>] ? true
+    : number extends F[Extract<'minFiles', keyof F>] ? true : false;
+type UnsupportedUploads<U extends UploadFields> = IndexedKey<U> extends never
+  ? { [P in keyof U]: {} extends Pick<U, P> ? true : DynamicUpload<U[P]> }[keyof U]
+  : true;
+
+type DecodedFields<D extends FormContractDefinition, F extends FormFields, C extends FormCollections, U extends UploadFields> =
   true extends UnsupportedFields<F> | UnsupportedFields<MemberFields<C>> ? unknown
     : 'collections' extends keyof D
       ? undefined extends D['collections'] ? unknown
-        : string extends keyof C ? unknown : ObjectFromPaths<FieldLeaves<F> & CollectionLeaves<C>>
-      : ObjectFromPaths<FieldLeaves<F>>;
+        : string extends keyof C ? unknown : ObjectFromPaths<FieldLeaves<F> & CollectionLeaves<C> & UploadLeaves<U>>
+      : ObjectFromPaths<FieldLeaves<F> & UploadLeaves<U>>;
 
-type DecodedAction<D extends FormContractDefinition, K extends keyof D['actions']> =
+type DecodedAction<D extends FormContractDefinition, K extends keyof D['actions'], U extends UploadFields = {}> =
   K extends keyof D['actions'] ? DecodedFields<D, ActionFields<D['fields'], D['actions'][K]>,
-    'collections' extends keyof D ? ActionCollections<NonNullable<D['collections']>, D['actions'][K]> : {}> : never;
+    'collections' extends keyof D ? ActionCollections<NonNullable<D['collections']>, D['actions'][K]> : {}, U> : never;
 
 /**
  * Successful canonical transport decoding, before the application's validator.
@@ -64,5 +89,17 @@ export type DecodedContractInput<C extends DefinedFormContract,
   K extends Extract<keyof C['actions'], string> = Extract<keyof C['actions'], string>> =
   C extends DefinedFormContract<infer D>
     ? 'uploads' extends keyof D ? [keyof NonNullable<D['uploads']>] extends [never] ? DecodedAction<D, K> : unknown
+      : DecodedAction<D, K>
+    : never;
+
+type WithUploads<D extends FormContractDefinition, K extends keyof D['actions'], U extends UploadFields> =
+  U extends unknown ? true extends UnsupportedUploads<U> ? unknown : DecodedAction<D, K, U> : never;
+
+/** Successful canonical decoding including request-scoped files from static upload declarations. */
+export type DecodedContractInputWithUploads<C extends DefinedFormContract,
+  K extends Extract<keyof C['actions'], string> = Extract<keyof C['actions'], string>> =
+  C extends DefinedFormContract<infer D>
+    ? 'uploads' extends keyof D
+      ? undefined extends D['uploads'] ? unknown : WithUploads<D, K, NonNullable<D['uploads']>>
       : DecodedAction<D, K>
     : never;

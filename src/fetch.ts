@@ -9,7 +9,7 @@ import { snapshotTemporaryUploadStore, type TemporaryUploadStore } from './form/
 export { bindContractAction, defineContractFormView } from './form/bind-contract.ts';
 export { contractAction, FORM_CONTRACT_FORMAT, type CompiledFormAction, type DefinedFormContract,
   type FormActionValidation, type FormContractAction } from './form/contract-definition.ts';
-export type { DecodedContractInput } from './form/contract-input.ts';
+export type { DecodedContractInput, DecodedContractInputWithUploads } from './form/contract-input.ts';
 export type { DefinedSchemaForm, SchemaFormInput, SchemaFormOutput } from './form/schema-definition.ts';
 export type { StandardSchemaV1 } from './form/standard-schema.ts';
 export { FormHttpError, type FormContext } from './form/boundary.ts';

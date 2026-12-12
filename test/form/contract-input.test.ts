@@ -1,6 +1,6 @@
 import { expect, expectTypeOf, test } from 'bun:test';
 import { bindContractAction, createContractFormRouter, defineFormContract, validateSchemaFormInput,
-  type DecodedContractInput, type DefinedFormContract, type SchemaFormInput } from '../../src/index.ts';
+  type DecodedContractInput, type DecodedContractInputWithUploads, type UploadedFile, type DefinedFormContract, type SchemaFormInput } from '../../src/index.ts';
 
 const schema = {
   format: 'typehtml-form/2', formId: 'test.form', primaryActionId: 'save',
@@ -85,4 +85,39 @@ test('a decoded validator receives typed input after decoding and preserves outp
   expect(accepted.status).toBe(303);
   expect(accepted.headers.get('location')).toBe('/done/4');
   expect(calls).toBe(3);
+});
+
+const attachments = defineFormContract({ ...schema, multipart: {}, uploads: {
+  'person.avatar': {}, 'contact.proof': { required: true }, 'optional.photo': {},
+  quote: { minFiles: 1 }, files: { multiple: true }, receipts: { multiple: true, required: true, minFiles: 0 },
+  invoices: { multiple: true, minFiles: 2 }, archive: { multiple: true, minFiles: 64, maxFiles: 64 },
+} });
+type Attachments = DecodedContractInputWithUploads<typeof attachments, 'save'>;
+
+test('literal upload paths merge with fields and retain minimum counts and row types', () => {
+  expectTypeOf<DecodedContractInput<typeof attachments>>().toBeUnknown();
+  expectTypeOf<DecodedContractInputWithUploads<typeof contract>>().toEqualTypeOf<Decoded>();
+  expectTypeOf<Attachments['title']>().toBeString();
+  expectTypeOf<Attachments['order']['lines'][number]['qty']>().toBeNumber();
+  expectTypeOf<Attachments['contact']['newsletter']>().toBeBoolean();
+  expectTypeOf<Attachments['contact']['proof']>().toEqualTypeOf<UploadedFile>();
+  expectTypeOf<Attachments['quote']>().toEqualTypeOf<UploadedFile>();
+  expectTypeOf<NonNullable<Attachments['person']>['avatar']>().toEqualTypeOf<UploadedFile | undefined>();
+  expectTypeOf<Attachments['optional']>().toMatchTypeOf<{ readonly photo?: UploadedFile } | undefined>();
+  expectTypeOf<Attachments['files']>().toEqualTypeOf<readonly UploadedFile[]>();
+  expectTypeOf<Attachments['receipts']>().toEqualTypeOf<readonly [UploadedFile, ...UploadedFile[]]>();
+  expectTypeOf<Attachments['invoices']>().toEqualTypeOf<readonly [UploadedFile, UploadedFile, ...UploadedFile[]]>();
+  expectTypeOf<Attachments['archive'][63]>().toEqualTypeOf<UploadedFile>();
+});
+
+test('widened and indexed upload shapes remain unknown', () => {
+  const dynamic = (uploads: Record<string, { multiple: true }>) => defineFormContract({ ...schema, multipart: {}, uploads });
+  const counts = (minFiles: number) => defineFormContract({ ...schema, multipart: {}, uploads: { docs: { multiple: true, minFiles } } });
+  const mode = (multiple: boolean) => defineFormContract({ ...schema, multipart: {}, uploads: { docs: { multiple } } });
+  const indexed = defineFormContract({ ...schema, multipart: {}, uploads: { 'docs[0].file': {} } });
+  expectTypeOf<DecodedContractInputWithUploads<ReturnType<typeof dynamic>>>().toBeUnknown();
+  expectTypeOf<DecodedContractInputWithUploads<ReturnType<typeof counts>>>().toBeUnknown();
+  expectTypeOf<DecodedContractInputWithUploads<ReturnType<typeof mode>>>().toBeUnknown();
+  expectTypeOf<DecodedContractInputWithUploads<typeof indexed>>().toBeUnknown();
+  expectTypeOf<DecodedContractInputWithUploads<DefinedFormContract>>().toBeUnknown();
 });
