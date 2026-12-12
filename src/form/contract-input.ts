@@ -1,5 +1,5 @@
 import type { DefinedFormContract, FormContractDefinition } from './contract.ts';
-import type { ActionCollections, ActionFields } from './contract-validation.ts';
+import type { ActionCollections, ActionFields, ActionUploads } from './contract-validation.ts';
 import type { FormCollection, FormCollections } from './collections.ts';
 import type { FormField, FormFields, ScalarFormField } from './fields.ts';
 import type { UploadedFile } from './upload-capability.ts';
@@ -78,7 +78,7 @@ type DecodedFields<D extends FormContractDefinition, F extends FormFields, C ext
 
 type DecodedAction<D extends FormContractDefinition, K extends keyof D['actions'], U extends UploadFields = {}> =
   K extends keyof D['actions'] ? DecodedFields<D, ActionFields<D['fields'], D['actions'][K]>,
-    'collections' extends keyof D ? ActionCollections<NonNullable<D['collections']>, D['actions'][K]> : {}, U> : never;
+    'collections' extends keyof D ? ActionCollections<NonNullable<D['collections']>, D['actions'][K]> : {}, ActionUploads<U, D['actions'][K]>> : never;
 
 /**
  * Successful canonical transport decoding, before the application's validator.

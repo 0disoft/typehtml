@@ -5,7 +5,7 @@ import type { ObjectSchema } from '../contract/types.ts';
 import { validateFormAddress } from './form-options.ts';
 import { compileWireDefinition, finishWireDefinition, wireAtAddress, type DefinedWireForm, type WireFormDefinition } from './wire-definition.ts';
 import type { FormActionIdentity } from './action-identity.ts';
-import { compileActionValidation, type ActionCollections, type ActionFields, type FormActionValidation } from './contract-validation.ts';
+import { compileActionValidation, type ActionCollections, type ActionFields, type ActionUploads, type FormActionValidation } from './contract-validation.ts';
 
 export type { FormActionValidation } from './contract-validation.ts';
 
@@ -32,7 +32,7 @@ export interface CompiledFormAction<Action extends FormContractAction = FormCont
 }
 
 type ContractWire<D extends FormContractDefinition, K extends keyof D['actions']> = DefinedWireForm<
-  ActionFields<D['fields'], D['actions'][K]>, ActionCollections<NonNullable<D['collections']>, D['actions'][K]>, NonNullable<D['uploads']>
+  ActionFields<D['fields'], D['actions'][K]>, ActionCollections<NonNullable<D['collections']>, D['actions'][K]>, ActionUploads<NonNullable<D['uploads']>, D['actions'][K]>
 >;
 export interface DefinedFormContract<D extends FormContractDefinition = FormContractDefinition> {
   readonly definition: D;
@@ -61,8 +61,8 @@ interface CompiledActionData {
   readonly behavior: Readonly<Record<string, unknown>>;
 }
 
-function validationKey({ fields, collections }: Pick<WireFormDefinition, 'fields' | 'collections'>): string {
-  return canonicalJson({ fields, ...(collections === undefined ? {} : { collections }) });
+function validationKey({ fields, collections, uploads }: Pick<WireFormDefinition, 'fields' | 'collections' | 'uploads'>): string {
+  return canonicalJson({ fields, ...(uploads === undefined ? {} : { uploads }), ...(collections === undefined ? {} : { collections }) });
 }
 
 export function compileContractDefinition(definition: unknown) {
@@ -91,7 +91,7 @@ export function compileContractDefinition(definition: unknown) {
     names.add(actionId.toLowerCase());
     const output = action.output === 'opaque' ? 'opaque' as const : validateObjectSchema(action.output, '/actions/output');
     const baseWire = sharedWire ??= compileWireDefinition({ ...sharedOptions, id: actionId, path: action.path });
-    const validation = action.validation === undefined ? undefined : compileActionValidation(action.validation, baseWire.definition);
+    const validation = action.validation === undefined ? undefined : compileActionValidation(action.validation, baseWire.definition, actionId !== primaryActionId);
     const declaration = freeze({ path: action.path, label: action.label, ...(action.formNoValidate === undefined ? {} : { formNoValidate: action.formNoValidate }),
       output, ...(validation === undefined ? {} : { validation: validation.declaration }),
     });

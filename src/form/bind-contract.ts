@@ -1,7 +1,7 @@
 import { validateOutputObject } from '../runtime/output.ts';
 import { contractAction, type DefinedFormContract, type FormContractDefinition } from './contract-definition.ts';
 import type { DecodedContractInput, DecodedContractInputWithUploads } from './contract-input.ts';
-import type { ActionCollections, ActionFields } from './contract-validation.ts';
+import type { ActionCollections, ActionFields, ActionUploads } from './contract-validation.ts';
 import { boundAction, registerBoundAction } from './contract-runtime.ts';
 import type { InferSchema } from './definition.ts';
 import { defineNativeFormView, type NativeFormViewOptions } from './native-view.ts';
@@ -15,7 +15,7 @@ type OutputValidator<Mode, O extends AnyStandardSchema> = Mode extends 'opaque' 
 type OutputOption<Mode, O extends AnyStandardSchema> = Mode extends 'opaque' ? Readonly<{ output: O }> : Readonly<{ output?: never }>;
 type BoundActionForm<D extends FormContractDefinition, K extends ActionKey<D>, I extends AnyStandardSchema, O extends AnyStandardSchema> =
   DefinedSchemaForm<ActionFields<D['fields'], D['actions'][K]>, I, OutputValidator<D['actions'][K]['output'], O>,
-    ActionCollections<NonNullable<D['collections']>, D['actions'][K]>, NonNullable<D['uploads']>>;
+    ActionCollections<NonNullable<D['collections']>, D['actions'][K]>, ActionUploads<NonNullable<D['uploads']>, D['actions'][K]>>;
 type Validators<D extends FormContractDefinition, K extends ActionKey<D>, I extends AnyStandardSchema, O extends AnyStandardSchema> =
   Readonly<{ input: I; validateDecoded?: never; inferUploads?: never; validationTimeoutMs?: number }> & OutputOption<D['actions'][K]['output'], O>;
 type DecodedInput<D extends FormContractDefinition, K extends ActionKey<D>, Files extends boolean> =

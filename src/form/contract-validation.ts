@@ -1,10 +1,15 @@
 import type { FormCollection, FormCollections } from './collections.ts';
 import type { FormField, FormFields } from './fields.ts';
+import { uploadCountBounds, type UploadField, type UploadFields } from './uploads.ts';
 import type { DefinedWireForm } from './wire-manifest.ts';
 
 export interface FormActionValidation {
   /** Require submission of these fixed fields. Strings must also be nonempty. */
   readonly requiredFields?: readonly string[];
+  /** Require at least one selected file for each named upload. */
+  readonly requiredUploads?: readonly string[];
+  /** Tighten the shared minimum without increasing transport capacity. */
+  readonly minFiles?: Readonly<Record<string, number>>;
   /** Override the shared minimum for the named collections. */
   readonly minRows?: Readonly<Record<string, number>>;
   /** Require these declared members for every active row of each named collection. */
@@ -36,7 +41,7 @@ export type ActionFields<F extends FormFields, A> = A extends unknown
 type MemberList<Map, Key extends PropertyKey> = Map extends unknown ? Key extends keyof Map ? Map[Key] : undefined : never;
 type DeclaredRowMap<A> = A extends { readonly validation: { readonly requiredRowFields: infer Map } } ? Map : undefined;
 // An index signature allows a group to be absent even if its value type is a literal tuple.
-type DeclaredMemberList<Map, Key extends PropertyKey> = Map extends unknown
+type DeclaredEntry<Map, Key extends PropertyKey> = Map extends unknown
   ? string extends keyof Map ? undefined : Map extends Readonly<Record<Key, infer List>> ? List : undefined
   : never;
 type WithMembers<Group extends FormCollection, Possible, Declared> =
@@ -47,7 +52,25 @@ type WithMinimum<Group extends FormCollection, A, Name> = Rules<A> extends never
 
 export type ActionCollections<C extends FormCollections, A> = A extends unknown ? {
   [Name in keyof C]: WithMinimum<WithMembers<C[Name],
-    MemberList<Rules<A>['requiredRowFields'], Name>, DeclaredMemberList<DeclaredRowMap<A>, Name>>, A, Name>;
+    MemberList<Rules<A>['requiredRowFields'], Name>, DeclaredEntry<DeclaredRowMap<A>, Name>>, A, Name>;
+} : never;
+
+type RequiredUploadList<A> = A extends { readonly validation: { readonly requiredUploads: infer List } } ? List : undefined;
+type FileCounts<A> = A extends { readonly validation: { readonly minFiles: infer Counts } } ? Counts : undefined;
+type WithFileCount<F extends UploadField, A, Name extends PropertyKey> =
+  Name extends keyof NonNullable<Rules<A>['minFiles']>
+    ? DeclaredEntry<FileCounts<A>, Name> extends infer N
+      ? [N] extends [number] ? Omit<F, 'minFiles'> & Readonly<{ minFiles: N }>
+        : Omit<F, 'minFiles'> & Readonly<{ minFiles?: number }>
+      : never
+    : F;
+type RequireUpload<F, A, Name> = Name extends Extract<Rules<A>['requiredUploads'], readonly string[]>[number]
+  ? true extends CanOmit<RequiredUploadList<A>, Name>
+    ? F extends { readonly required: true } ? F : Omit<F, 'required'> & Readonly<{ required?: boolean }>
+    : Omit<F, 'required'> & Readonly<{ required: true }>
+  : F;
+export type ActionUploads<U extends UploadFields, A> = A extends unknown ? Rules<A> extends never ? U : {
+  [Name in keyof U]: U[Name] extends infer F ? F extends UploadField ? RequireUpload<WithFileCount<F, A, Name>, A, Name> : never : never;
 } : never;
 
 function requireDeclaredFields(shared: FormFields, selection: unknown, label: string, scope: 'fixed' | 'member') {
@@ -73,19 +96,55 @@ function requireDeclaredFields(shared: FormFields, selection: unknown, label: st
   return { fields, names: [...names].sort() };
 }
 
-type TransportValidation = Pick<DefinedWireForm['definition'], 'fields' | 'collections'>;
+type TransportValidation = Pick<DefinedWireForm['definition'], 'fields' | 'collections' | 'uploads'>;
+
+function compileUploadRules(shared: DefinedWireForm['definition'], { requiredUploads, minFiles }: FormActionValidation, secondary: boolean) {
+  if (requiredUploads === undefined && minFiles === undefined) return shared.uploads;
+  const uploads = { ...shared.uploads };
+  if (requiredUploads !== undefined) {
+    if (!Array.isArray(requiredUploads) || new Set(requiredUploads).size !== requiredUploads.length) {
+      throw new TypeError('requiredUploads must list distinct upload names');
+    }
+    for (const name of requiredUploads) {
+      if (typeof name !== 'string' || !Object.hasOwn(uploads, name)) throw new TypeError('requiredUploads must name declared uploads');
+      uploads[name] = { ...uploads[name], required: true };
+    }
+  }
+  if (minFiles !== undefined) {
+    if (minFiles === null || typeof minFiles !== 'object' || Array.isArray(minFiles)) throw new TypeError('minFiles must map uploads to minimum counts');
+    for (const [name, count] of Object.entries(minFiles)) {
+      if (!Object.hasOwn(uploads, name) || !Number.isSafeInteger(count) || count < (uploads[name]!.minFiles ?? 0)) {
+        throw new TypeError('minFiles must name declared uploads and preserve shared minimum counts');
+      }
+      uploads[name] = { ...uploads[name], minFiles: count };
+    }
+  }
+  let total = 0;
+  for (const [name, field] of Object.entries(uploads)) {
+    const { min, max } = uploadCountBounds(field);
+    if (min > max) throw new TypeError('action upload minimum exceeds the declared maximum for ' + name);
+    total += min;
+  }
+  if (shared.multipart && total > shared.multipart.maxFiles) throw new TypeError('action upload minimum exceeds multipart maxFiles');
+  const protocolParts = 1 + Number(secondary) + Number(shared.protocol?.requestKey === 'required');
+  if (shared.multipart && total + protocolParts > Math.min(shared.multipart.maxParts, shared.limits.maxEntries)) {
+    throw new TypeError('action upload minimum and protocol fields exceed the shared part or entry limit');
+  }
+  return uploads;
+}
 
 /** Compile only validation bounds. Names, codecs, capacity and request limits come from the shared wire. */
-export function compileActionValidation(validation: FormActionValidation, shared: TransportValidation): {
+export function compileActionValidation(validation: FormActionValidation, shared: DefinedWireForm['definition'], secondary: boolean): {
   readonly declaration: FormActionValidation;
   readonly transport: TransportValidation;
 } {
   if (validation === null || typeof validation !== 'object' || Array.isArray(validation) ||
-      Object.keys(validation).some(key => !['requiredFields', 'minRows', 'requiredRowFields'].includes(key))) {
+      Object.keys(validation).some(key => !['requiredFields', 'minRows', 'requiredRowFields', 'requiredUploads', 'minFiles'].includes(key))) {
     throw new TypeError('invalid action validation');
   }
 
-  const { requiredFields, minRows, requiredRowFields } = validation;
+  const { requiredFields, minRows, requiredRowFields, requiredUploads, minFiles } = validation;
+  const uploads = compileUploadRules(shared, validation, secondary);
   const fixed = requiredFields === undefined ? undefined : requireDeclaredFields(shared.fields, requiredFields, 'requiredFields', 'fixed');
   const collections = { ...shared.collections };
   if (minRows !== undefined) {
@@ -114,9 +173,11 @@ export function compileActionValidation(validation: FormActionValidation, shared
 
   return {
     declaration: { ...(fixed === undefined ? {} : { requiredFields: fixed.names }),
+      ...(requiredUploads === undefined ? {} : { requiredUploads: [...requiredUploads].sort() }),
+      ...(minFiles === undefined ? {} : { minFiles }),
       ...(minRows === undefined ? {} : { minRows }),
       ...(requiredRowFields === undefined ? {} : { requiredRowFields: requiredRows }),
     },
-    transport: { fields: fixed?.fields ?? shared.fields, ...(shared.collections === undefined ? {} : { collections }) },
+    transport: { fields: fixed?.fields ?? shared.fields, ...(uploads === undefined ? {} : { uploads }), ...(shared.collections === undefined ? {} : { collections }) },
   };
 }
