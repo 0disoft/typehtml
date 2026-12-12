@@ -45,6 +45,8 @@ type Mode = 'minimal' | 'text' | 'files' | 'rows';
 const MAX_PARTS = 256;
 const MAX_BODY_BYTES = 256 * 1024;
 const MAX_REPLAYS = 64;
+export const replayPolicy = Object.freeze({ algorithm: 'strict-replay/1', maxParts: MAX_PARTS,
+  maxBodyBytes: MAX_BODY_BYTES, maxReplays: MAX_REPLAYS });
 const BOUNDARY = 'typehtml-compatibility-v4';
 const PART_START = `--${BOUNDARY}\r\nContent-Disposition: form-data; name="`;
 const TEXT_HEADER_END = '"\r\n\r\n';

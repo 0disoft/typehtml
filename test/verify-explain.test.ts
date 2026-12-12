@@ -77,7 +77,7 @@ test('workspace plans explain v6 replay and per-step eligibility without opening
   expect(plan.incremental).toEqual({ eligible: true, reasons: [] });
   expect(plan.steps).toMatchObject([
     { kind: 'generation', withFetch: true },
-    { kind: 'comparison', actionId: 'send', profile: 'v6', replay: 'strict-with-canonical-urlencoded', checkpointEligible: false },
+    { kind: 'comparison', actionId: 'send', profile: 'v6', replay: 'strict-with-canonical-urlencoded', checkpointEligible: true },
     { kind: 'doctor', checkpointEligible: true },
     { kind: 'browser-evidence', path: join(root, 'browser.json'), checkpointEligible: true },
   ]);

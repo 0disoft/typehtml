@@ -612,3 +612,36 @@ test('shared verification plans link v6 browser evidence and native selections t
     expect((await verifyProject(verify)).exitCode).toBe(0);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test('verify/4 reuses strict profiles and drops replay results on baseline changes', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'typehtml-replay-cache-'));
+  try {
+    const contractPath = join(root, 'form.json');
+    const baseline = join(root, 'baseline.json');
+    await writeFile(contractPath, JSON.stringify(contract.definition));
+    await writeFile(baseline, JSON.stringify(contract.definition));
+    await generateFiles({ contractPath, outDir: join(root, 'generated'), rootDir: root });
+    const { verify } = await recordCanonicalEvidence(root);
+    const config = JSON.parse(await readFile(verify, 'utf8'));
+    config.comparisons[0].profile = 'v5';
+    config.comparisons[1].profile = 'v6';
+    await writeFile(verify, JSON.stringify(config));
+    const workspace = join(root, 'workspace.json');
+    await writeFile(workspace, JSON.stringify({ format: 'typehtml-verify-workspace/2', sharedInputs: [],
+      projects: [{ id: 'app', root: '.', config: 'verify.json', runtimeInputs: [] }] }));
+    const options = { checkpoint: join(root, 'cache'), environment: 'replay' };
+    async function check(exit: 0 | 1, hits: string[]) {
+      const { incremental, ...result } = await verifyWorkspace(workspace, options);
+      expect(result.exitCode).toBe(exit);
+      expect(JSON.stringify(result)).toBe(JSON.stringify(await verifyWorkspace(workspace)));
+      expect(incremental?.projects[0]?.reused.comparisons).toEqual(hits);
+    }
+    await check(0, []);
+    await check(0, ['action-1', 'action-2']);
+    const items = { ...contract.definition.collections.items, maxItems: 4 };
+    await writeFile(baseline, JSON.stringify({ ...contract.definition, collections: { items } }));
+    await check(1, []);
+    await writeFile(baseline, JSON.stringify(contract.definition));
+    await check(0, ['action-1', 'action-2']);
+  } finally { await rm(root, { recursive: true, force: true }); }
+}, 60000);

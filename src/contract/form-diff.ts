@@ -9,7 +9,7 @@ import type { FormReadLimits } from '../runtime/wire.ts';
 import type { FormField } from '../form/fields.ts';
 import type { InputDigest, InputDigestSink } from './behavior.ts';
 import { compareMultipartFileLimit, compareRichDeclarations, type AddFormChange, type CountEvidence } from './form-diff-rich.ts';
-import { createTransportReplay, limitReplayTargets, type ReplayForm, type ReplayTarget, type ReplayUnknownReason, type TransportWitness } from './form-diff-replay.ts';
+import { replayPolicy, createTransportReplay, limitReplayTargets, type ReplayForm, type ReplayTarget, type ReplayUnknownReason, type TransportWitness } from './form-diff-replay.ts';
 import { FORM_CONTRACT_FORMAT, contractAction, type DefinedFormContract, type FormContractAction } from '../form/contract.ts';
 import { contractFromSnapshot } from '../form/contract-projection.ts';
 import { describeOutputChanges, type OutputChangeDetail } from './form-diff-output.ts';
@@ -308,7 +308,7 @@ async function compareStrict<Version extends 'v5' | 'v6'>(version: Version, befo
 
 type DetailedComparison = FormDiffV2 | FormDiffV3 | Promise<FormDiffV4> | Promise<FormDiffV5> | Promise<FormDiffV6>;
 
-function compareDeclared(before: DeclaredForm, after: DeclaredForm, version: 'v2' | 'v3'): FormDiffV2 | FormDiffV3;
+function compareDeclared(before: DeclaredForm, after: DeclaredForm, version: Exclude<ComparisonProfile, 'v1' | 'v4'>): FormDiffV2 | FormDiffV3 | Promise<FormDiffV5> | Promise<FormDiffV6>;
 function compareDeclared(before: DeclaredForm, after: DeclaredForm, version: Exclude<ComparisonProfile, 'v1'>): DetailedComparison;
 function compareDeclared(before: DeclaredForm, after: DeclaredForm, version: ComparisonProfile): FormDiffV1 | DetailedComparison;
 function compareDeclared(before: DeclaredForm, after: DeclaredForm, version: ComparisonProfile): FormDiffV1 | DetailedComparison {
@@ -335,11 +335,11 @@ export async function compareFormFiles(beforePath: string, afterPath: string, ve
   return compareDeclared(before, after, version);
 }
 
-export type IncrementalComparison = FormDiffV2 | FormDiffV3;
+export type IncrementalComparison = FormDiffV2 | FormDiffV3 | FormDiffV5 | FormDiffV6;
 
 export async function inspectFormComparison(beforePath: string, afterPath: string, onInput: InputDigestSink, profile: Exclude<ComparisonProfile, 'v1'> = 'v2',
   snapshots?: ContractSnapshotCache, actionId?: string,
-  reuse?: (inputs: readonly string[], compute: () => IncrementalComparison) => IncrementalComparison,
+  reuse?: (inputs: readonly unknown[], compute: () => Promise<IncrementalComparison>) => Promise<IncrementalComparison>,
 ) {
   const [before, after] = await Promise.allSettled([
     readDeclaredForm(beforePath, onInput, snapshots, actionId), readDeclaredForm(afterPath, onInput, snapshots, actionId),
@@ -349,8 +349,9 @@ export async function inspectFormComparison(beforePath: string, afterPath: strin
   const { value: left } = before;
   const { value: right } = after;
   const report = reuse !== undefined && cacheableComparison(profile) && left.identity !== undefined && right.identity !== undefined
-    ? reuse([profile, left.identity.contractSha256, right.identity.contractSha256, 'output-diagnostics/1'],
-      () => compareDeclared(left, right, profile))
+    ? await reuse([profile, left.identity.contractSha256, right.identity.contractSha256, 'output-diagnostics/1',
+      ...(profile === 'v5' || profile === 'v6' ? [left.id, right.id, left.source.sha256, right.source.sha256, replayPolicy] : [])],
+      async () => compareDeclared(left, right, profile))
     : await compareDeclared(left, right, profile);
   return { report,
     after: { ...after.value.source, actionId: after.value.id, actionPath: after.value.path,

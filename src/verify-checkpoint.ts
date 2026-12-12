@@ -221,14 +221,14 @@ export class VerificationCheckpoint {
     return true;
   }
 
-  comparison(key: string, digest: string, compute: () => IncrementalComparison): IncrementalComparison {
+  async comparison(key: string, digest: string, compute: () => Promise<IncrementalComparison>): Promise<IncrementalComparison> {
     const saved = this.prior?.comparisons.find(entry => entry.key === key && entry.digest === digest);
     if (saved !== undefined) {
       this.comparisons.push(saved);
       this.reused.comparisons.push(key);
       return saved.report;
     }
-    const report = compute();
+    const report = await compute();
     this.comparisons.push({ key, digest, report });
     return report;
   }

@@ -5,8 +5,8 @@ export const comparisonProfiles = {
   v2: { format: 'typehtml-form-diff/2', minVerify: 1, replay: 'none', counts: false, cacheable: true },
   v3: { format: 'typehtml-form-diff/3', minVerify: 2, replay: 'none', counts: true, cacheable: true },
   v4: { format: 'typehtml-form-diff/4', minVerify: 2, replay: 'transport', counts: false, cacheable: false },
-  v5: { format: 'typehtml-form-diff/5', minVerify: 3, replay: 'strict', counts: false, cacheable: false },
-  v6: { format: 'typehtml-form-diff/6', minVerify: 4, replay: 'strict-with-canonical-urlencoded', counts: false, cacheable: false },
+  v5: { format: 'typehtml-form-diff/5', minVerify: 3, replay: 'strict', counts: false, cacheable: true },
+  v6: { format: 'typehtml-form-diff/6', minVerify: 4, replay: 'strict-with-canonical-urlencoded', counts: false, cacheable: true },
 } as const;
 
 export type ComparisonProfile = keyof typeof comparisonProfiles;
