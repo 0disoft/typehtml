@@ -161,6 +161,46 @@ describe('Doctor development integrations', () => {
     expect(codes).toEqual([2, 0]);
   });
 
+  test('live LSP retains edits during a broken config and honors close before recovery', async () => {
+    const { configPath, htmlPath, root } = await fixture();
+    const config = await readFile(configPath, 'utf8');
+    const uri = pathToFileURL(htmlPath).href;
+    const reload = packet({ method: 'workspace/didChangeWatchedFiles' });
+    const change = (version: number, text: string) => packet({ method: 'textDocument/didChange',
+      params: { textDocument: { uri, version }, contentChanges: [{ text }] } });
+    async function* input() {
+      yield packet({ id: 1, method: 'initialize', params: { initializationOptions: { liveHtml: true } } });
+      yield packet({ method: 'initialized' });
+      yield packet({ method: 'textDocument/didOpen', params: { textDocument: { uri, version: 1, text: validHtml } } });
+      await writeFile(configPath, '{');
+      yield reload;
+      yield change(3, validHtml.replace('name="name"', 'name="unknown"'));
+      yield change(2, validHtml);
+      await writeFile(configPath, config);
+      yield reload;
+      yield change(4, validHtml);
+      yield packet({ id: 2, method: 'textDocument/definition', params: {
+        textDocument: { uri }, position: { line: 0, character: validHtml.indexOf('textarea') },
+      } });
+      await writeFile(configPath, '{');
+      yield reload;
+      yield packet({ method: 'textDocument/didClose', params: { textDocument: { uri } } });
+      await writeFile(configPath, config);
+      yield reload;
+      yield change(5, validHtml);
+      yield packet({ id: 3, method: 'shutdown' });
+      yield packet({ method: 'exit' });
+    }
+    const chunks: Uint8Array[] = [];
+    await runDoctorLanguageServer(configPath, input(), { write(chunk, done) { chunks.push(chunk); done(); } });
+    const messages = unpack(Buffer.concat(chunks));
+    const previews = messages.filter(m => m.params?.uri === uri && m.params.version !== undefined);
+    expect(previews.map(m => m.params.version)).toEqual([1, 3, 4]);
+    expect(previews[1].params.diagnostics).toContainEqual(expect.objectContaining({ code: 'BC010' }));
+    expect(previews[2].params.diagnostics).toEqual([]);
+    expect(messages.find(m => m.id === 2).result.uri).toBe(pathToFileURL(join(root, 'form.json')).href);
+  });
+
   test('stdio LSP frames initialize, persisted diagnostics, shutdown and exit', async () => {
     const { configPath, htmlPath } = await fixture();
     await writeFile(htmlPath, validHtml.replace('name="name"', 'name="unknown"'));

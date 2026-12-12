@@ -86,7 +86,8 @@ export async function runDoctorLanguageServer(configPath: string, input: AsyncIt
     const { report } = analysis;
     const sameInputs = !live || !reconcile || isDeepStrictEqual(loaded, analysis.loaded);
     loaded = analysis.loaded;
-    for (const uri of buffers.keys()) if (!selected(uri)) buffers.delete(uri);
+    // A failed configuration read does not close documents in the editor.
+    if (loaded) for (const uri of buffers.keys()) if (!selected(uri)) buffers.delete(uri);
     if (reconcile && sameInputs && isDeepStrictEqual(report, previousReport)) return;
     previousReport = report;
     const root = loaded?.baseDir ?? process.cwd();
@@ -110,7 +111,7 @@ export async function runDoctorLanguageServer(configPath: string, input: AsyncIt
     for (const [uri, diagnostics] of byUri) {
       const key = live && fileUri(uri);
       const buffer = key && buffers.get(key);
-      if (key && buffer && !buffer.saved) await publishBuffer(key);
+      if (key && buffer && !buffer.saved && selected(key)) await publishBuffer(key);
       else await send({ method: 'textDocument/publishDiagnostics', params: { uri, diagnostics } });
     }
     lastUris = new Set(byUri.keys());
@@ -155,7 +156,7 @@ export async function runDoctorLanguageServer(configPath: string, input: AsyncIt
       }
       if (uri && doc?.uri && ['didOpen', 'didChange', 'didSave', 'didClose'].includes(method)) {
         if (!loaded) await enqueuePublish();
-        if (!selected(uri)) return;
+        if (!selected(uri) && !buffers.has(uri)) return;
         if (method === 'didClose' || method === 'didSave') {
           await pending;
           const current = buffers.get(uri);
