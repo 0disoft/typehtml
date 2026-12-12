@@ -1,3 +1,5 @@
+import { supportsVerifyProfile, type ComparisonProfile } from '../contract/comparison-profiles.ts';
+import type { FormSubmissionScenarioV3 } from './submission-fixture.ts';
 import { posix, win32 } from 'node:path';
 import { sourceSha256 } from '../contract/behavior.ts';
 import { contractAction, type DefinedFormContract } from '../form/contract.ts';
@@ -32,10 +34,71 @@ function captureIds(prefix: string) {
 
 /** Derive the capture selection and the generation/comparison dependencies from one form contract. */
 export function defineContractBrowserVerification(contract: DefinedFormContract, options: ContractVerificationOptions) {
+  return browserPlan(contract, options, dependencies(contract, options, options.stableIds ?? false, 'v3', 'any-risk'));
+}
+
+type Paths = Pick<ContractVerificationOptions, 'source' | 'baseline' | 'outDir'>;
+type BrowserOptions = Omit<ContractVerificationOptions, keyof Paths | 'stableIds'>;
+type Profile = Exclude<ComparisonProfile, 'v1'>;
+type Gate = 'breaking' | 'any-risk';
+type NativeCase<T = FormSubmissionScenarioV3> = T extends FormSubmissionScenarioV3
+  ? Omit<T, 'formId' | 'action' | 'submitter' | 'actionIdentity' | 'skipValidation'> & { readonly actionId: string } : never;
+
+function dependencies<P extends Profile, G extends Gate>(contract: DefinedFormContract, options: Paths,
+  stable: boolean, profile: P, failOn: G, withFetch?: boolean) {
   const source = path(options.source, 'source');
   const baseline = path(options.baseline, 'baseline');
   const outDir = path(options.outDir, 'outDir');
   if ([source, baseline, outDir].some(value => posix.isAbsolute(value) || win32.parse(value).root !== '' || value.includes('\\'))) throw new TypeError('contract paths must be relative and use forward slashes');
+  const actions = Object.values(contract.actions);
+  if (!supportsVerifyProfile(profile, 4)) throw new TypeError('unsupported contract comparison profile');
+  if (failOn !== 'breaking' && failOn !== 'any-risk') throw new TypeError('invalid comparison failOn');
+  if (withFetch !== undefined && typeof withFetch !== 'boolean') throw new TypeError('withFetch must be a boolean');
+  const generation = Object.freeze({ id: 'form', source, outDir, ...(withFetch === undefined ? {} : { withFetch }) });
+  const comparisons = Object.freeze(actions.map(({ actionId }, index) => Object.freeze({
+    id: stable ? stableId('action', contract.definition.formId, actionId) : `action-${index + 1}`,
+    before: baseline, after: source, actionId, profile, failOn,
+  })));
+  const inputs = Object.freeze(actions.map(({ actionId }) => Object.freeze({
+    kind: 'form-projection' as const, path: posix.join(outDir, contractProjectionFile(actionId)),
+  })));
+  return { generation, comparisons, inputs };
+}
+
+/** Share one canonical generation and comparison plan across native and browser runs. */
+export function defineContractVerification(contract: DefinedFormContract, options: Paths & {
+  readonly comparison?: { readonly profile?: Profile; readonly failOn?: Gate };
+  readonly generation?: { readonly withFetch?: boolean };
+}) {
+  const plan = dependencies(contract, options, true, options.comparison?.profile ?? 'v6',
+    options.comparison?.failOn ?? 'any-risk', options.generation?.withFetch);
+  return Object.freeze({
+    ...plan,
+    browser(selection: BrowserOptions) {
+      return browserPlan(contract, { ...selection, stableIds: true }, plan);
+    },
+    native<const T extends NativeCase>(cases: readonly T[]) {
+      if (!cases.length || cases.length > MAX_SUBMISSION_SCENARIOS) throw new TypeError('invalid native scenario count');
+      const ids = new Set<string>();
+      const selected = new Set<string>();
+      const scenarios = cases.map(item => {
+        const { actionId, ...steps } = item;
+        const action = contractAction(contract, actionId);
+        uniqueBrowserEvidenceId(item.id, ids, 'native scenario ID');
+        selected.add(actionId);
+        const submitter: 'primary' | 'secondary' = actionId === contract.definition.primaryActionId ? 'primary' : 'secondary';
+        return Object.freeze({ ...steps, formId: action.formId, action: Object.freeze({ id: actionId, path: action.wire.path }),
+          actionIdentity: action, submitter, skipValidation: action.declaration.formNoValidate === true });
+      });
+      if (selected.size !== plan.comparisons.length) throw new TypeError('each contract action requires a native scenario');
+      return Object.freeze(scenarios);
+    },
+  });
+}
+
+function browserPlan<P extends Profile, G extends Gate>(contract: DefinedFormContract,
+  options: BrowserOptions & { stableIds?: boolean },
+  { generation, comparisons, inputs }: ReturnType<typeof dependencies<P, G>>) {
   const actions = Object.values(contract.actions);
   const engines = new Set<BrowserEvidenceEngine>();
   if (options.requiredEngines !== undefined) {
@@ -62,11 +125,10 @@ export function defineContractBrowserVerification(contract: DefinedFormContract,
     : requiredEngines.flatMap(engine => selections.map(({ prefix, ...scenario }) =>
       Object.freeze({ ...scenario, engine, captureIds: captureIds(engine + '-' + prefix) })));
   const states = runs.flatMap(({ captureIds }) => Object.values(captureIds));
-  const comparisons = actions.map(({ actionId }, index) => ({ id: options.stableIds ? stableId('action', formId, actionId) : `action-${index + 1}`, before: baseline, after: source, actionId, profile: 'v3' as const, failOn: 'any-risk' as const }));
-  return Object.freeze({ scenarios: Object.freeze(scenarios), runs: Object.freeze(runs), requiredEngines, inputs: Object.freeze(actions.map(({ actionId }) => ({ kind: 'form-projection' as const, path: posix.join(outDir, contractProjectionFile(actionId)) }))),
+  return Object.freeze({ scenarios: Object.freeze(scenarios), runs: Object.freeze(runs), requiredEngines, inputs,
     config({ root, doctorConfig, browserReport }: { root?: string; doctorConfig: string; browserReport: string }) {
       return { format: 'typehtml-verify/4' as const, ...(root === undefined ? {} : { root }),
-        generation: [{ id: 'form', source, outDir }], comparisons: comparisons.map(comparison => ({ ...comparison })),
+        generation: [{ ...generation }], comparisons: comparisons.map(comparison => ({ ...comparison })),
         doctor: { config: path(doctorConfig, 'doctor config'), states: [...states] },
         contracts: comparisons.map(({ id, actionId }) => ({ generation: 'form', comparison: id,
           actions: states.map(stateId => ({ stateId, formId: contract.definition.formId, actionId })),

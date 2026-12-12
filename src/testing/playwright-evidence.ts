@@ -3,7 +3,7 @@ import { dirname, relative, resolve } from 'node:path';
 import type { DoctorBindingConfig } from '../doctor/types.ts';
 import { writeBrowserSubmissionEvidence, type BrowserSubmissionEvidenceOptionsV4 } from './browser-submission.ts';
 import { BROWSER_SUBMISSION_MATRIX_FORMAT, BROWSER_SUBMISSION_V4_FORMAT, browserScenarioKey, type BrowserEvidenceEngine } from './browser-pair-report.ts';
-import type { defineContractBrowserVerification } from './contract-verification.ts';
+import type { defineContractBrowserVerification, defineContractVerification } from './contract-verification.ts';
 
 interface PlaywrightRequest {
   method(): string;
@@ -72,12 +72,16 @@ export interface ContractPlaywrightRecording {
   readonly enhanced: BrowserFlow & Readonly<{ dom: Awaited<ReturnType<typeof observePlaywrightInvalidDom>> }>;
 }
 
+type LegacyPlan = ReturnType<typeof defineContractBrowserVerification>;
+type BrowserPlan = ReturnType<ReturnType<typeof defineContractVerification>['browser']>;
+type RecordingOptions = Omit<BrowserSubmissionEvidenceOptionsV4, 'format' | 'scenarios'> & Readonly<{ recordings: readonly ContractPlaywrightRecording[] }>;
+type Destination = Readonly<{ root: string; directory: string; configPath: string }>;
+type Saved<P extends BrowserPlan> = Promise<{ configPath: string; config: ReturnType<P['config']> }>;
+
 /** Write the paired observations and their matching verify/4 configuration in one step. */
-export async function writeContractPlaywrightEvidence(
-  plan: ReturnType<typeof defineContractBrowserVerification>,
-  options: Omit<BrowserSubmissionEvidenceOptionsV4, 'format' | 'scenarios'> & Readonly<{ recordings: readonly ContractPlaywrightRecording[] }>,
-  destination: Readonly<{ root: string; directory: string; configPath: string }>,
-) {
+export function writeContractPlaywrightEvidence(plan: LegacyPlan, options: RecordingOptions, destination: Destination): Saved<LegacyPlan>;
+export function writeContractPlaywrightEvidence(plan: BrowserPlan, options: RecordingOptions, destination: Destination): Saved<BrowserPlan>;
+export async function writeContractPlaywrightEvidence(plan: BrowserPlan, options: RecordingOptions, destination: Destination) {
   const { recordings, ...context } = options;
   const indexed = new Map(recordings.map(recording => [browserScenarioKey(recording.id, recording.engine), recording]));
   if (indexed.size !== recordings.length || indexed.size !== plan.runs.length) {

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { bindContractAction, createIdempotencyKey, createSchemaFormHandler, defineContractFormView, defineFormContract, executeIdempotent, idempotencyDigest, InMemoryIdempotencyStore, readFormActionIdentity } from '../src/index.ts';
 import { CONTRACT_SUBMISSION_MEDIA_TYPE, encodeRowKey, keyedFieldName, rowOrderName, sendStructuredSubmission, STRUCTURED_SUBMISSION_MEDIA_TYPE, SubmissionHttpError, SubmissionTransportError } from '../src/browser.ts';
-import { defineContractBrowserVerification, writeContractPlaywrightEvidence, type BrowserEvidenceEngine,
+import { defineContractVerification, defineContractBrowserVerification, writeContractPlaywrightEvidence, type BrowserEvidenceEngine,
   type BrowserSubmissionMatrixReport, type BrowserSubmissionReportV4, type ContractPlaywrightRecording } from '../src/testing/index.ts';
 import { compareFormFiles } from '../src/contract/form-diff.ts';
 import { migrateFormContract } from '../src/contract/migrate-form.ts';
@@ -214,12 +214,15 @@ test('migrates an explicit flat action with its public output and refuses ambigu
 });
 
 async function recordCanonicalEvidence(root: string, declaration = contract, engines?: readonly BrowserEvidenceEngine[],
-  editedInitial?: { id: string; engine: BrowserEvidenceEngine },
+  editedInitial?: { id: string; engine: BrowserEvidenceEngine }, shared = false,
 ) {
-  const paired = defineContractBrowserVerification(declaration, { source: 'form.json', baseline: 'baseline.json', outDir: 'generated',
+  const paths = { source: 'form.json', baseline: 'baseline.json', outDir: 'generated' };
+  const selection = {
     ...(engines === undefined ? {} : { requiredEngines: engines, stableIds: true }), scenarios: [
     { id: 'save-check', actionId: 'save', location: '/done/fixture' }, { id: 'preview-check', actionId: 'preview', location: '/done/fixture' },
-  ] });
+  ] };
+  const paired = shared ? defineContractVerification(declaration, paths).browser(selection)
+    : defineContractBrowserVerification(declaration, { ...paths, ...selection });
   const app = fixture(declaration);
   const recordings = await Promise.all(paired.runs.map(async ({ id, engine, action, location }): Promise<ContractPlaywrightRecording> => {
     const submit = action.id === 'save' ? app.save : app.preview;
@@ -579,3 +582,33 @@ test('incremental verification matches full gates and only reuses unchanged acti
     expect(await readFile(options.checkpoint, 'utf8')).toBe('{"unrelated":true}');
   } finally { await rm(workspace, { recursive: true, force: true }); }
 }, 60_000);
+
+test('shared verification plans link v6 browser evidence and native selections to every action', async () => {
+  const paths = { source: 'form.json', baseline: 'baseline.json', outDir: 'generated' };
+  const plan = defineContractVerification(contract, paths);
+  const cases = ['save', 'preview'].map(actionId => ({ id: actionId, actionId,
+    initial: { id: actionId + '-initial', path: '/', bindings: [fixture(contract).binding] },
+    corrected: { entries: [], location: '/done/fixture' },
+  }));
+  expect(plan.native(cases).map(s => [s.submitter, s.actionIdentity.actionId])).toEqual([['primary', 'save'], ['secondary', 'preview']]);
+  expect(() => plan.native(cases.slice(1))).toThrow('each contract action');
+  expect(() => plan.native([...cases, cases[0]!])).toThrow('unique');
+  expect(() => plan.native([{ ...cases[0]!, actionId: 'missing' }])).toThrow('unknown');
+  const reordered = defineFormContract({ ...contract.definition, actions: { preview: contract.definition.actions.preview!, save: contract.definition.actions.save! } });
+  const custom = defineContractVerification(reordered, { ...paths, comparison: { profile: 'v4', failOn: 'breaking' }, generation: { withFetch: true } });
+  const config = custom.browser({ scenarios: cases.map(({ id, actionId }) => ({ id, actionId, location: '/done/fixture' })) })
+    .config({ doctorConfig: 'doctor.json', browserReport: 'browser.json' });
+  expect(config.generation[0]?.withFetch).toBe(true);
+  for (const step of config.comparisons) {
+    expect(step).toMatchObject({ profile: 'v4', failOn: 'breaking', id: plan.comparisons.find(c => c.actionId === step.actionId)!.id });
+  }
+  const root = await mkdtemp(join(tmpdir(), 'typehtml-shared-plan-'));
+  try {
+    for (const file of [paths.source, paths.baseline]) await writeFile(join(root, file), JSON.stringify(contract.definition));
+    await generateFiles({ contractPath: join(root, paths.source), outDir: join(root, paths.outDir), rootDir: root });
+    const { verify } = await recordCanonicalEvidence(root, contract, undefined, undefined, true);
+    expect(JSON.parse(await readFile(verify, 'utf8')).comparisons).toEqual(plan.comparisons);
+    expect(plan.comparisons.map(c => [c.profile, c.failOn])).toEqual([['v6', 'any-risk'], ['v6', 'any-risk']]);
+    expect((await verifyProject(verify)).exitCode).toBe(0);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
