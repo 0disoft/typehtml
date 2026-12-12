@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { OutputValidationError } from '../../src/runtime/output.ts';
 import { SqliteIdempotencyStore } from '../../src/adapter/sqlite/idempotency-store.ts';
 import { verifyIdempotencyStore } from '../../src/testing/index.ts';
 import * as api from '../../src/fetch.ts';
@@ -157,4 +158,52 @@ test('Fetch and Node routers share a claim, reauthorize replay and isolate princ
     await pending;
     store.close();
   }
+});
+
+test('Fetch revalidates public output on every replay after a committed effect', async () => {
+  const contract = await api.defineFormContract({
+    ...base, fields: { reason: { type: 'string', required: true } },
+    actions: { send: { ...action, output: { ...action.output,
+      properties: { receipt: { type: 'string', minLength: 1 } },
+    } } },
+  });
+  const form = api.bindContractAction(contract, 'send', { validateDecoded: input => ({ value: input }) });
+  const store = new api.InMemoryIdempotencyStore();
+  const errors: unknown[] = [];
+  const projected: number[] = [];
+  let effects = 0, successes = 0, valid = false;
+  const handler = api.createContractFormRouter(contract, { ...common, onError: error => errors.push(error) },
+    prepare => ({ send: prepare<typeof form.input, typeof form.output, { id: number }>(form, {
+      authorize: () => true,
+      idempotency: { store, principalScope: p => p.id },
+      execute: () => ({ id: ++effects }),
+      project: ({ id }) => {
+        projected.push(id);
+        return { receipt: valid ? String(id) : '' };
+      },
+      success: ({ receipt }) => { successes++; return { location: '/receipt/' + receipt }; },
+    }) }));
+  const key = api.createIdempotencyKey();
+  const post = () => handler(new Request(origin + '/send', {
+    method: 'POST', headers: { Origin: origin },
+    body: new URLSearchParams({ reason: 'paper', _bc_csrf: 'fixture', _bc_request: key }),
+  }));
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const failed = await post();
+    expect(failed.status).toBe(500);
+    expect(failed.headers.get('location')).toBeNull();
+    expect(effects).toBe(1);
+    expect(successes).toBe(0);
+    expect(errors[attempt]).toBeInstanceOf(OutputValidationError);
+    expect(errors[attempt]).toHaveProperty('path', '$.receipt');
+    expect(errors[attempt]).toHaveProperty('message', '$.receipt: must be at least 1 characters');
+  }
+  valid = true;
+  const recovered = await post();
+  expect(recovered.status).toBe(303);
+  expect(recovered.headers.get('location')).toBe('/receipt/1');
+  expect(projected).toEqual([1, 1, 1]);
+  expect(effects).toBe(1);
+  expect(successes).toBe(1);
+  expect(errors).toHaveLength(2);
 });
