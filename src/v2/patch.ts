@@ -5,7 +5,7 @@ import {resolveField} from './decode.ts';
 import {keys,freeze,type Plan} from './graph.ts';
 import {encodeRowKey,decodeRowKey} from '../form/row-address.ts';
 
-export interface Snapshot { readonly revision:string; readonly entries:readonly FormEntry[] }
+export interface Snapshot { readonly validatedDigest?:string; readonly revision:string; readonly entries:readonly FormEntry[] }
 export type Change =
   | {op:'set'; name:string; values:readonly string[]}
   | {op:'unset'; name:string}

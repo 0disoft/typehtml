@@ -14,6 +14,7 @@ export type Fields = { readonly [name: string]: Node };
 export type Collection = { readonly type: 'collection'; readonly key: string; readonly fields: Fields; readonly maxItems: number; readonly minItems?: number; readonly maxFiles?:number; readonly maxBytes?:number; readonly rowFiles?:number; readonly rowBytes?:number };
 export type Node = FormField | Collection | ({readonly type: 'file'} & UploadField);
 export interface Action {
+  readonly rules?:Readonly<Record<string,readonly string[]>>;
   readonly patch?:boolean;
   readonly input?: readonly string[];
   readonly from?: readonly (string|null)[];
@@ -98,7 +99,7 @@ export async function defineForm<const D extends Definition>(source: D): Promise
   checkFields(definition.fields);
   const plans: Record<string, Plan> = Object.create(null);
   for (const [id, action] of Object.entries(definition.actions)) {
-    keys(action,['patch','input','from','fields','path','output','limits','multipart','requestKey','binding']);
+    keys(action,['rules','patch','input','from','fields','path','output','limits','multipart','requestKey','binding']);
     validateFormAddress({id,path:action.path});
     if (action.binding !== undefined && !action.binding || action.requestKey !== undefined && typeof action.requestKey !== 'boolean') throw new TypeError('invalid action');
     if (action.output !== 'opaque') validateObjectSchema(action.output,'/output');
@@ -108,6 +109,10 @@ export async function defineForm<const D extends Definition>(source: D): Promise
         action.input.some(k=>typeof k!=='string'||!Object.hasOwn(definition.fields,k)))) throw new TypeError('invalid input projection');
     const fields:Fields = action.fields ?? (action.input ? Object.fromEntries(action.input.map(k=>[k,definition.fields[k]!])) : definition.fields);
     if (action.fields) checkFields(fields);
+    if (action.rules!==undefined) for (const rule of keys(action.rules)) {
+      const deps=action.rules[rule];
+      if (!rule || !Array.isArray(deps) || deps.some(k=>typeof k!=='string'||!Object.hasOwn(fields,k))) throw new TypeError('invalid rule dependencies');
+    }
     const limits = prepareFormLimits({maxKeyBytes:1024,maxEntries:256,...action.limits});
     const multipart = action.multipart === undefined ? undefined : prepareMultipartLimits(action.multipart);
     if (action.patch!==undefined && (typeof action.patch!=='boolean' || action.patch && multipart)) throw new TypeError('patch requires urlencoded');

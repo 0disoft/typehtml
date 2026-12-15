@@ -111,3 +111,14 @@ test('patch operations keep nested identity, reject stale submissions and preser
     expect((await handler(post(simple.plans.save!.url,body))).status).toBe(revision==='s'?409:200);
   }
 });
+test('only trusted validated snapshots skip unrelated rules; opaque rules always run',async()=>{
+  const graph=await defineForm({...base,fields:{...base.fields,note:{type:'string'}},actions:{save:{...base.actions.save,patch:true,rules:{count:['qty'],notes:['note'],opaque:[]}}}});
+  const calls:string[]=[];
+  const rules=Object.fromEntries(['count','notes','opaque'].map(k=>[k,()=>{calls.push(k);return []}]));
+  for (const validatedDigest of ['old',graph.plans.save!.digest]) {
+    const handler=createRouter(graph,{...hooks,rules,snapshot:()=>({revision:'1',validatedDigest,entries:[{key:'qty',value:'2'}]})});
+    const res=await handler(post(graph.plans.save!.url,new URLSearchParams({_bc_csrf:'csrf',_bc_revision:'1',_bc_patch:'[{"op":"unset","name":"note"}]'})));
+    expect(res.status).toBe(200);
+  }
+  expect(calls).toEqual(['count','notes','opaque','notes','opaque']);
+});

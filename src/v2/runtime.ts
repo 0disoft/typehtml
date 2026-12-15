@@ -11,6 +11,7 @@ import { decode, resolveField, type Issue } from './decode.ts';
 import type { Graph, Plan } from './graph.ts';
 
 import {filePolicy} from './uploads.ts';
+import {compileRules,type Rule} from './rules.ts';
 import {applyPatch,parsePatch,type Change,type Snapshot} from './patch.ts';
 import {allowsStep} from './native.ts';
 import {recorded,type Receipts} from './receipt.ts';
@@ -27,6 +28,7 @@ export interface Context<P> {
 }
 type Awaitable<T> = T | Promise<T>;
 export interface Hooks<P extends object> extends BoundaryGuards<P>, BoundaryCsrf<P> {
+  rules?:Readonly<Record<string,Rule>>;
   snapshot?(principal:Readonly<P>,plan:Plan,request:Request):Awaitable<Snapshot>;
   previous?(principal:Readonly<P>,request:Request):Awaitable<string|null>;
   receipts?:Receipts<P>;
@@ -48,6 +50,7 @@ export function createRouter<P extends object>(graph:Graph, hooks:Hooks<P>) {
     if (multipart && !store) throw new TypeError('uploadStore required');
     const validator = action.binding && hooks.validators?.[action.binding];
     if (action.binding && !validator) throw new TypeError('missing runtime binding');
+    const evaluate=compileRules(plan,hooks.rules);
     const policy:FormEntryPolicy = {names:['_bc_csrf','_bc_revision',...(action.patch?['_bc_patch']:[]),...(action.requestKey?['_bc_request']:[])],
       dynamic(name) {
         const field = resolveField(fields,name);
@@ -71,11 +74,13 @@ export function createRouter<P extends object>(graph:Graph, hooks:Hooks<P>) {
       if (action.requestKey && !isValidRequestKey(requestKey ?? '')) throw new WireError(400,'INVALID_REQUEST_KEY');
       if (action.from && !allowsStep(plan,await hooks.previous!(principal,request))) throw new FormHttpError(409,'STEP_CONFLICT');
       const revision = token('_bc_revision') ?? '';
+      let validated=false;
       let business = entries.filter(e=>!policy.names.includes(e.key));
       const changes=action.patch?parsePatch(token('_bc_patch')??''):undefined;
       if (action.patch) {
         if (business.length || !Array.isArray(changes)) throw new WireError(400,'INVALID_PATCH');
         const snapshot=await hooks.snapshot!(principal,plan,request);
+        validated=snapshot.validatedDigest===plan.digest;
         try {business=applyPatch(plan,snapshot,revision,changes);}
         catch (error) {
           if (error instanceof FormHttpError || error instanceof WireError) throw error;
@@ -89,6 +94,7 @@ export function createRouter<P extends object>(graph:Graph, hooks:Hooks<P>) {
         if (result.issues) issues.push({address:[],code:'INVALID_INPUT'});
         else input=result.value;
       }
+      if (!issues.length) issues.push(...await evaluate(input,request.signal,validated && !validator?changes:undefined));
       const envelope = {format:'typehtml-submission-result/3',formId:graph.definition.id,actionId:plan.id,contractDigest:plan.digest,revision};
       const json = request.headers.get('accept')?.split(',').some(v=>v.trim()===MEDIA);
       const headers = {'Content-Type':MEDIA,'Cache-Control':'no-store','Vary':'Accept'};

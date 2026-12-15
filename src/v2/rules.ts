@@ -1,0 +1,38 @@
+import {fieldName, resolveField, type Issue} from './decode.ts';
+import type { Plan } from './graph.ts';
+import type { Change } from './patch.ts';
+
+export type Rule = (input:unknown,signal:AbortSignal)=>readonly Issue[]|Promise<readonly Issue[]>;
+export function compileRules(plan:Plan,bindings:Readonly<Record<string,Rule>>={}) {
+  const all=Object.entries(plan.action.rules ?? {}).map(([name,dependencies])=>{
+    const run=bindings[name];
+    if (!Object.hasOwn(bindings,name)||typeof run!=='function') throw new TypeError('missing rule '+name);
+    return {run,dependencies};
+  });
+  const index=new Map<string,Set<number>>();
+  const always=new Set<number>();
+  all.forEach(({dependencies},i)=>{
+    if (!dependencies.length) always.add(i);
+    for (const key of dependencies) {
+      if (!index.has(key)) index.set(key,new Set());
+      index.get(key)!.add(i);
+    }
+  });
+  return async (input:unknown,signal:AbortSignal,changes?:readonly Change[])=>{
+    const selected=new Set(always);
+    if (changes) for (const change of changes) {
+      const key=change.name.split(/[.{]/,1)[0]!;
+      for (const i of index.get(key) ?? []) selected.add(i);
+    }
+    const issues:Issue[]=[];
+    for (const [i,{run}] of all.entries()) {
+      if (changes && !selected.has(i)) continue;
+      signal.throwIfAborted();
+      for (const issue of await run(input,signal)) {
+        if (issue.address.length && !resolveField(plan.fields,fieldName(issue.address))) throw new TypeError('unknown rule address');
+        issues.push({address:issue.address,code:issue.code});
+      }
+    }
+    return issues;
+  };
+}
