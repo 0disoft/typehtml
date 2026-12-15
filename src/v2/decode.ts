@@ -1,4 +1,4 @@
-import { decodeRowKey, encodeRowKey } from '../form/row-address.ts';
+import { decodeRowKey } from '../form/row-address.ts';
 import { decodeFormFields, type FormFields } from '../form/fields.ts';
 import { decodeUploadFields, type UploadFields } from '../form/uploads.ts';
 import type { UploadedFile } from '../form/upload-capability.ts';
@@ -7,9 +7,7 @@ import type { Fields, Node, Plan } from './graph.ts';
 
 export type Address = readonly ({field:string}|{row:string})[];
 export type Issue = {address:Address; code:string};
-export function fieldName(address: Address) {
-  return address.map((part,i)=>'field' in part ? (i?'.':'')+part.field : '{'+encodeRowKey(part.row)+'}').join('');
-}
+export {controlName as fieldName} from './browser.ts';
 export function resolveField(fields: Fields, name: string) {
   const address: Array<Address[number]> = [];
   let node: Node | undefined;

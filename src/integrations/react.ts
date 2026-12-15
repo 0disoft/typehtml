@@ -62,3 +62,4 @@ export function toReactFieldProps(attributes: HtmlAttributes, options: Readonly<
   }
   return Object.freeze(result);
 }
+export * as v2 from '../v2/browser.ts';

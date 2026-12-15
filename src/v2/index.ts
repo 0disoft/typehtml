@@ -9,3 +9,4 @@ export * from './rules.ts';
 export * from './impact.ts';
 export * from './verify.ts';
 export * from './release.ts';
+export * from './browser.ts';

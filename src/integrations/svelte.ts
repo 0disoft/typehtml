@@ -25,3 +25,4 @@ export function connectSvelteSubmission<T>(
     run: task.run, cancel: task.cancel, dispose: task.dispose,
   });
 }
+export * as v2 from '../v2/browser.ts';

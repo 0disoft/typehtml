@@ -9,3 +9,4 @@ export { STRUCTURED_SUBMISSION_MEDIA_TYPE, CONTRACT_SUBMISSION_MEDIA_TYPE, type 
 export { readFormActionIdentity, type FormActionIdentity } from './form/action-identity.ts';
 export { keyedFieldName, encodeRowKey, getKeyedRowProps, rowOrderName } from './form/row-address.ts';
 export { SubmissionHttpError, SubmissionTransportError, type SubmissionRetryAfter } from './form/submission-failure.ts';
+export * as v2 from './v2/browser.ts';

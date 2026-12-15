@@ -16,7 +16,8 @@ import {applyPatch,parsePatch,type Change,type Snapshot} from './patch.ts';
 import {allowsStep} from './native.ts';
 import {recorded,type Receipts} from './receipt.ts';
 
-export const MEDIA = 'application/vnd.typehtml.submission-v3+json';
+import {MEDIA} from './browser.ts';
+import {cloneUploadInput} from '../form/upload-capability.ts';
 export interface Context<P> {
   readonly principal: Readonly<P>;
   readonly plan: Plan;
@@ -90,7 +91,7 @@ export function createRouter<P extends object>(graph:Graph, hooks:Hooks<P>) {
       const {value,issues} = decode(plan,business,body?.files);
       let input:unknown = value;
       if (!issues.length && validator) {
-        const result = await validateStandard(validator,value,{signal:request.signal,cloneInput:v=>v});
+        const result = await validateStandard(validator,value,{signal:request.signal,cloneInput:cloneUploadInput});
         if (result.issues) issues.push({address:[],code:'INVALID_INPUT'});
         else input=result.value;
       }

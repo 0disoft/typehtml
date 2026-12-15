@@ -91,3 +91,4 @@ export function createContractFormRouter<const D extends FormContractDefinition,
     transport: form => createSchemaTransport(form, store === undefined ? undefined : () => store),
   });
 }
+export * as v2 from './v2/index.ts';

@@ -177,3 +177,13 @@ test('release gates require observed submissions and retain directional rollout/
   expect(release(old,old,checks).decision).toBe('ready');
   expect(release(old,old,[...checks,{...checks[0]!,status:'fail'}]).decision).toBe('block');
 });
+import {v2 as browser} from '../../src/browser.ts';
+test('browser rejects an unrelated response and translates stable issue addresses',async()=>{
+  const graph=await defineForm(base);
+  const handler=createRouter(graph,hooks);
+  const target=browser.browserTarget(graph,'save');
+  const send=(request:Request)=>{request.headers.set('origin','https://a.test');return handler(request);};
+  const result=await browser.submit(target,new URLSearchParams('_bc_csrf=csrf&qty=0'),{origin:'https://a.test',send});
+  expect(result.status==='invalid' && browser.controlName(result.issues[0]!.address)).toBe('qty');
+  await expect(browser.submit({...target,digest:'other'},new URLSearchParams('_bc_csrf=csrf&qty=1'),{origin:'https://a.test',send})).rejects.toThrow('stale');
+});
