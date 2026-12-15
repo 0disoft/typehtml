@@ -47,6 +47,12 @@ export async function run(args:string[]) {
     if (modes[0]==='verify' && (await graphAt(option('to'))).digest!==graph.digest) throw new Error('migration mismatch');
     return {digest:graph.digest,actions:Object.values(graph.plans).map(p=>p.url),manual:['HTML targets and row keys','runtime bindings','receipts and evidence'],...(modes[0]==='plan' && {definition:graph.definition})};
   }
+  if (args[0]==='contract') {
+    const {impact}=await import('./impact.ts');
+    const consumers=args.includes('--consumers')?await load(option('consumers')):[];
+    if (!Array.isArray(consumers)) throw new TypeError('expected consumers');
+    return impact(await graphAt(option('from')),await graphAt(option('to')),consumers as unknown as import('./impact.ts').Consumer[]);
+  }
   const evidence=await inspectHtml(await graphAt(option('contract')),await readFile(option('html'),'utf8'));
   if (evidence.problems.length) process.exitCode=2;
   return evidence;

@@ -145,3 +145,12 @@ test('distinct ordered patches producing the same final state cannot share a rec
     expect((await handle(post(graph.plans.save!.url,body))).status).toBe(changes.length===1?200:409);
   }
 });
+import {impact} from '../../src/v2/index.ts';
+test('impact separates input compatibility from versioned route changes',async()=>{
+  const before=await defineForm(base);
+  const after=await defineForm({...base,fields:{...base.fields,note:{type:'string'},code:{type:'string',required:true}}});
+  const report=impact(before,after,[{kind:'template',id:'form',action:'save',nodes:['code']}]);
+  expect(report.routes).toEqual(['save']);
+  expect(report.changes.find(c=>c.node==='note')).toMatchObject({risk:'compatible',affected:[]});
+  expect(report.changes.find(c=>c.node==='code')).toMatchObject({risk:'breaking',affected:['form']});
+});
