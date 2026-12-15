@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.9.0 — Versioned native form contracts
+
+- 2.0 introduced the form/3 compiler, action-specific URLs, structured keyed errors, receipts and migration commands.
+- 2.1 added action projections and step transitions. 2.2 added nested keyed rows. 2.3 added request-owned row files.
+- 2.4 added revisioned patches and conflict reporting. 2.5 added rule dependencies. 2.6 added reviewed receipt replay.
+- 2.7 added impact reports. 2.8 added scoped verification checkpoints. 2.9 added release and rollback decisions.
+- See [Migrating to v2](docs/MIGRATING_V2.md) for the new protocol, remaining v1 entry points and operational limits.
+
 ## 1.29.0 — Fetch action idempotency
 
 - Enable optional host-backed idempotency per Fetch action using Web Crypto. Upload actions require an explicit input identity.
