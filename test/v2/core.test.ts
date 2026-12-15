@@ -122,3 +122,26 @@ test('only trusted validated snapshots skip unrelated rules; opaque rules always
   }
   expect(calls).toEqual(['count','notes','opaque','notes','opaque']);
 });
+test('cross-contract results require approval, convert without re-executing, and authorize again',async()=>{
+  const store=new InMemoryIdempotencyStore();
+  let calls=0,auth=0;
+  const one=await defineForm({...base,actions:{save:{...base.actions.save,requestKey:true}}});
+  const two=await defineForm({...base,actions:{save:{...base.actions.save,path:'/v2',requestKey:true}}});
+  for (const graph of [one,two]) {
+    const handler=createRouter(graph,{...hooks,authorize:()=>{auth++;return true},execute:()=>++calls,
+      receipts:{store,principalScope:()=> 'p',compatibility:{[one.plans.save!.digest]:(_value)=>42}},
+      success:out=>({location:'/ok/'+out})});
+    const res=await handler(post(graph.plans.save!.url,new URLSearchParams('_bc_csrf=csrf&_bc_request=abcdefghijklmnop&qty=3')));
+    expect(await res.json()).toMatchObject({location:graph===one?'/ok/1':'/ok/42'});
+  }
+  expect([calls,auth]).toEqual([1,2]);
+});
+test('distinct ordered patches producing the same final state cannot share a receipt',async()=>{
+  const graph=await defineForm({...base,actions:{save:{...base.actions.save,requestKey:true,patch:true}}});
+  const handle=createRouter(graph,{...hooks,receipts:{store:new InMemoryIdempotencyStore(),principalScope:()=> 'p'},snapshot:()=>({entries:[],revision:'a'})});
+  const op={op:'set',name:'qty',values:['2']};
+  for (const changes of [[op],[op,op]]) {
+    const body=new URLSearchParams({_bc_csrf:'csrf',_bc_request:'abcdefghijklmnop',_bc_revision:'a',_bc_patch:JSON.stringify(changes)});
+    expect((await handle(post(graph.plans.save!.url,body))).status).toBe(changes.length===1?200:409);
+  }
+});

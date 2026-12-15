@@ -2,11 +2,14 @@ import { executeIdempotentCore, type IdempotencyStore } from '../form/idempotenc
 import { digestIdempotencyValue, type IdempotencyJson } from '../form/idempotency-codec.ts';
 import { sha256Utf8, createIdempotencyKey } from '../runtime/fetch-crypto.ts';
 import { FormHttpError } from '../form/boundary.ts';
+import { validateOutputObject } from '../runtime/output.ts';
 import { hash } from './graph.ts';
 import type { Context } from './runtime.ts';
 
 export interface Receipts<P> {
   store:IdempotencyStore;
+  /** Map reviewed prior contract digests to an explicit replay or result migration. */
+  compatibility?:Readonly<Record<string,'reuse'|((value:IdempotencyJson)=>IdempotencyJson)>>;
   principalScope(principal:Readonly<P>):string;
   identify?(ctx:Context<P>):unknown;
   /** Use the existing atomic namespace on cutover. Never reclaim a v1 key. */
@@ -17,13 +20,18 @@ export async function recorded<P>(formId:string,ctx:Context<P>,policy:Receipts<P
   const owner=policy.principalScope(ctx.principal);
   if (!requestKey || typeof owner!=='string' || !owner) throw new TypeError('missing operation identity');
   const scope=JSON.stringify([policy.legacyNamespace?'typehtml-contract-action/1':'typehtml-contract-action/2',formId,plan.id,owner]);
-  const inputDigest=await digestIdempotencyValue([ctx.revision,policy.identify?policy.identify(ctx):ctx.input],sha256Utf8);
+  const inputDigest=await digestIdempotencyValue([ctx.revision,ctx.changes ?? null,policy.identify?policy.identify(ctx):ctx.input],sha256Utf8);
   const outputDigest=await hash(plan.action.output);
   const {value}=await executeIdempotentCore({scope,key:requestKey,inputDigest,store:policy.store,signal:request.signal,
     authorize:()=>true, // router already authorized this attempt, including replays
     execute:async()=>({format:'typehtml-receipt/2',contract:plan.digest,outputDigest,inputDigest,result:await run() as IdempotencyJson}),
   },createIdempotencyKey);
-  if (value?.format!=='typehtml-receipt/2' || value.inputDigest!==inputDigest || value.contract!==plan.digest || value.outputDigest!==outputDigest)
+  if (value?.format!=='typehtml-receipt/2' || value.inputDigest!==inputDigest || !Object.hasOwn(value,'result') ||
+      typeof value.contract!=='string' || !/^[a-f0-9]{64}$/.test(value.contract))
     throw new FormHttpError(409,'RECEIPT_REVIEW_REQUIRED');
-  return value.result;
+  const policyForSource=value.contract===plan.digest?'reuse':policy.compatibility?.[value.contract];
+  if (!policyForSource) throw new FormHttpError(409,'RECEIPT_REVIEW_REQUIRED');
+  if (policyForSource==='reuse' && value.outputDigest!==outputDigest) throw new FormHttpError(409,'RECEIPT_MIGRATION_REQUIRED');
+  const result=policyForSource==='reuse'?value.result:policyForSource(value.result);
+  return plan.action.output==='opaque'?result:validateOutputObject(plan.action.output,result);
 }
