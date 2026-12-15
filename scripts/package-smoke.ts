@@ -51,6 +51,12 @@ async function consumer(directory: string, manager: 'npm' | 'bun'): Promise<void
     try { await access(join(directory, 'node_modules', unwanted)); exists = true; } catch { /* absent is expected */ }
     expect(!exists, `${manager}: package leaked development dependency ${unwanted}`);
   }
+  await copyFile(join(root,'scripts/probes/v2-package.mjs'),join(directory,'v2-package.mjs'));
+  if (!node) throw new Error('Node required for v2 package checks');
+  const nodeDigest=await run('Node v2 contract', [node,'v2-package.mjs'],directory);
+  const bunDigest=await run('Bun v2 contract', [bun,'v2-package.mjs'],directory);
+  expect(/^[a-f0-9]{64}$/.test(nodeDigest) && nodeDigest===bunDigest, 'v2 runtime digest mismatch');
+  checks.push(manager+' v2 package graph, browser, adapters, Doctor and Node/Bun parity');
   const binaries = await readdir(join(directory, 'node_modules/.bin'));
   expect(binaries.some((name) => ['typehtml', 'typehtml.cmd', 'typehtml.exe'].includes(name)), `${manager}: installed CLI shim missing`);
   const shimCommand = manager === 'npm'
