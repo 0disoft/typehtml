@@ -1,0 +1,107 @@
+import { canonicalJson } from '../contract/canonical-json.ts';
+import { decodeStrictJson } from '../contract/strict-json-data.ts';
+import { validateObjectSchema } from '../contract/schema-validation.ts';
+import type { ObjectSchema } from '../contract/types.ts';
+import { sha256Utf8 } from '../runtime/fetch-crypto.ts';
+import type { FormReadLimits } from '../runtime/wire.ts';
+import { prepareFormLimits, validateFormAddress } from '../form/form-options.ts';
+import { fieldPath, prepareFields, type FormField } from '../form/fields.ts';
+import { prepareUploadFields, type UploadField } from '../form/uploads.ts';
+import { prepareMultipartLimits, type MultipartLimits } from '../form/multipart-limits.ts';
+import type { UploadedFile } from '../form/upload-capability.ts';
+
+export type Fields = { readonly [name: string]: Node };
+export type Collection = { readonly type: 'collection'; readonly key: string; readonly fields: Fields; readonly maxItems: number; readonly minItems?: number };
+export type Node = FormField | Collection | ({readonly type: 'file'} & UploadField);
+export interface Action {
+  readonly path: string;
+  readonly fields?: Fields;
+  readonly output: ObjectSchema | 'opaque';
+  readonly limits?: Partial<FormReadLimits>;
+  readonly multipart?: Partial<MultipartLimits>;
+  readonly requestKey?: boolean;
+  readonly binding?: string;
+}
+export interface Definition {
+  readonly format: 'typehtml-form/3';
+  readonly id: string;
+  readonly fields: Fields;
+  readonly actions: Readonly<Record<string, Action>>;
+}
+type Value<N> = N extends {type:'integer'} ? number : N extends {type:'boolean'} ? boolean :
+  N extends {type:'file'} ? N extends {multiple:true} ? readonly UploadedFile[] : UploadedFile :
+  N extends {type:'array';items:infer I} ? readonly Value<I>[] :
+  N extends Collection ? readonly Input<N['fields']>[] : string;
+export type Input<F extends Fields> = {readonly [K in keyof F]: Value<F[K]> |
+  (F[K] extends {required:true} | {type:'array'|'boolean'|'collection'} | {multiple:true} ? never : undefined)};
+export interface Plan {
+  readonly id: string;
+  readonly url: string;
+  readonly digest: string;
+  readonly fields: Fields;
+  readonly action: Action;
+  readonly limits: FormReadLimits;
+  readonly multipart?: MultipartLimits;
+}
+export interface Graph<D extends Definition = Definition> {
+  readonly format: 'typehtml-compiled-form/1';
+  readonly definition: D;
+  readonly digest: string;
+  readonly plans: Readonly<Record<string, Plan>>;
+}
+export function freeze<T>(data: T): T {
+  if (data && typeof data === 'object' && !Object.isFrozen(data)) {
+    for (const child of Object.values(data)) freeze(child);
+    Object.freeze(data);
+  }
+  return data;
+}
+export const hash = (data: unknown) => sha256Utf8(canonicalJson(data));
+export function keys(data: unknown, allowed?: string[]) {
+  if (!data || typeof data !== 'object' || Array.isArray(data) ||
+      allowed && Object.keys(data).some(k => !allowed.includes(k))) throw new TypeError('invalid contract member');
+  return Object.keys(data);
+}
+export function checkFields(fields: Fields, depth = 0, budget = {nodes:0}) {
+  const names = keys(fields);
+  if (!names.length || depth > 1 || (budget.nodes += names.length) > 4096) throw new TypeError('field budget');
+  for (const [name, node] of Object.entries(fields)) {
+    if (fieldPath(name).length !== 1) throw new TypeError('expected a field identifier');
+    if (node.type === 'collection') {
+      keys(node, ['type','key','fields','minItems','maxItems']);
+      const min = node.minItems ?? 0;
+      if (!Number.isSafeInteger(min) || !Number.isSafeInteger(node.maxItems) || min < 0 || min > node.maxItems || node.maxItems > 100000)
+        throw new TypeError('invalid collection bounds');
+      checkFields(node.fields, depth+1, budget);
+      const key = node.fields[node.key];
+      if (key?.type !== 'string' || key.required !== true) throw new TypeError('required string row key expected');
+    } else if (node.type === 'file') {
+      if (depth) throw new TypeError('row file unsupported');
+      const { type, ...file } = node;
+      prepareUploadFields({[name]:file});
+    } else prepareFields({[name]:node});
+  }
+}
+export async function defineForm<const D extends Definition>(source: D): Promise<Graph<D>> {
+  const definition = decodeStrictJson(canonicalJson(source), {integerOnly:true}) as unknown as D;
+  keys(definition, ['format','id','fields','actions']);
+  if (definition.format !== 'typehtml-form/3' || !keys(definition.actions).length) throw new TypeError('expected typehtml-form/3 with actions');
+  validateFormAddress({id:definition.id,path:'/'});
+  checkFields(definition.fields);
+  const plans: Record<string, Plan> = Object.create(null);
+  for (const [id, action] of Object.entries(definition.actions)) {
+    keys(action,['fields','path','output','limits','multipart','requestKey','binding']);
+    validateFormAddress({id,path:action.path});
+    if (action.binding !== undefined && !action.binding || action.requestKey !== undefined && typeof action.requestKey !== 'boolean') throw new TypeError('invalid action');
+    if (action.output !== 'opaque') validateObjectSchema(action.output,'/output');
+    const fields = action.fields ?? definition.fields;
+    if (action.fields) checkFields(fields);
+    const limits = prepareFormLimits({maxKeyBytes:1024,maxEntries:256,...action.limits});
+    const multipart = action.multipart === undefined ? undefined : prepareMultipartLimits(action.multipart);
+    if (!multipart && Object.values(fields).some(f=>f.type==='file')) throw new TypeError('file requires multipart');
+    const digest = await hash(['typehtml-transport/2',definition.id,id,fields,action,limits,multipart ?? null]);
+    const url = action.path.replace(/\/$/,'') + '/_th/' + id + '/' + digest;
+    plans[id] = {id,action,digest,fields,limits,url,...(multipart && {multipart})};
+  }
+  return freeze({format:'typehtml-compiled-form/1',definition,plans,digest:await hash(definition)});
+}

@@ -19,6 +19,8 @@ Usage:
   typehtml lsp --config <file>
   typehtml generate --form <file> --out-dir <directory> [--root <directory>] [--with-fetch] [--check]
   typehtml generate --contract <file> --out-dir <directory> [--root <directory>] [--with-fetch] [--check]
+  typehtml migrate v2 --from <file> (--check|--plan|--write|--verify) [--to <file>]
+  typehtml doctor v2 --contract <file> --html <file>
   typehtml migrate --config <file>
   typehtml --help
   typehtml --version
@@ -44,6 +46,11 @@ async function main(): Promise<void> {
   }
   if (args.length === 1 && ['--version', '-v'].includes(args[0]!)) {
     process.stdout.write(`${VERSION}\n`);
+    return;
+  }
+  if (['migrate','doctor'].includes(args[0]!) && args[1]==='v2') {
+    try { console.log(JSON.stringify(await (await import('./v2/cli.ts')).run(args),null,2)); }
+    catch(error) { console.error(String(error)); process.exitCode=2; }
     return;
   }
   if (args[0] === 'migrate') {

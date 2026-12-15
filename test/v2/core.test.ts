@@ -1,0 +1,46 @@
+import {test,expect} from 'bun:test';
+import {defineForm,createRouter,MEDIA,decode,fieldName} from '../../src/v2/index.ts';
+import {inspectHtml} from '../../src/v2/doctor.ts';
+import {migrate} from '../../src/v2/cli.ts';
+export const base={format:'typehtml-form/3',id:'purchase',fields:{qty:{type:'integer',required:true,minimum:1}},actions:{save:{path:'/save',output:'opaque'}}} as const;
+export const hooks={allowedOrigins:['https://a.test'],authenticate:()=>({id:1}),csrfToken:()=>'csrf',authorize:()=>true,execute:()=>({}),success:()=>({location:'/done'})};
+export const post=(url:string,body:BodyInit)=>new Request('https://a.test'+url,{method:'POST',headers:{origin:'https://a.test',accept:MEDIA},body});
+test('graph snapshot, version selection before read, guards, structured 422 and HTML evidence',async()=>{
+  const graph=await defineForm(base);
+  const plan=graph.plans.save!;
+  expect(Object.isFrozen(plan.fields.qty)).toBe(true);
+  let calls=0;
+  const handler=createRouter(graph,{...hooks,execute:ctx=>{calls++;expect(ctx.input).toEqual({qty:2});}});
+  const stale=post('/save',new URLSearchParams('qty=1'));
+  expect((await handler(stale)).status).toBe(404);
+  expect(stale.bodyUsed).toBe(false);
+  for (const [query,status] of [['qty=2',403],['_bc_csrf=csrf&x=1',400],['_bc_csrf=csrf&qty=0',422],['_bc_csrf=csrf&qty=2',200]] as const) {
+    const res=await handler(post(plan.url,new URLSearchParams(query)));
+    expect(res.status).toBe(status);
+    if (status===422) expect(await res.json()).toMatchObject({contractDigest:plan.digest,issues:[{address:[{field:'qty'}]}]});
+  }
+  expect(calls).toBe(1);
+  const html='<form method="post" action="'+plan.url+'"><input name="_bc_csrf"><input name="qty"></form>';
+  expect((await inspectHtml(graph,html)).problems).toEqual([]);
+  expect((await inspectHtml(graph,html.replace('qty','extra'))).problems.length).toBeGreaterThan(0);
+});
+test('v1 migration preserves effective validators and keyed names',async()=>{
+  const graph=await migrate({format:'typehtml-form/2',formId:'items',primaryActionId:'save',fields:{name:{type:'string'}},
+    collections:{items:{maxItems:2,rowKey:'id',fields:{id:{type:'string',required:true,minLength:1,maxLength:10}}}},
+    actions:{save:{path:'/save',label:'Save',output:'opaque'}}});
+  const key=fieldName([{field:'items'},{row:'A'},{field:'id'}]);
+  expect(decode(graph.plans.save!,[{key,value:'A'}]).value.items).toEqual([{id:'A'}]);
+  expect(()=>decode(graph.plans.save!,[{key,value:'B'}])).toThrow();
+});
+import {InMemoryIdempotencyStore} from '../../src/v2/index.ts';
+test('one operation survives retries and blocks a changed contract',async()=>{
+  const receipts={store:new InMemoryIdempotencyStore(),principalScope:()=> 'user'};
+  let calls=0;
+  for (const minimum of [1,1,2]) {
+    const graph=await defineForm({...base,fields:{qty:{type:'integer',minimum}},actions:{save:{...base.actions.save,requestKey:true}}});
+    const handler=createRouter(graph,{...hooks,receipts,execute:()=>++calls});
+    const response=await handler(post(graph.plans.save!.url,new URLSearchParams('_bc_csrf=csrf&_bc_request=abcdefghijklmnop&qty=3')));
+    expect(response.status).toBe(minimum===1?200:409);
+  }
+  expect(calls).toBe(1);
+});

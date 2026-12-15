@@ -1,0 +1,93 @@
+import { createBoundaryRequestHandler, FormHttpError, successLocation, type BoundaryGuards, type BoundaryCsrf } from '../form/boundary.ts';
+import { assertFetchCsrfToken } from '../runtime/fetch-crypto.ts';
+import { readUrlEncodedEntries, WireError, type FormEntryPolicy } from '../runtime/wire.ts';
+import { assertMultipartTransport } from '../form/multipart-limits.ts';
+import { readMultipartForm } from '../form/multipart-core.ts';
+import type { TemporaryUploadStore } from '../form/upload-capability.ts';
+import { validateOutputObject } from '../runtime/output.ts';
+import { isValidRequestKey } from '../form/request-key.ts';
+import { validateStandard, type StandardSchemaV1 } from '../form/standard-schema.ts';
+import { decode, resolveField, type Issue } from './decode.ts';
+import type { Graph, Plan } from './graph.ts';
+
+import {recorded,type Receipts} from './receipt.ts';
+
+export const MEDIA = 'application/vnd.typehtml.submission-v3+json';
+export interface Context<P> {
+  readonly principal: Readonly<P>;
+  readonly plan: Plan;
+  readonly request: Request;
+  readonly input: unknown;
+  readonly revision: string;
+  readonly requestKey?:string;
+}
+type Awaitable<T> = T | Promise<T>;
+export interface Hooks<P extends object> extends BoundaryGuards<P>, BoundaryCsrf<P> {
+  receipts?:Receipts<P>;
+  uploadStore?:TemporaryUploadStore;
+  validators?:Readonly<Record<string,StandardSchemaV1>>;
+  authorize(ctx:Context<P>):Awaitable<boolean>;
+  execute(ctx:Context<P>):Awaitable<unknown>;
+  success(output:unknown,ctx:Context<P>):Awaitable<{location:string; revision?:string}>;
+  invalid?(issues:readonly Issue[],plan:Plan):string;
+}
+export function createRouter<P extends object>(graph:Graph, hooks:Hooks<P>) {
+  const routes = new Map<string,(request:Request)=>Promise<Response>>();
+  for (const plan of Object.values(graph.plans)) {
+    const {limits,url,multipart,action,fields} = plan;
+    if (action.requestKey && (!hooks.receipts || multipart && !hooks.receipts.identify)) throw new TypeError('request key requires receipts and explicit file identity for multipart');
+    const store = hooks.uploadStore;
+    if (multipart && !store) throw new TypeError('uploadStore required');
+    const validator = action.binding && hooks.validators?.[action.binding];
+    if (action.binding && !validator) throw new TypeError('missing runtime binding');
+    const policy:FormEntryPolicy = {names:['_bc_csrf','_bc_revision',...(action.requestKey?['_bc_request']:[])],
+      dynamic(name) {
+        const field = resolveField(fields,name);
+        if (field) return field.node.type==='array'?'repeated':'scalar';
+      }};
+    const uploads = Object.fromEntries(Object.entries(fields).filter(([,n])=>n.type==='file').map(([k])=>[k,{}]));
+    routes.set(url,createBoundaryRequestHandler<P>({limits,hasPath:path=>path===url,
+      assertTransport: multipart ? request=>assertMultipartTransport(request,multipart):undefined},hooks,
+    async ({request,principal,registerCleanup,reportError,url:target})=>{
+      const body = multipart && store ? await readMultipartForm(request,multipart,limits,policy,uploads,store,reportError):undefined;
+      registerCleanup(body?.dispose);
+      const entries = body?.entries ?? await readUrlEncodedEntries(request,limits,{},policy);
+      const token = (key:string)=>entries.find(e=>e.key===key)?.value;
+      const csrf = token('_bc_csrf') ?? '';
+      const expected = await hooks.csrfToken({request,principal});
+      if (!csrf || !expected) throw new FormHttpError(403,'CSRF');
+      if (hooks.verifyCsrf) {
+        if (await hooks.verifyCsrf({request,principal,token:csrf}) !== true) throw new FormHttpError(403,'CSRF');
+      } else await assertFetchCsrfToken(csrf,expected);
+      const requestKey = token('_bc_request');
+      if (action.requestKey && !isValidRequestKey(requestKey ?? '')) throw new WireError(400,'INVALID_REQUEST_KEY');
+      const revision = token('_bc_revision') ?? '';
+      const business = entries.filter(e=>!policy.names.includes(e.key));
+      const {value,issues} = decode(plan,business,body?.files);
+      let input:unknown = value;
+      if (!issues.length && validator) {
+        const result = await validateStandard(validator,value,{signal:request.signal,cloneInput:v=>v});
+        if (result.issues) issues.push({address:[],code:'INVALID_INPUT'});
+        else input=result.value;
+      }
+      const envelope = {format:'typehtml-submission-result/3',formId:graph.definition.id,actionId:plan.id,contractDigest:plan.digest,revision};
+      const json = request.headers.get('accept')?.split(',').some(v=>v.trim()===MEDIA);
+      const headers = {'Content-Type':MEDIA,'Cache-Control':'no-store','Vary':'Accept'};
+      if (issues.length) return json ? Response.json({...envelope,status:'invalid',issues},{status:422,headers}) :
+        new Response(hooks.invalid?.(issues,plan) ?? 'Invalid form',{status:422,headers:{...headers,'Content-Type':'text/html; charset=utf-8'}});
+      const ctx = Object.freeze({request,principal,input,requestKey,plan,revision});
+      if (await hooks.authorize(ctx)!==true) throw new FormHttpError(404,'NOT_FOUND');
+      request.signal.throwIfAborted();
+      const run=async()=>{
+        const result=await hooks.execute(ctx);
+        return action.output==='opaque'?result:validateOutputObject(action.output,result);
+      };
+      const output=action.requestKey && hooks.receipts ? await recorded(graph.definition.id,ctx,hooks.receipts,run) : await run();
+      const success = await hooks.success(output,ctx);
+      const location = successLocation(success,target.origin);
+      return json ? Response.json({...envelope,revision:success.revision ?? revision,status:'success',location},{headers}) :
+        new Response(null,{status:303,headers:{Location:location,Vary:'Accept','Cache-Control':'no-store'}});
+    }));
+  }
+  return async (request:Request) => routes.get(new URL(request.url).pathname)?.(request) ?? new Response(null,{status:404});
+}

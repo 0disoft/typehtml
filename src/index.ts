@@ -1,3 +1,4 @@
+export * as v2 from './v2/index.ts';
 export * from './form/index.ts';
 export * from './form/helpers.ts';
 export type { ObjectSchema, FieldSchema, InputContract, FormCheck } from './contract/types.ts';
