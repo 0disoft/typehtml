@@ -10,6 +10,7 @@ import { validateStandard, type StandardSchemaV1 } from '../form/standard-schema
 import { decode, resolveField, type Issue } from './decode.ts';
 import type { Graph, Plan } from './graph.ts';
 
+import {allowsStep} from './native.ts';
 import {recorded,type Receipts} from './receipt.ts';
 
 export const MEDIA = 'application/vnd.typehtml.submission-v3+json';
@@ -23,6 +24,7 @@ export interface Context<P> {
 }
 type Awaitable<T> = T | Promise<T>;
 export interface Hooks<P extends object> extends BoundaryGuards<P>, BoundaryCsrf<P> {
+  previous?(principal:Readonly<P>,request:Request):Awaitable<string|null>;
   receipts?:Receipts<P>;
   uploadStore?:TemporaryUploadStore;
   validators?:Readonly<Record<string,StandardSchemaV1>>;
@@ -36,6 +38,7 @@ export function createRouter<P extends object>(graph:Graph, hooks:Hooks<P>) {
   for (const plan of Object.values(graph.plans)) {
     const {limits,url,multipart,action,fields} = plan;
     if (action.requestKey && (!hooks.receipts || multipart && !hooks.receipts.identify)) throw new TypeError('request key requires receipts and explicit file identity for multipart');
+    if (action.from && !hooks.previous) throw new TypeError('step requires previous');
     const store = hooks.uploadStore;
     if (multipart && !store) throw new TypeError('uploadStore required');
     const validator = action.binding && hooks.validators?.[action.binding];
@@ -61,6 +64,7 @@ export function createRouter<P extends object>(graph:Graph, hooks:Hooks<P>) {
       } else await assertFetchCsrfToken(csrf,expected);
       const requestKey = token('_bc_request');
       if (action.requestKey && !isValidRequestKey(requestKey ?? '')) throw new WireError(400,'INVALID_REQUEST_KEY');
+      if (action.from && !allowsStep(plan,await hooks.previous!(principal,request))) throw new FormHttpError(409,'STEP_CONFLICT');
       const revision = token('_bc_revision') ?? '';
       const business = entries.filter(e=>!policy.names.includes(e.key));
       const {value,issues} = decode(plan,business,body?.files);

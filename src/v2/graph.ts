@@ -14,6 +14,8 @@ export type Fields = { readonly [name: string]: Node };
 export type Collection = { readonly type: 'collection'; readonly key: string; readonly fields: Fields; readonly maxItems: number; readonly minItems?: number };
 export type Node = FormField | Collection | ({readonly type: 'file'} & UploadField);
 export interface Action {
+  readonly input?: readonly string[];
+  readonly from?: readonly (string|null)[];
   readonly path: string;
   readonly fields?: Fields;
   readonly output: ObjectSchema | 'opaque';
@@ -90,11 +92,15 @@ export async function defineForm<const D extends Definition>(source: D): Promise
   checkFields(definition.fields);
   const plans: Record<string, Plan> = Object.create(null);
   for (const [id, action] of Object.entries(definition.actions)) {
-    keys(action,['fields','path','output','limits','multipart','requestKey','binding']);
+    keys(action,['input','from','fields','path','output','limits','multipart','requestKey','binding']);
     validateFormAddress({id,path:action.path});
     if (action.binding !== undefined && !action.binding || action.requestKey !== undefined && typeof action.requestKey !== 'boolean') throw new TypeError('invalid action');
     if (action.output !== 'opaque') validateObjectSchema(action.output,'/output');
-    const fields = action.fields ?? definition.fields;
+    if (action.from && (!Array.isArray(action.from) || !action.from.length || action.from.some(k=>k!==null && !Object.hasOwn(definition.actions,k))))
+      throw new TypeError('unknown previous step');
+    if (action.input && (action.fields || !Array.isArray(action.input) || !action.input.length || new Set(action.input).size!==action.input.length ||
+        action.input.some(k=>typeof k!=='string'||!Object.hasOwn(definition.fields,k)))) throw new TypeError('invalid input projection');
+    const fields:Fields = action.fields ?? (action.input ? Object.fromEntries(action.input.map(k=>[k,definition.fields[k]!])) : definition.fields);
     if (action.fields) checkFields(fields);
     const limits = prepareFormLimits({maxKeyBytes:1024,maxEntries:256,...action.limits});
     const multipart = action.multipart === undefined ? undefined : prepareMultipartLimits(action.multipart);

@@ -44,3 +44,17 @@ test('one operation survives retries and blocks a changed contract',async()=>{
   }
   expect(calls).toBe(1);
 });
+test('separate input sets and server step gates',async()=>{
+  const graph=await defineForm({...base,fields:{...base.fields,title:{type:'string'}},actions:{
+    draft:{path:'/p',output:'opaque',input:['title']},
+    send:{path:'/p',output:'opaque',input:['qty'],from:['draft']},
+  }});
+  let stage:string|null=null;
+  const handle=createRouter(graph,{...hooks,previous:()=>stage});
+  const send=(id:string,query:string)=>handle(post(graph.plans[id]!.url,new URLSearchParams('_bc_csrf=csrf&'+query)));
+  expect((await send('draft','qty=1')).status).toBe(400);
+  expect((await send('draft','title=x')).status).toBe(200);
+  expect((await send('send','qty=2')).status).toBe(409);
+  stage='draft';
+  expect((await send('send','qty=2')).status).toBe(200);
+});
