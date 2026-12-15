@@ -9,3 +9,14 @@ export function submitterProps(plan:Plan) {
 export function allowsStep(plan:Plan,previous:string|null) {
   return !plan.action.from || plan.action.from.includes(previous);
 }
+import {fieldName,type Address} from './decode.ts';
+export function rowProps(fields:import('./graph.ts').Fields, parent:Address, field:string,row:string) {
+  const node=fields[field];
+  if (!node || node.type!=='collection') throw new TypeError('expected collection');
+  const address=[...parent,{field},{row}];
+  const name=(member:string)=>{
+    if (!Object.hasOwn(node.fields,member)) throw new TypeError('unknown row member');
+    return fieldName([...address,{field:member}]);
+  };
+  return {address,fields:node.fields,name,identity:{type:'hidden',name:name(node.key),value:row}} as const;
+}

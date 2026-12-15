@@ -58,3 +58,20 @@ test('separate input sets and server step gates',async()=>{
   stage='draft';
   expect((await send('send','qty=2')).status).toBe(200);
 });
+import {rowProps} from '../../src/v2/index.ts';
+const id={type:'string',required:true} as const;
+const nested={orders:{type:'collection',key:'id',maxItems:100000,fields:{id,lines:{type:'collection',key:'id',maxItems:100000,fields:{id,...base.fields}}}}} as const;
+test('nested keys are local to each parent and issues retain full paths',async()=>{
+  const graph=await defineForm({...base,fields:nested});
+  const plan=graph.plans.save!;
+  const entries=['B','A'].flatMap(order=>{
+    const p=rowProps(plan.fields,[],'orders',order);
+    const c=rowProps(p.fields,p.address,'lines','x');
+    return [{key:p.identity.name,value:order},{key:c.identity.name,value:'x'},{key:c.name('qty'),value:order==='B'?'2':'0'}];
+  });
+  const result=decode(plan,entries);
+  expect(result.issues).toHaveLength(1);
+  expect(fieldName(result.issues[0]!.address)).toBe(entries[5]!.key);
+  expect(result.value.orders).toMatchObject([{id:'B',lines:[{id:'x',qty:2}]},{id:'A'}]);
+  expect(()=>decode(plan,entries.slice(1))).toThrow('ROW_KEY_MISMATCH');
+});

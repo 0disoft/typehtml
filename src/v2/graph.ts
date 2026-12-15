@@ -66,7 +66,7 @@ export function keys(data: unknown, allowed?: string[]) {
 }
 export function checkFields(fields: Fields, depth = 0, budget = {nodes:0}) {
   const names = keys(fields);
-  if (!names.length || depth > 1 || (budget.nodes += names.length) > 4096) throw new TypeError('field budget');
+  if (!names.length || depth > 8 || (budget.nodes += names.length) > 4096) throw new TypeError('field budget');
   for (const [name, node] of Object.entries(fields)) {
     if (fieldPath(name).length !== 1) throw new TypeError('expected a field identifier');
     if (node.type === 'collection') {
@@ -76,7 +76,7 @@ export function checkFields(fields: Fields, depth = 0, budget = {nodes:0}) {
         throw new TypeError('invalid collection bounds');
       checkFields(node.fields, depth+1, budget);
       const key = node.fields[node.key];
-      if (key?.type !== 'string' || key.required !== true) throw new TypeError('required string row key expected');
+      if (typeof node.key!=='string' || !Object.hasOwn(node.fields,node.key) || key?.type !== 'string' || key.required !== true) throw new TypeError('required string row key expected');
     } else if (node.type === 'file') {
       if (depth) throw new TypeError('row file unsupported');
       const { type, ...file } = node;
