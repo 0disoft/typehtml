@@ -167,3 +167,13 @@ test('workspace shares immutable fields and invalidates only affected declared c
   expect(second.executed).toEqual(['all']);
   expect((await verify(after,checks,'bun',async()=>false,second.checkpoint)).failed).toEqual(['qty','all']);
 });
+import {release} from '../../src/v2/index.ts';
+test('release gates require observed submissions and retain directional rollout/rollback decisions',async()=>{
+  const old=await defineForm(base);
+  const next=await defineForm({...base,fields:{...base.fields,x:{type:'integer'}}});
+  const checks=[old,next].map(g=>({client:g.digest,server:g.digest,action:'save',digest:g.plans.save!.digest,status:'pass',source:'ci'} as const));
+  expect(release(old,next).decision).toBe('insufficient-evidence');
+  expect(release(old,next,checks)).toMatchObject({decision:'staged-rollout-required',rollback:'block'});
+  expect(release(old,old,checks).decision).toBe('ready');
+  expect(release(old,old,[...checks,{...checks[0]!,status:'fail'}]).decision).toBe('block');
+});

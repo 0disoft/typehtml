@@ -47,6 +47,14 @@ export async function run(args:string[]) {
     if (modes[0]==='verify' && (await graphAt(option('to'))).digest!==graph.digest) throw new Error('migration mismatch');
     return {digest:graph.digest,actions:Object.values(graph.plans).map(p=>p.url),manual:['HTML targets and row keys','runtime bindings','receipts and evidence'],...(modes[0]==='plan' && {definition:graph.definition})};
   }
+  if (args[0]==='verify') {
+    const {release}=await import('./release.ts');
+    const observations=args.includes('--evidence')?await load(option('evidence')):[];
+    if (!Array.isArray(observations)) throw new TypeError('expected observations');
+    const report=release(await graphAt(option('baseline')),await graphAt(option('candidate')),observations as unknown as import('./release.ts').Observation[]);
+    if (args.includes('--enforce') && report.decision!=='ready') process.exitCode=report.decision==='insufficient-evidence'?3:2;
+    return report;
+  }
   if (args[0]==='contract') {
     const {impact}=await import('./impact.ts');
     const consumers=args.includes('--consumers')?await load(option('consumers')):[];
