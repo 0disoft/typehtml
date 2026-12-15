@@ -289,7 +289,7 @@ const output: StandardSchemaV1<Receipt> = { '~standard': {
   },
 } };
 `;
-const RICH_SETUP = `import { bindTypedSchemaForm, createSchemaFormHandler, createFormState, defineNativeFormView, type DefinedSchemaForm, type FormFields, type StandardSchemaV1 } from '@0disoft/typehtml';
+const RICH_SETUP = `import { bindTypedSchemaForm, createSchemaFormHandler, createFormState, defineNativeFormView, type DefinedSchemaForm, type FormFields, type StandardSchemaV1 } from '@0disoft/typehtml/v1';
 import { wireForm } from './generated/form-definition.ts';
 import { wireForm as wirePreview } from './generated-preview/form-definition.ts';
 ${RICH_VALIDATORS}const form = bindTypedSchemaForm(wireForm, { input, output });
@@ -317,7 +317,7 @@ function starterContractSnapshot() {
   return { binding, html: view.render('fixture-csrf', { state: createFormState({ quantity: '2' }, []) }) };
 }
 
-const CONTRACT_SETUP = `import { bindContractAction, createContractFormRouter, createFormState, defineContractFormView, type ContractRouteActionOptions, type StandardSchemaV1 } from '@0disoft/typehtml';
+const CONTRACT_SETUP = `import { bindContractAction, createContractFormRouter, createFormState, defineContractFormView, type ContractRouteActionOptions, type StandardSchemaV1 } from '@0disoft/typehtml/v1';
 import { formContract } from './generated/form-definition.ts';
 ${RICH_VALIDATORS}const form = bindContractAction(formContract, 'greeting.create', { input, output });
 const preview = bindContractAction(formContract, 'greeting.preview', { input, output });
@@ -349,7 +349,7 @@ const PLAIN_RENDER = `function render(csrfToken: string, raw: Readonly<Record<st
 }
 `;
 
-const PLAIN_SETUP = `import { createFormHandler } from '@0disoft/typehtml';
+const PLAIN_SETUP = `import { createFormHandler } from '@0disoft/typehtml/v1';
 import { form } from './generated/form-definition.ts';
 `;
 

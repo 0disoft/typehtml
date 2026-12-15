@@ -26,7 +26,7 @@ async function buildServer(contents, path) {
   await writeFile(path, server.outputFiles[0].text);
 }
 await Promise.all([
-  buildServer(original.replace('@0disoft/typehtml/fetch', '@0disoft/typehtml')
+  buildServer(original.replace('@0disoft/typehtml/fetch', '@0disoft/typehtml/v1')
     .replaceAll('form-definition.fetch.ts', 'form-definition.ts'), 'fetch-contract-node.mjs'),
   buildServer(original, 'fetch-contract-portable.mjs'),
 ]);

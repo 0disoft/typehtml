@@ -128,7 +128,7 @@ import { plan, cases } from './verification.ts';
 ` : ''}import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { getKeyedRowProps } from '@0disoft/typehtml';
+import { getKeyedRowProps } from '@0disoft/typehtml/v1';
 import { ${shared ? '': 'loadDoctorConfig, '}runDoctorEvidence } from '@0disoft/typehtml/doctor';
 import { runFormSubmissionSuite, writeFormSubmissionSuite${shared ? '' : ', type FormSubmissionScenarioV3'} } from '@0disoft/typehtml/testing';
 import { createApp, nativeActions, origin } from './app.ts';

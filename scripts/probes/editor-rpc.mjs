@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { defineForm, loadForm, projectForm } from '@0disoft/typehtml';
+import { defineForm, loadForm, projectForm } from '@0disoft/typehtml/v1';
 
 const directory = resolve('editor-rpc-fixture');
 await mkdir(directory);

@@ -7,7 +7,7 @@ import {
   createFormState, renderNativeForm, validateSchemaFormInput, prepareNativeCollectionRows, renderAttributes,
   createCollectionRows, appendCollectionRow, moveCollectionRow,
   schemaFormWireManifest, defineWireForm, projectWireForm, getRichFormTransport,
-} from '@0disoft/typehtml';
+} from '@0disoft/typehtml/v1';
 import * as capture from '@0disoft/typehtml/adapters/capture';
 import * as react from '@0disoft/typehtml/adapters/react';
 import * as svelte from '@0disoft/typehtml/adapters/svelte';

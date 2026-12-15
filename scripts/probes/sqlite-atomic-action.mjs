@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { Database } from 'bun:sqlite';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { bindContractAction, createContractFormRouter, defineFormContract } from '@0disoft/typehtml';
+import { bindContractAction, createContractFormRouter, defineFormContract } from '@0disoft/typehtml/v1';
 import { registerSqliteAtomicAction, SqliteIdempotencyStore } from '@0disoft/typehtml/sqlite/idempotency';
 
 const directory = await mkdtemp(join(process.cwd(), '.typehtml-sqlite-action-'));

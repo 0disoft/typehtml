@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { bindContractAction, createContractFormRouter, defineFormContract, InMemoryIdempotencyStore } from '@0disoft/typehtml';
+import { bindContractAction, createContractFormRouter, defineFormContract, InMemoryIdempotencyStore } from '@0disoft/typehtml/v1';
 import { runFormOutputConsumerFixture } from '@0disoft/typehtml/testing';
 
 const origin = 'https://purchase.invalid';

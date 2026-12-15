@@ -1,7 +1,7 @@
 # TypeHTML v2
 
 Use `@0disoft/typehtml/v2` or the `v2` namespace of the root or Fetch entry.
-The v1 exports remain available for cutover. Existing starters still use v1.
+The root now exports v2 directly. Move v1 root imports to `@0disoft/typehtml/v1` before upgrading. Regenerate older TypeScript artifacts with the matching CLI. Existing starters still use v1.
 A v2 router only accepts versioned v2 targets. Keep old routes alive until
 open pages and pending operations have drained.
 
@@ -50,6 +50,8 @@ typehtml migrate v2 --from old.json --check
 typehtml migrate v2 --from old.json --plan
 typehtml migrate v2 --from old.json --write --to new.json
 typehtml migrate v2 --from old.json --verify --to new.json
+typehtml generate v2 --contract new.json --to projection.json
+typehtml generate v2 --contract new.json --to projection.json --check
 typehtml doctor v2 --contract new.json --html rendered.html
 ```
 

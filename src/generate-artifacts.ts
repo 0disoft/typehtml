@@ -33,7 +33,7 @@ export async function createArtifactBundle(sourcePath: string, sourceLabel: stri
     const actions = Object.fromEntries(entries.map(({ formId, actionId, contractSha256, wire }) => [actionId, { formId, actionId, contractSha256, path: wire.path }]));
     const definition = JSON.stringify(form.definition, null, 2);
     const files = new Map<string, string>([
-      ['form-definition.ts', `${header}import { defineFormContract } from '@0disoft/typehtml';\n\nexport const formContract = defineFormContract(${definition} as const);\n`],
+      ['form-definition.ts', `${header}import { defineFormContract } from '@0disoft/typehtml/v1';\n\nexport const formContract = defineFormContract(${definition} as const);\n`],
       ['form-actions.ts', `${header}export const formActions = ${JSON.stringify(actions, null, 2)} as const;\n`],
       ['contract-digests.generated.json', json({ format: 'typehtml-form-digests/2', sourceSha256: snapshot.sourceSha256, behaviorSha256: form.behaviorSha256, actions })],
     ]);
@@ -59,7 +59,7 @@ export async function createArtifactBundle(sourcePath: string, sourceLabel: stri
     const header = `// GENERATED from ${sourceLabel}; do not edit.\n// Source SHA256: ${loaded.sourceSha256}\n`;
     const types = header + generateSchemaType('FormInput', loaded.form.input.schema, '/input') +
       generateSchemaType('FormOutput', loaded.form.output, '/output');
-    const definition = `${header}import { defineForm } from '@0disoft/typehtml';\n\nexport const form = defineForm(${JSON.stringify(loaded.form.definition, null, 2)} as const);\n`;
+    const definition = `${header}import { defineForm } from '@0disoft/typehtml/v1';\n\nexport const form = defineForm(${JSON.stringify(loaded.form.definition, null, 2)} as const);\n`;
     return { sourceSha256: loaded.sourceSha256, files: new Map([
       ['form-definition.ts', definition], ['form-types.ts', types],
       ['form-check.generated.json', json(projection)],

@@ -4,7 +4,7 @@ Typed contracts for native HTML forms and server boundaries.
 
 `@0disoft/typehtml` connects typed input schemas, native forms, and server handlers. Use a flat JSON contract or a Standard Schema validator with explicit transport fields. It provides bounded URL-encoded and opt-in multipart parsing, typed decoded input, public output validation, and a Doctor CLI that finds form/contract mismatches. It uses ordinary HTML and standard `Request`/`Response` routes.
 
-This checkout contains **`2.9.0`**. Start with the [v2 migration and runtime guide](docs/MIGRATING_V2.md) and import `@0disoft/typehtml/v2` for versioned actions. The examples below describe the retained v1 API. The public npm package is `@0disoft/typehtml`.
+This checkout contains **`2.9.0`**. Start with the [v2 migration and runtime guide](docs/MIGRATING_V2.md) and import `@0disoft/typehtml` for versioned actions. Move older root imports to `@0disoft/typehtml/v1`. The examples below describe the retained v1 API. The public npm package is `@0disoft/typehtml`.
 
 For a v1 project, select `--profile contract`. The same declaration drives the
 runtime, the native form, generated browser action identities, and Doctor. Add
@@ -57,7 +57,7 @@ The initializer writes a small editable project. It does not install dependencie
 ## Define a form
 
 ```ts
-import { defineForm } from '@0disoft/typehtml';
+import { defineForm } from '@0disoft/typehtml/v1';
 
 export const subscribe = defineForm({
   id: 'newsletter.subscribe',

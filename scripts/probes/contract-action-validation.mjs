@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import { readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { chromium, firefox, webkit } from 'playwright';
-import { bindContractAction, createContractFormRouter, defineContractFormView, defineFormContract } from '@0disoft/typehtml';
+import { bindContractAction, createContractFormRouter, defineContractFormView, defineFormContract } from '@0disoft/typehtml/v1';
 import { toNodeListener } from '@0disoft/typehtml/adapters/node';
 
 const output = { type: 'object', additionalProperties: false, required: ['receipt'], properties: { receipt: { type: 'string' } } };

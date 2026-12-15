@@ -14,7 +14,7 @@ import {
   getSchemaFieldProps, prepareNativeCollectionRows, renderNativeErrorSummary, renderNativeField, renderAttributes, renderFieldErrors, escapeHtml,
   bindContractAction, createContractFormRouter, defineContractFormView, defineFormContract, getKeyedRowProps, rowOrderName,
   CONTRACT_SUBMISSION_MEDIA_TYPE, STRUCTURED_SUBMISSION_MEDIA_TYPE,
-} from '@0disoft/typehtml';
+} from '@0disoft/typehtml/v1';
 import {toNodeListener} from '@0disoft/typehtml/adapters/node';
 import {defineNativeFormVerification, writeBrowserSubmissionEvidence} from '@0disoft/typehtml/testing';
 import {App} from './ReactApp.mjs';

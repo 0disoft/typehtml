@@ -92,7 +92,7 @@ Each action supplies its own authorization, operation, output projection,
 invalid view, and structured response options.
 
 ```ts
-import { createContractFormRouter } from '@0disoft/typehtml';
+import { createContractFormRouter } from '@0disoft/typehtml/v1';
 import { createContractActionResolver } from '@0disoft/typehtml/browser';
 import { formActions } from './generated/form-actions.js';
 

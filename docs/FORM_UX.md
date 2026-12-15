@@ -156,7 +156,7 @@ list of keys and member defaults per declared collection. Use wire strings or
 arrays of strings for the defaults. The row key itself comes from `key`.
 
 ```ts
-import { defineNativeFormView } from '@0disoft/typehtml';
+import { defineNativeFormView } from '@0disoft/typehtml/v1';
 
 const view = defineNativeFormView(saveOrder, {
   additionalActions: [{ form: previewOrder, label: 'Preview' }],
@@ -196,7 +196,7 @@ collection, and each row's `name()` accepts its declared member names. Use
 ```ts
 import {
   prepareNativeCollectionRows, renderAttributes, renderNativeErrorSummary, renderNativeField,
-} from '@0disoft/typehtml';
+} from '@0disoft/typehtml/v1';
 
 const prepared = prepareNativeCollectionRows(saveOrder, state, {
   items: [{ key: 'second', value: { quantity: '2' } }, { key: 'first', value: { quantity: '1' } }],

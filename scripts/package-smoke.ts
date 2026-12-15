@@ -560,7 +560,7 @@ async function main(): Promise<void> {
   if (failure !== undefined) process.exitCode = 1;
 }
 
-const PORTABLE_PROBE = `import { defineForm, createFormHandler } from '@0disoft/typehtml';
+const PORTABLE_PROBE = `import { defineForm, createFormHandler } from '@0disoft/typehtml/v1';
 import * as contract from '@0disoft/typehtml/contract';
 import * as doctor from '@0disoft/typehtml/doctor';
 import * as runtime from '@0disoft/typehtml/runtime';
@@ -589,7 +589,7 @@ const REFERENCE_PROBE = `if (!process.versions.bun) {
   const store = new SqliteOrderStore(':memory:');
   try {
     const { SqliteIdempotencyStore } = await import('@0disoft/typehtml/sqlite/idempotency');
-    const { createIdempotencyKey, idempotencyDigest } = await import('@0disoft/typehtml');
+    const { createIdempotencyKey, idempotencyDigest } = await import('@0disoft/typehtml/v1');
     const idempotency = new SqliteIdempotencyStore(':memory:');
     try {
       let effects = 0;
@@ -603,7 +603,7 @@ const REFERENCE_PROBE = `if (!process.versions.bun) {
 `;
 
 const EXTENDED_PROBE = `import { createServer } from 'node:http';
-import { defineSchemaForm, createSchemaFormHandler, createSignedCsrf, InMemoryIdempotencyStore, createIdempotencyKey, executeIdempotent, idempotencyDigest, getSchemaFieldProps, createFormState } from '@0disoft/typehtml';
+import { defineSchemaForm, createSchemaFormHandler, createSignedCsrf, InMemoryIdempotencyStore, createIdempotencyKey, executeIdempotent, idempotencyDigest, getSchemaFieldProps, createFormState } from '@0disoft/typehtml/v1';
 import { toHono, toAstro, toReactRouter, toSvelteKit } from '@0disoft/typehtml/adapters/web';
 import { toNodeListener, toExpress, createFastifyRoute } from '@0disoft/typehtml/adapters/node';
 const origin='https://consumer.invalid';
@@ -632,7 +632,7 @@ console.log(JSON.stringify({passed:true}));
 `;
 
 const DEVELOPER_PROBE = `import assert from 'node:assert/strict';
-import { defineForm, createFormHandler, defineSchemaForm, createFormHelpers, createFormMessages, createFormState, resolveFormLocale } from '@0disoft/typehtml';
+import { defineForm, createFormHandler, defineSchemaForm, createFormHelpers, createFormMessages, createFormState, resolveFormLocale } from '@0disoft/typehtml/v1';
 import { createFormRequest, createFormTestClient } from '@0disoft/typehtml/testing';
 import { createFormCatalog, renderFormCatalog, serializeFormCatalog } from '@0disoft/typehtml/catalog';
 const schema={type:'object',additionalProperties:false,required:['name'],properties:{name:{type:'string',minLength:1,maxLength:3}}};
@@ -656,11 +656,11 @@ const catalog=createFormCatalog([form,rich],{title:'Developer <catalog>'});asser
 console.log(JSON.stringify({passed:true}));
 `;
 
-const TYPE_PROBE = `import { defineFormContract, bindContractAction, type DecodedContractInputWithUploads, type UploadedFile, defineForm, createFormHandler, defineNativeFormView, defineWireForm, bindTypedSchemaForm, bindSchemaForm, type InferInput } from '@0disoft/typehtml';
-import { createFormHelpers, createFormMessages, resolveFormLocale } from '@0disoft/typehtml';
+const TYPE_PROBE = `import { defineFormContract, bindContractAction, type DecodedContractInputWithUploads, type UploadedFile, defineForm, createFormHandler, defineNativeFormView, defineWireForm, bindTypedSchemaForm, bindSchemaForm, type InferInput } from '@0disoft/typehtml/v1';
+import { createFormHelpers, createFormMessages, resolveFormLocale } from '@0disoft/typehtml/v1';
 import { createFormRequest, createFormTestClient, runFormSubmissionFixture, trackFixtureUploads, writeFormSubmissionFixture } from '@0disoft/typehtml/testing';
 import { createFormCatalog, renderFormCatalog } from '@0disoft/typehtml/catalog';
-import { defineSchemaForm, createSchemaFormHandler, type StandardSchemaV1, type SchemaFormInput } from '@0disoft/typehtml';
+import { defineSchemaForm, createSchemaFormHandler, type StandardSchemaV1, type SchemaFormInput } from '@0disoft/typehtml/v1';
 import { toHono, toAstro } from '@0disoft/typehtml/adapters/web';
 import { collectRenderedHtml, doctorToSarif, runDoctorLanguageServer } from '@0disoft/typehtml/doctor';
 const uploads = defineFormContract({ format: 'typehtml-form/2', formId: 'purchase', primaryActionId: 'submit',

@@ -138,7 +138,7 @@ For an unnarrowed union of forms, only names common to every member are safe.
 Narrow to the selected form before creating helpers to use its branch-only keys.
 
 ```ts
-import { createFormHelpers, defineForm, renderAttributes } from '@0disoft/typehtml';
+import { createFormHelpers, defineForm, renderAttributes } from '@0disoft/typehtml/v1';
 
 const subscribe = defineForm({
   id: 'newsletter.subscribe', path: '/subscribe',
@@ -349,7 +349,7 @@ and constraints at creation. Pass `form.input.schema.properties` for a flat form
 or `form.fields` for a rich form.
 
 ```ts
-import { createFormMessages, createFormState, resolveFormLocale } from '@0disoft/typehtml';
+import { createFormMessages, createFormState, resolveFormLocale } from '@0disoft/typehtml/v1';
 
 const locale = resolveFormLocale({
   supportedLocales: ['en', 'ko'], fallbackLocale: 'en',
@@ -595,7 +595,7 @@ public output schema. Existing `schemaFormManifest(form, { output })` and
 
 ```ts
 import { writeFile } from 'node:fs/promises';
-import { schemaFormWireManifest } from '@0disoft/typehtml';
+import { schemaFormWireManifest } from '@0disoft/typehtml/v1';
 import { profileForm } from './profile-form.js';
 
 await writeFile('profile.wire.json', JSON.stringify(

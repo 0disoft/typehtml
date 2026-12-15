@@ -21,10 +21,14 @@
     "hono"
   ],
   "sideEffects": false,
-  "main": "./dist/index.js",
-  "types": "./dist/index.d.ts",
+  "main": "./dist/public.js",
+  "types": "./dist/public.d.ts",
   "exports": {
     ".": {
+      "types": "./dist/public.d.ts",
+      "import": "./dist/public.js"
+    },
+    "./v1": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },

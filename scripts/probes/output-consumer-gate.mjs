@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { bindContractAction, defineContractFormView, defineFormContract } from '@0disoft/typehtml';
+import { bindContractAction, defineContractFormView, defineFormContract } from '@0disoft/typehtml/v1';
 import { collectSelectedHtml, writeRenderedCollection } from '@0disoft/typehtml/doctor';
 import { writeFormOutputConsumerEvidence } from '@0disoft/typehtml/testing';
 

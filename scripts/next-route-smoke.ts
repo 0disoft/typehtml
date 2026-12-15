@@ -47,7 +47,7 @@ async function run(label: string, command: string[], timeoutMs: number): Promise
   } finally { clearTimeout(timer); }
 }
 
-const route = `import { bindSchemaForm, createSchemaFormHandler, createTemporaryUploadStore, defineNativeFormActions, defineNativeFormView, defineWireForm, renderNativeForm } from '@0disoft/typehtml';
+const route = `import { bindSchemaForm, createSchemaFormHandler, createTemporaryUploadStore, defineNativeFormActions, defineNativeFormView, defineWireForm, renderNativeForm } from '@0disoft/typehtml/v1';
 const validator = { '~standard': { version: 1, vendor: 'fixture', validate: (value) => ({value}) } };
 const fields = { name: { type: 'string', required: true, minLength: 2 } };
 export const profileWire = defineWireForm({ id: 'profile.save', path: '/profile', fields });

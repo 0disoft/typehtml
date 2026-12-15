@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { v2 } from '@0disoft/typehtml';
+import { v2, defineForm as rootForm } from '@0disoft/typehtml';
+assert.equal(rootForm, v2.defineForm);
 import { v2 as portable } from '@0disoft/typehtml/fetch';
 import { v2 as browser } from '@0disoft/typehtml/browser';
 import { v2 as react } from '@0disoft/typehtml/adapters/react';

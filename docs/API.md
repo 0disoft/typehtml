@@ -29,7 +29,7 @@ The public core is server-side code, not a browser bundle. The separate order re
 ## `defineForm(definition)`
 
 ```ts
-import { defineForm, type InferInput, type InferOutput } from '@0disoft/typehtml';
+import { defineForm, type InferInput, type InferOutput } from '@0disoft/typehtml/v1';
 
 const form = defineForm({
   id: 'requests.create',
@@ -88,7 +88,7 @@ Body reads are bounded even without `Content-Length`. The wrapper accepts only U
 The returned function has the shape `(request: Request) => Promise<Response>`. Connect it to the form's POST route in your existing server. This complete wiring example makes the application's account and persistence dependencies explicit:
 
 ```ts
-import { createFormHandler } from '@0disoft/typehtml';
+import { createFormHandler } from '@0disoft/typehtml/v1';
 
 type Session = { subjectId: string; csrfToken: string };
 type CreatedRequest = { id: string; privateAuditNote: string };

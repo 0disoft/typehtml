@@ -51,7 +51,7 @@ Save this declaration as `profile.wire.json`.
 Run `typehtml generate --contract profile.wire.json --out-dir generated --root .`. Pass the generated `wireForm` and your validators to `bindSchemaForm`, then pass the result to `createSchemaFormHandler` with your application's hooks.
 
 ```ts
-import { bindSchemaForm } from '@0disoft/typehtml';
+import { bindSchemaForm } from '@0disoft/typehtml/v1';
 import { z } from 'zod';
 import { wireForm } from './generated/form-definition.js';
 
@@ -77,7 +77,7 @@ action ID, the type describes input accepted by any declared action. This also
 works with the `formContract` export from a generated `form-definition.ts`.
 
 ```ts
-import { bindContractAction, type DecodedContractInput } from '@0disoft/typehtml';
+import { bindContractAction, type DecodedContractInput } from '@0disoft/typehtml/v1';
 import { formContract } from './generated/form-definition.ts';
 
 type Decoded = DecodedContractInput<typeof formContract, 'save'>;
@@ -114,7 +114,7 @@ For a canonical contract with literal upload declarations, import
 when you set `inferUploads: true`.
 
 ```ts
-import { bindContractAction, defineFormContract, type DecodedContractInputWithUploads } from '@0disoft/typehtml';
+import { bindContractAction, defineFormContract, type DecodedContractInputWithUploads } from '@0disoft/typehtml/v1';
 
 const purchase = defineFormContract({
   format: 'typehtml-form/2', formId: 'purchase', primaryActionId: 'submit',
@@ -375,7 +375,7 @@ import { z } from 'zod';
 import {
   createSchemaFormHandler, defineSchemaForm,
   type SchemaFormInput, type SchemaFormOutput,
-} from '@0disoft/typehtml';
+} from '@0disoft/typehtml/v1';
 import { sessions, maySaveProfile, saveProfile } from './host.js';
 
 export const profileForm = defineSchemaForm({
@@ -447,7 +447,7 @@ Use the optional `collections` sidecar for variable-length arrays of object rows
 import {
   appendCollectionRow, createCollectionRows, createFormHelpers, defineSchemaForm,
   moveCollectionRow, removeCollectionRow,
-} from '@0disoft/typehtml';
+} from '@0disoft/typehtml/v1';
 import { z } from 'zod';
 
 const orderForm = defineSchemaForm({
@@ -499,7 +499,7 @@ Use `getFormProps(form)` with either form definition. Use `getFieldProps(flatFor
 import {
   createFormState, csrfField, escapeHtml, getFormProps, getSchemaFieldProps,
   getOptionProps, renderAttributes, renderErrorSummary, renderFieldErrors,
-} from '@0disoft/typehtml';
+} from '@0disoft/typehtml/v1';
 import { profileForm } from './profile-form.js';
 
 const state = createFormState(
@@ -697,7 +697,7 @@ The factory returns a POST route whose `onRequest` hook hijacks the reply before
 Existing synchronizer-token behavior remains the default. Origin/Referer and Fetch Metadata checks remain active; an explicitly same-site but cross-origin request is not equivalent to same-origin.
 
 ```ts
-import { createSignedCsrf, InMemoryRateLimiter, createSchemaFormHandler } from '@0disoft/typehtml';
+import { createSignedCsrf, InMemoryRateLimiter, createSchemaFormHandler } from '@0disoft/typehtml/v1';
 import { profileForm } from './profile-form.js';
 import { loadCsrfSigningKey, sessions, maySaveProfile, saveProfile } from './host.js';
 
@@ -729,7 +729,7 @@ Outside a form handler, use `consumeRateLimit(limiter, key, { signal, timeoutMs 
 Add `protocol: { requestKey: 'required' }` to either form definition when the action requires `_bc_request`. This declares the transport requirement, preserves it in generated scalar profiles, and exposes the key as `context.requestKey`. A handler cannot disable a declared key. The older-style `acceptRequestKey: true` handler option also opts in at runtime, but a definition-level declaration keeps Doctor's protocol projection aligned.
 
 ```ts
-import { createIdempotencyKey, idempotencyField } from '@0disoft/typehtml';
+import { createIdempotencyKey, idempotencyField } from '@0disoft/typehtml/v1';
 const requestKey = createIdempotencyKey();
 const hiddenHtml = idempotencyField(requestKey);
 // Render hiddenHtml once on the initial form; reuse this same key after validation failure.
@@ -741,7 +741,7 @@ const hiddenHtml = idempotencyField(requestKey);
 import {
   executeIdempotent, idempotencyDigest, InMemoryIdempotencyStore, FormHttpError,
   type FormContext,
-} from '@0disoft/typehtml';
+} from '@0disoft/typehtml/v1';
 import type { ProfileInput } from './profile-form.js';
 import { maySaveProfile, savePublicReceipt } from './host.js';
 
@@ -794,7 +794,7 @@ with `createContractFormRouter`. For example, bind a purchase action to the
 same Bun SQLite replay store on each router instance:
 
 ```ts
-import { createContractFormRouter } from '@0disoft/typehtml';
+import { createContractFormRouter } from '@0disoft/typehtml/v1';
 import { SqliteIdempotencyStore } from '@0disoft/typehtml/sqlite/idempotency';
 import { contract, purchaseForm, guards, mayPurchase, savePurchase } from './host.js';
 
@@ -840,7 +840,7 @@ callback for each action that needs one transaction. The host creates and
 migrates its business tables.
 
 ```ts
-import { createContractFormRouter } from '@0disoft/typehtml';
+import { createContractFormRouter } from '@0disoft/typehtml/v1';
 import { registerSqliteAtomicAction, SqliteIdempotencyStore } from '@0disoft/typehtml/sqlite/idempotency';
 import { contract, purchaseForm, guards } from './host.js';
 
@@ -885,7 +885,7 @@ as email or external HTTP calls.
 
 ```ts
 import { SqliteIdempotencyStore } from '@0disoft/typehtml/sqlite/idempotency';
-import { idempotencyDigest } from '@0disoft/typehtml';
+import { idempotencyDigest } from '@0disoft/typehtml/v1';
 
 const store = new SqliteIdempotencyStore('./app.sqlite');
 // The application creates/migrates profile_updates before handling requests.
@@ -921,7 +921,7 @@ The application creates/migrates both tables in this example. The generic `claim
 
 ```ts
 import { writeFile } from 'node:fs/promises';
-import { defineSchemaForm, schemaFormManifest, getSchemaFormProfile } from '@0disoft/typehtml';
+import { defineSchemaForm, schemaFormManifest, getSchemaFormProfile } from '@0disoft/typehtml/v1';
 import { z } from 'zod';
 
 const feedback = defineSchemaForm({

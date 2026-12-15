@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import React, { act } from 'react';
 import { JSDOM } from 'jsdom';
 import { writable } from 'svelte/store';
-import { SubmissionPendingError, defineSchemaForm, createFormState, renderNativeField, createSubmissionTask } from '@0disoft/typehtml';
+import { SubmissionPendingError, defineSchemaForm, createFormState, renderNativeField, createSubmissionTask } from '@0disoft/typehtml/v1';
 import { createReactSubmissionHook, toReactFieldProps } from '@0disoft/typehtml/adapters/react';
 import { connectSvelteSubmission } from '@0disoft/typehtml/adapters/svelte';
 
