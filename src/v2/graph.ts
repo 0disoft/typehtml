@@ -124,7 +124,7 @@ async function compile<const D extends Definition>(source:D,intern:(fields:Field
     if (action.fields!==undefined) keys(action.fields);
     if (action.binding !== undefined && (typeof action.binding!=='string' || !action.binding) || action.requestKey !== undefined && typeof action.requestKey !== 'boolean') throw new TypeError('invalid action');
     if (action.output !== 'opaque') validateObjectSchema(action.output,'/output');
-    if (action.from!==undefined && (!Array.isArray(action.from) || !action.from.length || action.from.some(k=>k!==null && !Object.hasOwn(definition.actions,k))))
+    if (action.from!==undefined && (!Array.isArray(action.from) || !action.from.length || action.from.some(k=>k!==null && (typeof k!=='string'||!Object.hasOwn(definition.actions,k)))))
       throw new TypeError('unknown previous step');
     if (action.input!==undefined && (action.fields || !Array.isArray(action.input) || !action.input.length || new Set(action.input).size!==action.input.length ||
         action.input.some(k=>typeof k!=='string'||!Object.hasOwn(definition.fields,k)))) throw new TypeError('invalid input projection');
