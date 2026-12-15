@@ -11,7 +11,7 @@ import { prepareMultipartLimits, type MultipartLimits } from '../form/multipart-
 import type { UploadedFile } from '../form/upload-capability.ts';
 
 export type Fields = { readonly [name: string]: Node };
-export type Collection = { readonly type: 'collection'; readonly key: string; readonly fields: Fields; readonly maxItems: number; readonly minItems?: number };
+export type Collection = { readonly type: 'collection'; readonly key: string; readonly fields: Fields; readonly maxItems: number; readonly minItems?: number; readonly maxFiles?:number; readonly maxBytes?:number; readonly rowFiles?:number; readonly rowBytes?:number };
 export type Node = FormField | Collection | ({readonly type: 'file'} & UploadField);
 export interface Action {
   readonly input?: readonly string[];
@@ -70,7 +70,9 @@ export function checkFields(fields: Fields, depth = 0, budget = {nodes:0}) {
   for (const [name, node] of Object.entries(fields)) {
     if (fieldPath(name).length !== 1) throw new TypeError('expected a field identifier');
     if (node.type === 'collection') {
-      keys(node, ['type','key','fields','minItems','maxItems']);
+      keys(node, ['type','key','fields','minItems','maxItems','rowFiles','rowBytes','maxFiles','maxBytes']);
+      for (const limit of [node.rowFiles,node.rowBytes,node.maxFiles,node.maxBytes])
+        if (limit!==undefined && (!Number.isSafeInteger(limit)||limit<0)) throw new TypeError('invalid file budget');
       const min = node.minItems ?? 0;
       if (!Number.isSafeInteger(min) || !Number.isSafeInteger(node.maxItems) || min < 0 || min > node.maxItems || node.maxItems > 100000)
         throw new TypeError('invalid collection bounds');
@@ -78,11 +80,14 @@ export function checkFields(fields: Fields, depth = 0, budget = {nodes:0}) {
       const key = node.fields[node.key];
       if (typeof node.key!=='string' || !Object.hasOwn(node.fields,node.key) || key?.type !== 'string' || key.required !== true) throw new TypeError('required string row key expected');
     } else if (node.type === 'file') {
-      if (depth) throw new TypeError('row file unsupported');
+
       const { type, ...file } = node;
       prepareUploadFields({[name]:file});
     } else prepareFields({[name]:node});
   }
+}
+export function containsFiles(fields:Fields):boolean {
+  return Object.values(fields).some(f=>f.type==='file'||f.type==='collection' && containsFiles(f.fields));
 }
 export async function defineForm<const D extends Definition>(source: D): Promise<Graph<D>> {
   const definition = decodeStrictJson(canonicalJson(source), {integerOnly:true}) as unknown as D;
@@ -104,7 +109,7 @@ export async function defineForm<const D extends Definition>(source: D): Promise
     if (action.fields) checkFields(fields);
     const limits = prepareFormLimits({maxKeyBytes:1024,maxEntries:256,...action.limits});
     const multipart = action.multipart === undefined ? undefined : prepareMultipartLimits(action.multipart);
-    if (!multipart && Object.values(fields).some(f=>f.type==='file')) throw new TypeError('file requires multipart');
+    if (!multipart && containsFiles(fields)) throw new TypeError('file requires multipart');
     const digest = await hash(['typehtml-transport/2',definition.id,id,fields,action,limits,multipart ?? null]);
     const url = action.path.replace(/\/$/,'') + '/_th/' + id + '/' + digest;
     plans[id] = {id,action,digest,fields,limits,url,...(multipart && {multipart})};

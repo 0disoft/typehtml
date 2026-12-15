@@ -10,6 +10,7 @@ import { validateStandard, type StandardSchemaV1 } from '../form/standard-schema
 import { decode, resolveField, type Issue } from './decode.ts';
 import type { Graph, Plan } from './graph.ts';
 
+import {filePolicy} from './uploads.ts';
 import {allowsStep} from './native.ts';
 import {recorded,type Receipts} from './receipt.ts';
 
@@ -52,7 +53,7 @@ export function createRouter<P extends object>(graph:Graph, hooks:Hooks<P>) {
     routes.set(url,createBoundaryRequestHandler<P>({limits,hasPath:path=>path===url,
       assertTransport: multipart ? request=>assertMultipartTransport(request,multipart):undefined},hooks,
     async ({request,principal,registerCleanup,reportError,url:target})=>{
-      const body = multipart && store ? await readMultipartForm(request,multipart,limits,policy,uploads,store,reportError):undefined;
+      const body = multipart && store ? await readMultipartForm(request,multipart,limits,policy,uploads,store,reportError,filePolicy(fields)):undefined;
       registerCleanup(body?.dispose);
       const entries = body?.entries ?? await readUrlEncodedEntries(request,limits,{},policy);
       const token = (key:string)=>entries.find(e=>e.key===key)?.value;

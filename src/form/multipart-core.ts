@@ -18,6 +18,7 @@ export interface MultipartReadResult {
 export async function readMultipartForm(request: Request, limits: MultipartLimits, text: FormReadLimits,
   policy: FormEntryPolicy, uploads: UploadFields, store: TemporaryUploadStore,
   onLateCleanupError?: (error: unknown) => void,
+  dynamicFiles?: { accepts(name:string):boolean; open(name:string):(bytes:number)=>void },
 ): Promise<MultipartReadResult> {
   assertMultipartTransport(request, limits);
   if (request.body === null) throw new WireError(400, 'MISSING_MULTIPART_BODY');
@@ -103,7 +104,7 @@ export async function readMultipartForm(request: Request, limits: MultipartLimit
       onDone: () => { complete = true; }, // Never clear an earlier error, even in the same chunk.
       onField(info, bytes) {
         allowed(info.name);
-        if (Object.hasOwn(uploads, info.name)) throw new WireError(400, 'EXPECTED_FILE');
+        if (Object.hasOwn(uploads, info.name) || dynamicFiles?.accepts(info.name)) throw new WireError(400, 'EXPECTED_FILE');
         let value: string;
         try { value = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); }
         catch (cause) { throw new WireError(400, 'INVALID_UTF8', 'INVALID_UTF8', { cause }); }
@@ -114,9 +115,10 @@ export async function readMultipartForm(request: Request, limits: MultipartLimit
       onFile(info) {
         const name = info.name;
         allowed(name);
-        if (!Object.hasOwn(uploads, name)) throw new WireError(400, 'UNEXPECTED_FILE');
+        if (!Object.hasOwn(uploads, name) && !dynamicFiles?.accepts(name)) throw new WireError(400, 'UNEXPECTED_FILE');
         const placeholder = info.filename === undefined || info.filename === '';
         if (!placeholder && ++fileCount > limits.maxFiles) throw new WireError(413, 'TOO_MANY_FILES');
+        const charge = placeholder ? undefined : dynamicFiles?.open(name);
         const selected = files.get(name) ?? [];
         if (!files.has(name)) files.set(name, selected);
         const index = selected.length;
@@ -142,6 +144,7 @@ export async function readMultipartForm(request: Request, limits: MultipartLimit
             });
             return;
           }
+          charge?.(chunk.byteLength);
           size += chunk.byteLength;
           totalFileBytes += chunk.byteLength;
           if (size > limits.maxFileBytes) throw new WireError(413, 'FILE_TOO_LARGE');

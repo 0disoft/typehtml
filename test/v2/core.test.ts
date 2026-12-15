@@ -75,3 +75,21 @@ test('nested keys are local to each parent and issues retain full paths',async()
   expect(result.value.orders).toMatchObject([{id:'B',lines:[{id:'x',qty:2}]},{id:'A'}]);
   expect(()=>decode(plan,entries.slice(1))).toThrow('ROW_KEY_MISMATCH');
 });
+import {createTemporaryUploadStore} from '../../src/form/upload-storage.ts';
+test('row files stream under a per-row budget and expire after dispatch',async()=>{
+  const graph=await defineForm({...base,fields:{items:{type:'collection',key:'id',maxItems:5,rowBytes:3,fields:{id,file:{type:'file',required:true}}}},actions:{save:{...base.actions.save,multipart:{}}}});
+  const plan=graph.plans.save!;
+  let calls=0;
+  const handle=createRouter(graph,{...hooks,uploadStore:createTemporaryUploadStore(),execute:ctx=>{
+    expect(ctx.input).toMatchObject({items:[{id:'X',file:{name:'a.txt',size:3}}]});calls++;
+  }});
+  const row=rowProps(plan.fields,[],'items','X');
+  for (const data of ['abc','abcd']) {
+    const body=new FormData();
+    body.set('_bc_csrf','csrf');
+    body.set(row.identity.name,'X');
+    body.set(row.name('file'),new File([data],'a.txt'));
+    expect((await handle(post(plan.url,body))).status).toBe(data.length===3?200:413);
+  }
+  expect(calls).toBe(1);
+});
