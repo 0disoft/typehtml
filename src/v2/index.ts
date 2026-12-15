@@ -7,3 +7,4 @@ export * from './native.ts';
 export * from './patch.ts';
 export * from './rules.ts';
 export * from './impact.ts';
+export * from './verify.ts';

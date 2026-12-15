@@ -154,3 +154,16 @@ test('impact separates input compatibility from versioned route changes',async()
   expect(report.changes.find(c=>c.node==='note')).toMatchObject({risk:'compatible',affected:[]});
   expect(report.changes.find(c=>c.node==='code')).toMatchObject({risk:'breaking',affected:['form']});
 });
+import {createCompiler,verify} from '../../src/v2/index.ts';
+test('workspace shares immutable fields and invalidates only affected declared checks',async()=>{
+  const compile=createCompiler();
+  const graph=await compile(base);
+  expect((await compile({...base,id:'other'})).plans.save!.fields).toBe(graph.plans.save!.fields);
+  const after=await compile({...base,fields:{...base.fields,note:{type:'string'}}});
+  const checks=[{id:'qty',action:'save',nodes:['qty'],source:'qty check',kind:'evidence',local:true},{id:'all',action:'save',source:'html',kind:'template'}] as const;
+  const first=await verify(graph,checks,'node',async()=>true);
+  const second=await verify(after,checks,'node',async()=>true,first.checkpoint);
+  expect(second.reused).toEqual(['qty']);
+  expect(second.executed).toEqual(['all']);
+  expect((await verify(after,checks,'bun',async()=>false,second.checkpoint)).failed).toEqual(['qty','all']);
+});

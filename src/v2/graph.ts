@@ -91,12 +91,26 @@ export function checkFields(fields: Fields, depth = 0, budget = {nodes:0}) {
 export function containsFiles(fields:Fields):boolean {
   return Object.values(fields).some(f=>f.type==='file'||f.type==='collection' && containsFiles(f.fields));
 }
-export async function defineForm<const D extends Definition>(source: D): Promise<Graph<D>> {
+export function createCompiler() {
+  const pool=new Map<string,Fields>();
+  function intern(fields:Fields) {
+    const key=canonicalJson(fields);
+    const cached=pool.get(key);
+    if (cached) return cached;
+    checkFields(fields);
+    if (pool.size>=128) pool.delete(pool.keys().next().value!);
+    pool.set(key,freeze(fields));
+    return fields;
+  }
+  return <const D extends Definition>(source:D)=>compile(source,intern);
+}
+export function defineForm<const D extends Definition>(source:D) {return createCompiler()(source);}
+async function compile<const D extends Definition>(source:D,intern:(fields:Fields)=>Fields):Promise<Graph<D>> {
   const definition = decodeStrictJson(canonicalJson(source), {integerOnly:true}) as unknown as D;
   keys(definition, ['format','id','fields','actions']);
   if (definition.format !== 'typehtml-form/3' || !keys(definition.actions).length) throw new TypeError('expected typehtml-form/3 with actions');
   validateFormAddress({id:definition.id,path:'/'});
-  checkFields(definition.fields);
+  const shared=intern(definition.fields);
   const plans: Record<string, Plan> = Object.create(null);
   for (const [id, action] of Object.entries(definition.actions)) {
     keys(action,['rules','patch','input','from','fields','path','output','limits','multipart','requestKey','binding']);
@@ -107,8 +121,7 @@ export async function defineForm<const D extends Definition>(source: D): Promise
       throw new TypeError('unknown previous step');
     if (action.input && (action.fields || !Array.isArray(action.input) || !action.input.length || new Set(action.input).size!==action.input.length ||
         action.input.some(k=>typeof k!=='string'||!Object.hasOwn(definition.fields,k)))) throw new TypeError('invalid input projection');
-    const fields:Fields = action.fields ?? (action.input ? Object.fromEntries(action.input.map(k=>[k,definition.fields[k]!])) : definition.fields);
-    if (action.fields) checkFields(fields);
+    const fields:Fields = action.fields ? intern(action.fields) : action.input ? intern(Object.fromEntries(action.input.map(k=>[k,shared[k]!]))):shared;
     if (action.rules!==undefined) for (const rule of keys(action.rules)) {
       const deps=action.rules[rule];
       if (!rule || !Array.isArray(deps) || deps.some(k=>typeof k!=='string'||!Object.hasOwn(fields,k))) throw new TypeError('invalid rule dependencies');
