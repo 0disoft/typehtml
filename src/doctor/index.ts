@@ -11,4 +11,4 @@ export * from './format.ts';
 export * from './watch.ts';
 export * from './lsp.ts';
 export {inspectWorkspace as inspectV2Workspace} from '../v2/workspace.ts';
-export {inspectHtml as inspectV2Html} from '../v2/doctor.ts';
+export {projectV2, inspectHtml as inspectV2Html} from '../v2/doctor.ts';

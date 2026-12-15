@@ -4,7 +4,7 @@ import { defineForm as scalar, type FormDefinition } from '../form/definition.ts
 import { compileWireDefinition, type WireFormDefinition } from '../form/wire-definition.ts';
 import { compileContractDefinition } from '../form/contract-definition.ts';
 import { defineForm, type Definition, type Fields, type Node } from './graph.ts';
-import { inspectHtml } from './doctor.ts';
+import { inspectHtml, projectV2 } from './doctor.ts';
 
 function convert(wire: WireFormDefinition): Fields {
   const fields: Record<string, Node> = Object.assign(Object.create(null), wire.fields);
@@ -72,6 +72,15 @@ export async function run(args: string[]) {
     if (i < 0 || !args[i + 1] || args[i + 1]!.startsWith('--')) throw new Error('expected --' + key);
     return args[i + 1]!;
   };
+  if (args[0] === 'generate') {
+    const projection = projectV2(await graphAt(option('contract')));
+    const bytes = JSON.stringify(projection, null, 2) + '\n';
+    const path = option('to');
+    if (args.includes('--check')) {
+      if (await readFile(path, 'utf8') !== bytes) throw new Error('stale contract projection');
+    } else await writeFile(path, bytes, { flag: 'wx' });
+    return { contract: projection.contract, actions: projection.actions.map(a => a.url) };
+  }
   if (args[0] === 'migrate') {
     const modes = ['check', 'plan', 'write', 'verify'].filter((m) => args.includes('--' + m));
     if (modes.length !== 1) throw new Error('select one migration mode');

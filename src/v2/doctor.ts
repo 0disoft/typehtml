@@ -60,3 +60,16 @@ export async function inspectHtml(graph: Graph, html: string) {
     coverage: 'native-controls-only',
   };
 }
+/** Serializable, data-only action projection. Recompile before trusting persisted data. */
+export function projectV2(graph: Graph) {
+  return {
+    format: 'typehtml-form-check/3',
+    contract: graph.digest,
+    formId: graph.definition.id,
+    actions: Object.values(graph.plans).map(({ id, url, action, fields, digest, limits, multipart }) => ({
+      id, url, digest, transport: 'typehtml-transport/2', fields, limits, action,
+      ...(multipart && { multipart }),
+      runtime: action.binding || action.rules ? 'not-statically-analyzed' : 'wire-only',
+    })),
+  };
+}
