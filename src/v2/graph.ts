@@ -14,6 +14,7 @@ export type Fields = { readonly [name: string]: Node };
 export type Collection = { readonly type: 'collection'; readonly key: string; readonly fields: Fields; readonly maxItems: number; readonly minItems?: number; readonly maxFiles?:number; readonly maxBytes?:number; readonly rowFiles?:number; readonly rowBytes?:number };
 export type Node = FormField | Collection | ({readonly type: 'file'} & UploadField);
 export interface Action {
+  readonly patch?:boolean;
   readonly input?: readonly string[];
   readonly from?: readonly (string|null)[];
   readonly path: string;
@@ -97,7 +98,7 @@ export async function defineForm<const D extends Definition>(source: D): Promise
   checkFields(definition.fields);
   const plans: Record<string, Plan> = Object.create(null);
   for (const [id, action] of Object.entries(definition.actions)) {
-    keys(action,['input','from','fields','path','output','limits','multipart','requestKey','binding']);
+    keys(action,['patch','input','from','fields','path','output','limits','multipart','requestKey','binding']);
     validateFormAddress({id,path:action.path});
     if (action.binding !== undefined && !action.binding || action.requestKey !== undefined && typeof action.requestKey !== 'boolean') throw new TypeError('invalid action');
     if (action.output !== 'opaque') validateObjectSchema(action.output,'/output');
@@ -109,6 +110,7 @@ export async function defineForm<const D extends Definition>(source: D): Promise
     if (action.fields) checkFields(fields);
     const limits = prepareFormLimits({maxKeyBytes:1024,maxEntries:256,...action.limits});
     const multipart = action.multipart === undefined ? undefined : prepareMultipartLimits(action.multipart);
+    if (action.patch!==undefined && (typeof action.patch!=='boolean' || action.patch && multipart)) throw new TypeError('patch requires urlencoded');
     if (!multipart && containsFiles(fields)) throw new TypeError('file requires multipart');
     const digest = await hash(['typehtml-transport/2',definition.id,id,fields,action,limits,multipart ?? null]);
     const url = action.path.replace(/\/$/,'') + '/_th/' + id + '/' + digest;

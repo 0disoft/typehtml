@@ -11,6 +11,7 @@ import { decode, resolveField, type Issue } from './decode.ts';
 import type { Graph, Plan } from './graph.ts';
 
 import {filePolicy} from './uploads.ts';
+import {applyPatch,parsePatch,type Change,type Snapshot} from './patch.ts';
 import {allowsStep} from './native.ts';
 import {recorded,type Receipts} from './receipt.ts';
 
@@ -21,10 +22,12 @@ export interface Context<P> {
   readonly request: Request;
   readonly input: unknown;
   readonly revision: string;
+  readonly changes?:readonly Change[];
   readonly requestKey?:string;
 }
 type Awaitable<T> = T | Promise<T>;
 export interface Hooks<P extends object> extends BoundaryGuards<P>, BoundaryCsrf<P> {
+  snapshot?(principal:Readonly<P>,plan:Plan,request:Request):Awaitable<Snapshot>;
   previous?(principal:Readonly<P>,request:Request):Awaitable<string|null>;
   receipts?:Receipts<P>;
   uploadStore?:TemporaryUploadStore;
@@ -39,12 +42,13 @@ export function createRouter<P extends object>(graph:Graph, hooks:Hooks<P>) {
   for (const plan of Object.values(graph.plans)) {
     const {limits,url,multipart,action,fields} = plan;
     if (action.requestKey && (!hooks.receipts || multipart && !hooks.receipts.identify)) throw new TypeError('request key requires receipts and explicit file identity for multipart');
+    if (action.patch && !hooks.snapshot) throw new TypeError('patch requires snapshot');
     if (action.from && !hooks.previous) throw new TypeError('step requires previous');
     const store = hooks.uploadStore;
     if (multipart && !store) throw new TypeError('uploadStore required');
     const validator = action.binding && hooks.validators?.[action.binding];
     if (action.binding && !validator) throw new TypeError('missing runtime binding');
-    const policy:FormEntryPolicy = {names:['_bc_csrf','_bc_revision',...(action.requestKey?['_bc_request']:[])],
+    const policy:FormEntryPolicy = {names:['_bc_csrf','_bc_revision',...(action.patch?['_bc_patch']:[]),...(action.requestKey?['_bc_request']:[])],
       dynamic(name) {
         const field = resolveField(fields,name);
         if (field) return field.node.type==='array'?'repeated':'scalar';
@@ -67,7 +71,17 @@ export function createRouter<P extends object>(graph:Graph, hooks:Hooks<P>) {
       if (action.requestKey && !isValidRequestKey(requestKey ?? '')) throw new WireError(400,'INVALID_REQUEST_KEY');
       if (action.from && !allowsStep(plan,await hooks.previous!(principal,request))) throw new FormHttpError(409,'STEP_CONFLICT');
       const revision = token('_bc_revision') ?? '';
-      const business = entries.filter(e=>!policy.names.includes(e.key));
+      let business = entries.filter(e=>!policy.names.includes(e.key));
+      const changes=action.patch?parsePatch(token('_bc_patch')??''):undefined;
+      if (action.patch) {
+        if (business.length || !Array.isArray(changes)) throw new WireError(400,'INVALID_PATCH');
+        const snapshot=await hooks.snapshot!(principal,plan,request);
+        try {business=applyPatch(plan,snapshot,revision,changes);}
+        catch (error) {
+          if (error instanceof FormHttpError || error instanceof WireError) throw error;
+          throw new WireError(400,'INVALID_PATCH');
+        }
+      }
       const {value,issues} = decode(plan,business,body?.files);
       let input:unknown = value;
       if (!issues.length && validator) {
@@ -80,7 +94,7 @@ export function createRouter<P extends object>(graph:Graph, hooks:Hooks<P>) {
       const headers = {'Content-Type':MEDIA,'Cache-Control':'no-store','Vary':'Accept'};
       if (issues.length) return json ? Response.json({...envelope,status:'invalid',issues},{status:422,headers}) :
         new Response(hooks.invalid?.(issues,plan) ?? 'Invalid form',{status:422,headers:{...headers,'Content-Type':'text/html; charset=utf-8'}});
-      const ctx = Object.freeze({request,principal,input,requestKey,plan,revision});
+      const ctx = Object.freeze({request,principal,input,requestKey,plan,revision,changes});
       if (await hooks.authorize(ctx)!==true) throw new FormHttpError(404,'NOT_FOUND');
       request.signal.throwIfAborted();
       const run=async()=>{

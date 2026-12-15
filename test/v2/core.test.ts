@@ -93,3 +93,21 @@ test('row files stream under a per-row budget and expire after dispatch',async()
   }
   expect(calls).toBe(1);
 });
+import {applyPatch,mergeEdits} from '../../src/v2/index.ts';
+test('patch operations keep nested identity, reject stale submissions and preserve new local edits',async()=>{
+  const graph=await defineForm({...base,fields:nested,actions:{save:{...base.actions.save,patch:true}}});
+  const plan=graph.plans.save!;
+  const a=rowProps(plan.fields,[],'orders','a');
+  const state={revision:'1',entries:[{key:a.identity.name,value:'a'}]};
+  const result=applyPatch(plan,state,'1',[{op:'insert',name:'orders',row:'b',values:{}},{op:'move',name:'orders',row:'b',before:'a'}]);
+  expect(result.map(e=>e.value)).toEqual(['b','a']);
+  expect(applyPatch(plan,{...state,entries:result},'1',[{op:'remove',name:'orders',row:'b'}])).toEqual(state.entries);
+  const snap=(value:string)=>({revision:'r',entries:[{key:'qty',value}]});
+  expect(mergeEdits(snap('1'),snap('2'),snap('3'))).toMatchObject({entries:snap('2').entries,conflicts:['qty']});
+  const simple=await defineForm({...base,actions:{save:{...base.actions.save,patch:true}}});
+  const handler=createRouter(simple,{...hooks,snapshot:()=>snap('1'),execute:ctx=>{expect(ctx.input).toEqual({qty:4});}});
+  for (const revision of ['s','r']) {
+    const body=new URLSearchParams({_bc_csrf:'csrf',_bc_revision:revision,_bc_patch:JSON.stringify([{op:'set',name:'qty',values:['4']}])});
+    expect((await handler(post(simple.plans.save!.url,body))).status).toBe(revision==='s'?409:200);
+  }
+});

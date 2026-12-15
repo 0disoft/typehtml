@@ -1,0 +1,107 @@
+import { decodeStrictJson } from '../contract/strict-json-data.ts';
+import { WireError,type FormEntry } from '../runtime/wire.ts';
+import { FormHttpError } from '../form/boundary.ts';
+import {resolveField} from './decode.ts';
+import {keys,freeze,type Plan} from './graph.ts';
+import {encodeRowKey,decodeRowKey} from '../form/row-address.ts';
+
+export interface Snapshot { readonly revision:string; readonly entries:readonly FormEntry[] }
+export type Change =
+  | {op:'set'; name:string; values:readonly string[]}
+  | {op:'unset'; name:string}
+  | {op:'insert'; name:string; row:string; values:Readonly<Record<string,readonly string[]>>; before?:string}
+  | {op:'move'; name:string; row:string; before?:string}
+  | {op:'remove'; name:string; row:string};
+
+function conflict():never {throw new FormHttpError(409,'REVISION_CONFLICT');}
+function invalid():never {throw new WireError(400,'INVALID_PATCH');}
+function collection(plan:Plan,name:string) {
+  let fields=plan.fields;
+  const parts=name.split('.');
+  const last=parts.pop()!;
+  for (const item of parts) {
+    const match=/^(\w+)\{([^{}]+)\}$/.exec(item);
+    if (!match || !decodeRowKey(match[2]!)) return;
+    const child=fields[match[1]!];
+    if (child?.type!=='collection') return;
+    fields=child.fields;
+  }
+  const node=fields[last];
+  return node?.type==='collection'?node:undefined;
+}
+export function applyPatch(plan:Plan,base:Snapshot,revision:string,changes:readonly Change[]) {
+  if (!revision || base.revision!==revision) conflict();
+  if (!Array.isArray(changes)|| !changes.length || changes.length>256) invalid();
+  let entries=[...base.entries];
+  function values(key:string,list:readonly string[]) {
+    const field=resolveField(plan.fields,key);
+    if (!field || !Array.isArray(list) || !list.length || (list.length>1 && field.node.type!=='array')) invalid();
+    return list.map(value=>{
+      if (typeof value!=='string'||value.includes('\0')||new TextEncoder().encode(value).length>plan.limits.maxValueBytes) invalid();
+      return {key,value};
+    });
+  }
+  for (const change of changes) {
+    const {op,name}=change;
+    if (typeof name!=='string') invalid();
+    if (op==='set'||op==='unset') {
+      keys(change,op==='set'?['op','name','values']:['op','name']);
+      if (!resolveField(plan.fields,name)) invalid();
+      const index=entries.findIndex(e=>e.key===name);
+      entries=entries.filter(e=>e.key!==name);
+      if (op==='set') entries.splice(index<0?entries.length:index,0,...values(name,change.values));
+    } else {
+      if (op!=='insert' && op!=='move' && op!=='remove') invalid();
+      keys(change,['op','name','row',...(op==='insert'?['values']:[]),...(op!=='remove'?['before']:[])]);
+      const group=collection(plan,name);
+      if (!group) invalid();
+      const prefix=name+'{'+encodeRowKey(change.row)+'}.';
+      let selected=entries.filter(e=>e.key.startsWith(prefix));
+      if (op==='insert') {
+        if (selected.length) conflict();
+        selected=[{key:prefix+group.key,value:change.row}];
+        for (const k of keys(change.values)) {
+          if (k===group.key || !Object.hasOwn(group.fields,k)) invalid();
+          selected.push(...values(prefix+k,change.values[k]!));
+        }
+      } else {
+        if (!selected.length) conflict();
+        entries=entries.filter(e=>!e.key.startsWith(prefix));
+      }
+      if (op!=='remove') {
+        const before=change.before===undefined?undefined:name+'{'+encodeRowKey(change.before)+'}.';
+        const index=before===undefined?entries.length:entries.findIndex(e=>e.key.startsWith(before));
+        if (index<0) conflict();
+        entries.splice(index,0,...selected);
+      }
+    }
+    if (entries.length>plan.limits.maxEntries) invalid();
+  }
+  return entries;
+}
+export function parsePatch(text:string):readonly Change[] {
+  try {return freeze(decodeStrictJson(text,{integerOnly:true}) as unknown as Change[]);}
+  catch {return invalid();}
+}
+export function mergeEdits(submitted:Snapshot,current:Snapshot,server:Snapshot) {
+  if (submitted.revision!==current.revision) conflict();
+  const map=(s:Snapshot)=>{
+    const values=new Map<string,string[]>();
+    for (const {key,value} of s.entries) {
+      if (!values.has(key)) values.set(key,[]);
+      values.get(key)!.push(value);
+    }
+    return values;
+  };
+  const [a,b,c]=[map(submitted),map(current),map(server)] as const;
+  const conflicts:string[]=[];
+  const entries:FormEntry[]=[];
+  const same=(x:unknown,y:unknown)=>JSON.stringify(x)===JSON.stringify(y);
+  const order=same([...a.keys()],[...b.keys()])?[...c.keys(),...b.keys()]:[...b.keys(),...c.keys()];
+  for (const key of new Set(order)) {
+    const edited=!same(a.get(key),b.get(key));
+    if (edited && !same(a.get(key),c.get(key)) && !same(b.get(key),c.get(key))) conflicts.push(key);
+    for (const value of (edited?b:c).get(key) ?? []) entries.push({key,value});
+  }
+  return {entries,revision:server.revision,conflicts};
+}
