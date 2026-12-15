@@ -7,7 +7,7 @@ import type { TemporaryUploadStore } from '../form/upload-capability.ts';
 import { validateOutputObject } from '../runtime/output.ts';
 import { isValidRequestKey } from '../form/request-key.ts';
 import { validateStandard, type StandardSchemaV1 } from '../form/standard-schema.ts';
-import { decode, resolveField, type Issue } from './decode.ts';
+import { decode, issueAddress, resolveField, type Issue } from './decode.ts';
 import type { Graph, Plan } from './graph.ts';
 
 import {filePolicy} from './uploads.ts';
@@ -92,7 +92,10 @@ export function createRouter<P extends object>(graph:Graph, hooks:Hooks<P>) {
       let input:unknown = value;
       if (!issues.length && validator) {
         const result = await validateStandard(validator,value,{signal:request.signal,cloneInput:cloneUploadInput});
-        if (result.issues) issues.push({address:[],code:'INVALID_INPUT'});
+        if (result.issues) {
+          for (const issue of result.issues) issues.push({address:issueAddress(fields,value,issue.path),code:'INVALID_INPUT'});
+          if (!issues.length) issues.push({address:[],code:'INVALID_INPUT'});
+        }
         else input=result.value;
       }
       if (!issues.length) issues.push(...await evaluate(input,request.signal,validated && !validator?changes:undefined));
@@ -116,4 +119,11 @@ export function createRouter<P extends object>(graph:Graph, hooks:Hooks<P>) {
     }));
   }
   return async (request:Request) => routes.get(new URL(request.url).pathname)?.(request) ?? new Response(null,{status:404});
+}
+/** Narrow inside a router callback only after checking the exact compiled plan. */
+export function actionInput<D extends import('./graph.ts').Definition,K extends Extract<keyof D['actions'],string>>(
+  graph:Graph<D>, action:K, ctx:Context<unknown>,
+):import('./graph.ts').ActionInput<D,K> {
+  if (ctx.plan!==graph.plans[action]) throw new TypeError('unexpected action');
+  return ctx.input as import('./graph.ts').ActionInput<D,K>;
 }

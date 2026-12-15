@@ -4,7 +4,7 @@ export function formProps(plan:Plan) {
 }
 export function submitterProps(plan:Plan) {
   const props=formProps(plan);
-  return {type:'submit',formaction:props.action,formmethod:props.method,formenctype:props.enctype} as const;
+  return {type:'submit',formaction:props.action,formmethod:props.method,formenctype:props.enctype,...(plan.action.formNoValidate && {formnovalidate:true})} as const;
 }
 export function allowsStep(plan:Plan,previous:string|null) {
   return !plan.action.from || plan.action.from.includes(previous);

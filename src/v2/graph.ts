@@ -15,6 +15,8 @@ export type Collection = { readonly type: 'collection'; readonly key: string; re
 export type Node = FormField | Collection | ({readonly type: 'file'} & UploadField);
 export interface Action {
   readonly rules?:Readonly<Record<string,readonly string[]>>;
+  readonly label?:string;
+  readonly formNoValidate?:boolean;
   readonly patch?:boolean;
   readonly input?: readonly string[];
   readonly from?: readonly (string|null)[];
@@ -113,13 +115,18 @@ async function compile<const D extends Definition>(source:D,intern:(fields:Field
   const shared=intern(definition.fields);
   const plans: Record<string, Plan> = Object.create(null);
   for (const [id, action] of Object.entries(definition.actions)) {
-    keys(action,['rules','patch','input','from','fields','path','output','limits','multipart','requestKey','binding']);
+    keys(action,['label','formNoValidate','rules','patch','input','from','fields','path','output','limits','multipart','requestKey','binding']);
+    if (['__proto__','constructor','prototype'].includes(id)) throw new TypeError('reserved action');
     validateFormAddress({id,path:action.path});
-    if (action.binding !== undefined && !action.binding || action.requestKey !== undefined && typeof action.requestKey !== 'boolean') throw new TypeError('invalid action');
+    if (action.label!==undefined && (typeof action.label!=='string'||!action.label.trim()) ||
+        action.formNoValidate!==undefined && typeof action.formNoValidate!=='boolean') throw new TypeError('invalid submitter');
+    if (action.limits!==undefined) keys(action.limits);
+    if (action.fields!==undefined) keys(action.fields);
+    if (action.binding !== undefined && (typeof action.binding!=='string' || !action.binding) || action.requestKey !== undefined && typeof action.requestKey !== 'boolean') throw new TypeError('invalid action');
     if (action.output !== 'opaque') validateObjectSchema(action.output,'/output');
-    if (action.from && (!Array.isArray(action.from) || !action.from.length || action.from.some(k=>k!==null && !Object.hasOwn(definition.actions,k))))
+    if (action.from!==undefined && (!Array.isArray(action.from) || !action.from.length || action.from.some(k=>k!==null && !Object.hasOwn(definition.actions,k))))
       throw new TypeError('unknown previous step');
-    if (action.input && (action.fields || !Array.isArray(action.input) || !action.input.length || new Set(action.input).size!==action.input.length ||
+    if (action.input!==undefined && (action.fields || !Array.isArray(action.input) || !action.input.length || new Set(action.input).size!==action.input.length ||
         action.input.some(k=>typeof k!=='string'||!Object.hasOwn(definition.fields,k)))) throw new TypeError('invalid input projection');
     const fields:Fields = action.fields ? intern(action.fields) : action.input ? intern(Object.fromEntries(action.input.map(k=>[k,shared[k]!]))):shared;
     if (action.rules!==undefined) for (const rule of keys(action.rules)) {
@@ -130,9 +137,14 @@ async function compile<const D extends Definition>(source:D,intern:(fields:Field
     const multipart = action.multipart === undefined ? undefined : prepareMultipartLimits(action.multipart);
     if (action.patch!==undefined && (typeof action.patch!=='boolean' || action.patch && multipart)) throw new TypeError('patch requires urlencoded');
     if (!multipart && containsFiles(fields)) throw new TypeError('file requires multipart');
-    const digest = await hash(['typehtml-transport/2',definition.id,id,fields,action,limits,multipart ?? null]);
+    const {label,...behavior}=action;
+    const digest = await hash(['typehtml-transport/2',definition.id,id,fields,behavior,limits,multipart ?? null]);
     const url = action.path.replace(/\/$/,'') + '/_th/' + id + '/' + digest;
     plans[id] = {id,action,digest,fields,limits,url,...(multipart && {multipart})};
   }
   return freeze({format:'typehtml-compiled-form/1',definition,plans,digest:await hash(definition)});
 }
+type Project<F extends Fields,A extends Action> = A extends {fields:infer T extends Fields}?T:
+  A extends {input:readonly (infer K)[]}?Pick<F,Extract<K,keyof F>>:F;
+export type ActionInput<D extends Definition,K extends keyof D['actions']> =
+  D['actions'][K] extends {binding:string}?unknown:Input<Project<D['fields'],D['actions'][K]>>;

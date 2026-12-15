@@ -97,9 +97,19 @@ export function mergeEdits(submitted:Snapshot,current:Snapshot,server:Snapshot) 
   const conflicts:string[]=[];
   const entries:FormEntry[]=[];
   const same=(x:unknown,y:unknown)=>JSON.stringify(x)===JSON.stringify(y);
+  // A remote row deletion must not strand locally edited members without their identity.
+  const preserved=new Set<string>();
+  for (const [name,values] of b) {
+    if (same(values,a.get(name))) continue;
+    for (const match of name.matchAll(/\}\./g)) {
+      const prefix=name.slice(0,match.index+2);
+      if ([...a.keys()].some(k=>k.startsWith(prefix)) && ![...c.keys()].some(k=>k.startsWith(prefix))) preserved.add(prefix);
+    }
+  }
+  for (const prefix of preserved) conflicts.push(prefix.slice(0,-1));
   const order=same([...a.keys()],[...b.keys()])?[...c.keys(),...b.keys()]:[...b.keys(),...c.keys()];
   for (const key of new Set(order)) {
-    const edited=!same(a.get(key),b.get(key));
+    const edited=!same(a.get(key),b.get(key)) || [...preserved].some(prefix=>key.startsWith(prefix));
     if (edited && !same(a.get(key),c.get(key)) && !same(b.get(key),c.get(key))) conflicts.push(key);
     for (const value of (edited?b:c).get(key) ?? []) entries.push({key,value});
   }

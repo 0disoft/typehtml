@@ -21,7 +21,10 @@ export function resolveField(fields: Fields, name: string) {
       if (!row) return;
       address.push({row});
       fields = node.fields;
-    } else fields = {};
+    } else {
+      if (match[2]!==undefined) return;
+      fields = {};
+    }
   }
   if (node && node.type !== 'collection') return {node,address};
 }
@@ -84,4 +87,26 @@ export function decode(plan:Plan, entries:readonly FormEntry[], files:ReadonlyMa
     return Object.freeze(Object.assign(out,validation.ok?validation.value:{},uploaded.value));
   }
   return {value:visit(plan.fields,root,[]),issues};
+}
+/** Map a Standard Schema path in the decoded input back to the submitted row key. */
+export function issueAddress(fields:Fields, input:Record<string,unknown>, path?:readonly (PropertyKey|{key:PropertyKey})[]):Address {
+  const address:Array<Address[number]>=[];
+  const parts=path?.map(p=>typeof p==='object'?p.key:p) ?? [];
+  for (let i=0;i<parts.length;i++) {
+    const field=parts[i];
+    if (typeof field!=='string' || !Object.hasOwn(fields,field)) return [];
+    const node=fields[field]!;
+    address.push({field});
+    if (node.type==='collection' && i+1<parts.length) {
+      const index=parts[++i];
+      const rows=input[field];
+      if (!Array.isArray(rows)||typeof index!=='number'||!Number.isInteger(index)) return [];
+      const row=rows[index];
+      if (typeof row?.[node.key]!=='string') return [];
+      address.push({row:row[node.key]});
+      input=row;
+      fields=node.fields;
+    } else if (i+1<parts.length) return node.type==='array'?address:[];
+  }
+  return address;
 }

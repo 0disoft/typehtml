@@ -28,7 +28,7 @@ export async function migrate(source:unknown) {
   const {definition,actions}=compileContractDefinition(source);
   return defineForm({format:'typehtml-form/3',id:definition.formId,fields:convert(actions.find(a=>a.actionId===definition.primaryActionId)!.wire.definition),
     actions:Object.fromEntries(actions.map(({actionId,wire:{definition:w},declaration})=>[actionId,{
-      fields:convert(w),output:declaration.output,path:w.path,limits:w.limits,requestKey:!!w.protocol,...(w.multipart && {multipart:w.multipart}),
+      fields:convert(w),label:declaration.label,...(declaration.formNoValidate!==undefined && {formNoValidate:declaration.formNoValidate}),output:declaration.output,path:w.path,limits:w.limits,requestKey:!!w.protocol,...(w.multipart && {multipart:w.multipart}),
     }]))});
 }
 export async function load(path:string) {return decodeStrictJson(await readFile(path),{integerOnly:true});}

@@ -199,3 +199,29 @@ test('verify/6 reuses offline node evidence independently of changed scenario ex
   const second=await inspectWorkspace(config,'test',first.checkpoints);
   expect(second.projects[0]).toMatchObject({reused:['qty'],failed:['invalid']});
 });
+import {actionInput,issueAddress,resolveField} from '../../src/v2/index.ts';
+test('scalar aliases are rejected and external validation paths map back to nested keys',async()=>{
+  expect(resolveField(base.fields,'qty{QQ}')).toBeUndefined();
+  const address=issueAddress(nested,{orders:[{id:'B',lines:[{id:'C'}]}]},['orders',0,'lines',{key:0},'qty']);
+  expect(address).toEqual([{field:'orders'},{row:'B'},{field:'lines'},{row:'C'},{field:'qty'}]);
+  const graph=await defineForm(base);
+  const handler=createRouter(graph,{...hooks,execute:ctx=>{
+    const quantity:number=actionInput(graph,'save',ctx).qty;
+    expect(quantity).toBe(3);
+  }});
+  expect((await handler(post(graph.plans.save!.url,new URLSearchParams('_bc_csrf=csrf&qty=3')))).status).toBe(200);
+});
+test('an edited row survives a server deletion as a conflict including its key',()=>{
+  const entries=[{key:'items{QQ}.id',value:'A'},{key:'items{QQ}.name',value:'x'}];
+  const edited=[entries[0]!,{...entries[1]!,value:'y'}];
+  const result=mergeEdits({revision:'1',entries},{revision:'1',entries:edited},{revision:'2',entries:[]});
+  expect(result.conflicts).toContain('items{QQ}');
+  expect(result.entries).toEqual(edited);
+});
+test('migration keeps native submitter options and prevents scalar protocol aliases',async()=>{
+  const migrated=await migrate({format:'typehtml-form/2',formId:'f',primaryActionId:'publish',fields:{name:{type:'string'}},
+    actions:{draft:{label:'Draft',formNoValidate:true,path:'/p',output:'opaque'},publish:{label:'Save',path:'/p',output:'opaque'}}});
+  expect(migrated.plans.draft!.action.formNoValidate).toBe(true);
+  expect(migrated.plans.publish!.action.label).toBe('Save');
+  await expect(defineForm({...base,actions:{constructor:base.actions.save}})).rejects.toThrow();
+});
