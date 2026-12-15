@@ -20,6 +20,7 @@ Usage:
   typehtml generate --form <file> --out-dir <directory> [--root <directory>] [--with-fetch] [--check]
   typehtml generate --contract <file> --out-dir <directory> [--root <directory>] [--with-fetch] [--check]
   typehtml migrate v2 --from <file> (--check|--plan|--write|--verify) [--to <file>]
+  typehtml verify v2 --config <file> --environment <id> [--previous <file>] [--checkpoint <new-file>]
   typehtml verify release --baseline <file> --candidate <file> [--evidence <file>] [--enforce]
   typehtml contract impact --from <file> --to <file> [--consumers <file>]
   typehtml doctor v2 --contract <file> --html <file>
@@ -50,7 +51,7 @@ async function main(): Promise<void> {
     process.stdout.write(`${VERSION}\n`);
     return;
   }
-  if ((['migrate','doctor'].includes(args[0]!) && args[1]==='v2') || (args[0]==='contract' && args[1]==='impact') || (args[0]==='verify' && args[1]==='release')) {
+  if ((['migrate','doctor','verify'].includes(args[0]!) && args[1]==='v2') || (args[0]==='contract' && args[1]==='impact') || (args[0]==='verify' && args[1]==='release')) {
     try { console.log(JSON.stringify(await (await import('./v2/cli.ts')).run(args),null,2)); }
     catch(error) { console.error(String(error)); process.exitCode=2; }
     return;

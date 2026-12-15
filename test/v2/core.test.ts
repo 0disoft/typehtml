@@ -187,3 +187,15 @@ test('browser rejects an unrelated response and translates stable issue addresse
   expect(result.status==='invalid' && browser.controlName(result.issues[0]!.address)).toBe('qty');
   await expect(browser.submit({...target,digest:'other'},new URLSearchParams('_bc_csrf=csrf&qty=1'),{origin:'https://a.test',send})).rejects.toThrow('stale');
 });
+import {inspectWorkspace} from '../../src/v2/workspace.ts';
+test('verify/6 reuses offline node evidence independently of changed scenario expectations',async()=>{
+  const config={format:'typehtml-verify/6',projects:[{id:'a',definition:base,checks:[
+    {kind:'evidence',id:'qty',node:'qty',action:'save',expected:base.fields.qty},
+    {kind:'scenario',id:'invalid',action:'save',entries:[],issues:['REQUIRED']},
+  ]}]} satisfies import('../../src/v2/workspace.ts').Workspace;
+  const first=await inspectWorkspace(config,'test');
+  expect(first.passed).toBe(true);
+  config.projects[0]!.checks[1]!.issues=[];
+  const second=await inspectWorkspace(config,'test',first.checkpoints);
+  expect(second.projects[0]).toMatchObject({reused:['qty'],failed:['invalid']});
+});

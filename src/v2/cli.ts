@@ -47,6 +47,16 @@ export async function run(args:string[]) {
     if (modes[0]==='verify' && (await graphAt(option('to'))).digest!==graph.digest) throw new Error('migration mismatch');
     return {digest:graph.digest,actions:Object.values(graph.plans).map(p=>p.url),manual:['HTML targets and row keys','runtime bindings','receipts and evidence'],...(modes[0]==='plan' && {definition:graph.definition})};
   }
+  if (args[1]==='v2' && args[0]==='verify') {
+    const {inspectWorkspace}=await import('./workspace.ts');
+    const previous=args.includes('--previous')?await load(option('previous')):{};
+    const report=await inspectWorkspace(await load(option('config')) as unknown as import('./workspace.ts').Workspace,
+      [process.version,process.versions.bun ?? 'node',process.platform,process.arch,option('environment')].join('/'),
+      previous as unknown as Record<string,import('./verify.ts').Checkpoint>);
+    if (args.includes('--checkpoint')) await writeFile(option('checkpoint'),JSON.stringify(report.checkpoints)+'\n',{flag:'wx'});
+    if (!report.passed) process.exitCode=2;
+    return report;
+  }
   if (args[0]==='verify') {
     const {release}=await import('./release.ts');
     const observations=args.includes('--evidence')?await load(option('evidence')):[];
