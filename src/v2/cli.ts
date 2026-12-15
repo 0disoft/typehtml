@@ -42,7 +42,9 @@ export async function run(args:string[]) {
   if (args[0]==='migrate') {
     const modes=['check','plan','write','verify'].filter(m=>args.includes('--'+m));
     if (modes.length!==1) throw new Error('select one migration mode');
-    const graph=await migrate(await load(option('from')));
+    const source=option('from');
+    const graph=await migrate(args.includes('--typescript')?
+      (await import('./typescript-migration.ts')).extractDeclaration(await readFile(source,'utf8')):await load(source));
     if (modes[0]==='write') await writeFile(option('to'),JSON.stringify(graph.definition,null,2)+'\n',{flag:'wx'});
     if (modes[0]==='verify' && (await graphAt(option('to'))).digest!==graph.digest) throw new Error('migration mismatch');
     return {digest:graph.digest,actions:Object.values(graph.plans).map(p=>p.url),manual:['HTML targets and row keys','runtime bindings','receipts and evidence'],...(modes[0]==='plan' && {definition:graph.definition})};

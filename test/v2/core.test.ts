@@ -225,3 +225,9 @@ test('migration keeps native submitter options and prevents scalar protocol alia
   expect(migrated.plans.publish!.action.label).toBe('Save');
   await expect(defineForm({...base,actions:{constructor:base.actions.save}})).rejects.toThrow();
 });
+import {extractDeclaration} from '../../src/v2/typescript-migration.ts';
+test('static TypeScript conversion accepts literal data without evaluating module code',async()=>{
+  const graph=await migrate(extractDeclaration("export const f=defineWireForm({id:'p',path:'/p',fields:{qty:{type:'integer',minimum:-1}}} as const);"));
+  expect(graph.plans.submit!.fields.qty).toMatchObject({minimum:-1});
+  expect(()=>extractDeclaration("const f=defineWireForm({...other});")).toThrow('manual migration');
+});
