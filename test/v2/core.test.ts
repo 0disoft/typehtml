@@ -350,7 +350,26 @@ test('browser rejects an unrelated response and translates stable issue addresse
     }),
   ).rejects.toThrow('stale');
 });
-import { inspectWorkspace } from '../../src/v2/workspace.ts';
+import { inspectWorkspace, type Workspace } from '../../src/v2/workspace.ts';
+test('reset and ordinary buttons neither satisfy required fields nor supply unknown inputs', async () => {
+  const graph = await defineForm(base);
+  const form = (controls: string) =>
+    '<form method="post" action="' + graph.plans.save!.url + '"><input name="_bc_csrf">' + controls + '</form>';
+  const workspace = (html: string): Workspace => ({
+    format: 'typehtml-verify/6',
+    projects: [{ id: 'p', definition: base, checks: [{ id: 't', action: 'save', kind: 'template', html }] }],
+  });
+  for (const type of ['button', 'reset']) {
+    for (const tag of ['input', 'button']) {
+      const control = '<' + tag + ' type="' + type + '" name="qty">' + (tag === 'button' ? '</button>' : '');
+      const html = form(control);
+      expect((await inspectHtml(graph, html)).problems).toContain('MISSING:qty');
+      expect((await inspectWorkspace(workspace(html), 'test')).passed).toBe(false);
+      const valid = form('<input name="qty">' + control.replace('qty', 'unused'));
+      expect((await inspectWorkspace(workspace(valid), 'test')).passed).toBe(true);
+    }
+  }
+});
 test('verify/6 reuses offline node evidence independently of changed scenario expectations', async () => {
   const config = {
     format: 'typehtml-verify/6',

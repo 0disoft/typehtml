@@ -35,7 +35,8 @@ export async function inspectHtml(graph: Graph, html: string) {
       const counts = new Map<string, number>();
       const supplied = new Set<string>();
       for (const c of form.controls) {
-        if (c.disabled || !c.name || (['submit', 'image'].includes(c.type) && c !== submitter)) continue;
+        if (c.disabled || !c.name || c.type === 'button' || c.type === 'reset') continue;
+        if (['submit', 'image'].includes(c.type) && c !== submitter) continue;
         supplied.add(c.name);
         if (
           [

@@ -45,7 +45,10 @@ export async function inspectWorkspace(
         id: f.id,
         action: f.action,
         kind: f.kind === 'request' ? ('scenario' as const) : f.kind,
-        source: f.kind === 'request' && missingBindings(graph, bindings, f.action).length ? '' : await hash(f),
+        source:
+          f.kind === 'request' && missingBindings(graph, bindings, f.action).length
+            ? ''
+            : await hash(f.kind === 'template' ? ['native-controls/2', f] : f),
         ...(f.kind === 'evidence' && { nodes: [f.node], local: true }),
       })),
     );
