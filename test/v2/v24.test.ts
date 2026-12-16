@@ -44,6 +44,30 @@ test('row deltas round trip and delete/edit conflicts require resolution', async
   expect(done.preview).toEqual(state('bc', '3', '2'));
 });
 
+test('order choices include rows inserted by both sides and survive patch application', async () => {
+  const plan = await rowsPlan();
+  const state = (ids: string, revision: string) => ({
+    revision,
+    entries: [...ids].flatMap((id) => {
+      const row = rowProps(plan.fields, [], 'items', id);
+      return [{ key: row.identity.name, value: id }, { key: row.name('qty'), value: '1' }];
+    }),
+  });
+  for (const [before, left, right] of [['abc', 'bxac', 'cxba'], ['ab', 'xab', 'abx']] as const) {
+    const base = state(before, '1'), local = state(left, '1'), remote = state(right, '2');
+    expect(reconcileSnapshots(plan, base, local, remote)).toMatchObject({
+      kind: 'conflict', conflicts: ['items#order'],
+    });
+    const chosen = reconcileSnapshots(plan, base, local, remote, { 'items#order': 'local' });
+    if (chosen.kind !== 'resolved' || chosen.patch.kind !== 'patch') throw Error('missing local patch');
+    expect(chosen.preview).toEqual(state(left, '2'));
+    expect(applyPatch(plan, remote, '2', chosen.patch.changes)).toEqual(local.entries);
+    expect(reconcileSnapshots(plan, base, local, remote, { 'items#order': 'remote' })).toMatchObject({
+      kind: 'resolved', preview: remote, patch: { kind: 'unchanged' },
+    });
+  }
+});
+
 test('unsetting the first interleaved member preserves row order without a move', async () => {
   const graph = await defineForm({
     ...base,

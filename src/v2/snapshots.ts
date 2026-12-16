@@ -162,14 +162,13 @@ export function reconcileSnapshots(
         y = b.rows.get(k) ?? new Map<string, Group>(),
         z = c.rows.get(k) ?? new Map<string, Group>();
       const original = [...x.keys()].filter((id) => y.has(id) && z.has(id));
-      const retained = new Set(original);
       const left = [...y.keys()],
         right = [...z.keys()];
       const order = choose(
         key + '#order',
         original,
-        left.filter((id) => retained.has(id)),
-        right.filter((id) => retained.has(id)),
+        left.filter((id) => z.has(id)),
+        right.filter((id) => y.has(id)),
       );
       for (const sequence of [right, left]) {
         let at = 0;
