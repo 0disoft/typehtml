@@ -216,6 +216,27 @@ test('disposable store conformance and read-only SQLite metadata inspection', as
 
 import { directionalImpact } from '../../src/v2/index.ts';
 import { discoverConsumers } from '../../src/v2/workspace.ts';
+test('route impact includes a removed endpoint and its restoration without touching unchanged actions', async () => {
+  const original = await defineForm({
+    ...base,
+    actions: { ...base.actions, archive: { ...base.actions.save, path: '/archive' } },
+  });
+  const reduced = await defineForm(base);
+  const consumers = [
+    { id: 'archive-button', action: 'archive', kind: 'template' },
+    { id: 'save-button', action: 'save', kind: 'template' },
+  ] as const;
+  const removal = directionalImpact(original, reduced, consumers);
+  const restoration = directionalImpact(reduced, original, consumers);
+  for (const report of [removal, restoration]) {
+    expect(report.routes).toEqual(['archive']);
+    expect(report.affectedRoutes).toEqual(['archive-button']);
+  }
+  expect(removal.directions[0]?.forward).toBe('breaking');
+  expect(restoration.directions[0]?.rollback).toBe('breaking');
+  expect(directionalImpact(original, original, consumers).routes).toEqual([]);
+});
+
 test('input widening is directional and consumer links remain independent from digest routes', async () => {
   const after = await defineForm({ ...base, fields: { qty: { ...base.fields.qty, minimum: 0 } } });
   const consumers = discoverConsumers(

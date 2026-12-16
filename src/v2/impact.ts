@@ -43,6 +43,7 @@ export function impact(before: Graph, after: Graph, consumers: readonly Consumer
         .map((c) => c.id);
       changes.push({ action: id, node, reason, risk, affected });
     }
+    if (old?.url !== next?.url) routes.push(id);
     if (!old || !next) {
       report('@action', old ? 'removed' : 'added', old ? 'breaking' : 'compatible');
       continue;
@@ -50,7 +51,6 @@ export function impact(before: Graph, after: Graph, consumers: readonly Consumer
     if (old.action.label !== next.action.label) report('@label', 'presentation', 'compatible');
     if (old.action.formNoValidate !== next.action.formNoValidate)
       report('@formNoValidate', 'browser-validation', 'conditional');
-    if (old.url !== next.url) routes.push(id);
     if (before.definition.id !== after.definition.id) report('@form', 'identity', 'breaking');
     const a = nodes(old.fields),
       b = nodes(next.fields);
