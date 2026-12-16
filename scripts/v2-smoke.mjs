@@ -61,6 +61,32 @@ draft:{authorize:()=>true,execute:ctx=>ctx.input.normalized.trim(),success:()=>(
     actions: { save: { path: '/save', output: 'opaque' } },
   };
   await write('form.json', def);
+  const manifestArgs = ['manifest', 'v2', '--contract', 'form.json', '--build', 'web1'];
+  const manifest = JSON.parse(cli(...manifestArgs, '--to', 'manifest.json'));
+  assert.equal(JSON.parse(cli(...manifestArgs, '--inventory', 'manifest.json', '--enforce')).matches, true);
+  await write('partial.json', {build: 'web1', routes: []});
+  run('node', ['node_modules/@0disoft/typehtml/dist/cli.js', ...manifestArgs, '--inventory', 'partial.json', '--enforce'], 2);
+  await write('edit.mjs', `import assert from 'node:assert/strict';
+  import { defineForm } from '@0disoft/typehtml';
+  import { v2 } from '@0disoft/typehtml/browser';
+  import { createEditHook } from '@0disoft/typehtml/adapters/react';
+  import { editStore } from '@0disoft/typehtml/adapters/svelte';
+  import { postgresReceipts, postgresReceiptSchema } from '@0disoft/typehtml/postgres/idempotency';
+  assert.equal(typeof postgresReceipts,'function');
+  assert.match(postgresReceiptSchema,/CREATE TABLE/);
+  const graph=await defineForm({format:'typehtml-form/3',id:'p',fields:{qty:{type:'integer'}},actions:{save:{path:'/save',output:'opaque',patch:true}}});
+  const session=v2.createEditSession(graph.plans.save,{revision:'1',entries:[]});
+  const states=[];
+  const stop=editStore(session,s=>s.dirty).subscribe(value=>states.push(value));
+  session.set('qty','2');
+  assert.equal(createEditHook((subscribe,read)=>read())(session,s=>s.dirty),true);
+  assert.equal(session.prepare().kind,'patch');
+  session.reject();
+  session.undo();
+  stop();
+  assert.deepEqual(states,[false,true,false]);`);
+  for (const runtime of ['node', 'bun']) run(runtime, ['edit.mjs']);
+  console.log('installed manifest, edit bindings and PostgreSQL exports passed');
   const { actions } = JSON.parse(cli('generate', 'v2', '--contract', 'form.json', '--to', 'projection.v2.json'));
   await write('ws.json', {
     format: 'typehtml-verify/6',
