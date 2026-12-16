@@ -82,3 +82,24 @@ test('bounded workers keep declaration order and versioned deterministic checks 
  expect((await verify(graph,checks,'env',async()=>false,a.checkpoint,opts)).reused).toEqual(a.executed);
  expect((await verify(graph,checks,'env',async()=>false,a.checkpoint,{deterministic:{input:'v2'}})).failed).toEqual(a.executed);
 });
+
+import {inspectReceipts,verifyReceiptStore,hash,InMemoryIdempotencyStore} from '../../src/v2/index.ts';
+import {SqliteIdempotencyStore,readReceiptMetadata} from '../../src/adapter/sqlite/idempotency-store.ts';
+import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+test('disposable store conformance and read-only SQLite metadata inspection',async()=>{
+ expect((await verifyReceiptStore(new InMemoryIdempotencyStore())).status).toBe('passed');
+ const dir=await mkdtemp(join(tmpdir(),'typehtml-inspect-'));
+ try{
+ const path=join(dir,'receipts.sqlite'),store=new SqliteIdempotencyStore(path);
+ try{expect((await verifyReceiptStore(store)).status).toBe('passed');}finally{store.close();}
+ const before=await readFile(path);
+ const rows=[...readReceiptMetadata(path)];
+ expect(rows.some(row=>row.formId==='probe'&&row.state==='complete')).toBe(true);
+ expect(await readFile(path)).toEqual(before);
+ const graph=await defineForm({...base,actions:{save:{...base.actions.save,requestKey:true}}});
+ const row={formId:'purchase',action:'save',state:'complete',contract:graph.plans.save!.digest,outputDigest:await hash('opaque'),expiresAt:100} as const;
+ expect((await inspectReceipts(graph,[row,{...row,state:'pending'},{...row,contract:'old'},{...row,conflict:true}],{now:1})).counts).toEqual({reusable:1,conversion:1,conflict:1,unresolved:1,expired:0});
+ }finally{await rm(dir,{recursive:true,force:true});}
+});

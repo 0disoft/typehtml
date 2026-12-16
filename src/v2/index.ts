@@ -14,3 +14,5 @@ export * from './browser.ts';
 export * from './actions.ts';
 
 export * from './scenario.ts';
+
+export * from './inspection.ts';

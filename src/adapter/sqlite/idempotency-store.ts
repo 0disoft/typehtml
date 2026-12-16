@@ -180,3 +180,22 @@ export class SqliteIdempotencyStore implements IdempotencyStore {
 
   close(): void { this.db.close(); }
 }
+
+/** Stream redacted metadata from an existing database without running the writable constructor. */
+export function* readReceiptMetadata(filename:string):Generator<import('../../v2/inspection.ts').ReceiptMetadata>{
+ const db=new Database(filename,{readonly:true,strict:true});
+ try{
+ const query=db.query<{scope:string;state:Row['state'];expires_at:number;input_digest:string;outcome_json:string|null},[]>('SELECT scope,state,expires_at,input_digest,outcome_json FROM typehtml_idempotency');
+ for(const row of query.iterate()){
+ let identity:unknown;
+ try{identity=JSON.parse(row.scope);}catch{continue;}
+ if(!Array.isArray(identity)||!['typehtml-contract-action/1','typehtml-contract-action/2'].includes(identity[0]))continue;
+ const base={formId:identity[1],action:identity[2],expiresAt:row.expires_at,state:row.state};
+ if(row.outcome_json===null){yield base;continue;}
+ let value;
+ try{value=JSON.parse(row.outcome_json);}catch{yield {...base,conflict:true};continue;}
+ if(value?.format!=='typehtml-receipt/2'){yield base;continue;}
+ yield {...base,contract:value.contract,outputDigest:value.outputDigest,conflict:value.inputDigest!==row.input_digest||!Object.hasOwn(value,'result')};
+ }
+ }finally{db.close();}
+}

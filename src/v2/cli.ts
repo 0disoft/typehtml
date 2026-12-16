@@ -72,6 +72,19 @@ export async function run(args: string[]) {
     if (i < 0 || !args[i + 1] || args[i + 1]!.startsWith('--')) throw new Error('expected --' + key);
     return args[i + 1]!;
   };
+  if(args[0]==='receipts'){
+    const {inspectReceipts}=await import('./inspection.ts');
+    const graph=await graphAt(option('contract'));
+    if(args.includes('--adapter')===args.includes('--metadata'))throw new TypeError('select one receipt source');
+    if(args.includes('--adapter')){
+     const {pathToFileURL}=await import('node:url');
+     const adapter=await import(pathToFileURL(option('adapter')).href);
+     return inspectReceipts(graph,await adapter.readReceiptMetadata(graph.definition.id));
+    }
+    const data=await load(option('metadata'));
+    if(!Array.isArray(data))throw new TypeError('expected receipt metadata array');
+    return inspectReceipts(graph,data as unknown as import('./inspection.ts').ReceiptMetadata[]);
+  }
   if (args[0] === 'generate') {
     const projection = projectV2(await graphAt(option('contract')));
     const bytes = JSON.stringify(projection, null, 2) + '\n';
