@@ -1,5 +1,7 @@
 # Changelog
 
+## 2.24.0 — Generate snapshot patches and resolve three-way edits
+
 ## 2.23.0 — Resolve HTML references against scoped contract locations
 
 ## 2.22.0 — Bind projected fields and connect accessible validation summaries

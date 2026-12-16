@@ -1,0 +1,178 @@
+import { applyPatch, type Change, type Snapshot } from './patch.ts';
+import { resolveField } from './decode.ts';
+import { encodeRowKey } from '../form/row-address.ts';
+import type { Fields, Plan } from './graph.ts';
+import type { FormEntry } from '../runtime/wire.ts';
+
+class Group {
+  values = new Map<string, string[]>();
+  rows = new Map<string, Map<string, Group>>();
+}
+function tree(plan: Plan, snapshot: Snapshot) {
+  const root = new Group();
+  for (const { key, value } of snapshot.entries) {
+    const field = resolveField(plan.fields, key);
+    if (!field || typeof value !== 'string') throw new TypeError('unknown field');
+    let group = root,
+      name = '';
+    for (const part of field.address) {
+      if ('field' in part) name = part.field;
+      else {
+        if (!group.rows.has(name)) group.rows.set(name, new Map());
+        const rows = group.rows.get(name)!;
+        if (!rows.has(part.row)) rows.set(part.row, new Group());
+        group = rows.get(part.row)!;
+      }
+    }
+    if (!group.values.has(name)) group.values.set(name, []);
+    group.values.get(name)!.push(value);
+  }
+  return root;
+}
+function flatten(fields: Fields, group: Group, prefix = '', entries: FormEntry[] = []) {
+  for (const [name, node] of Object.entries(fields)) {
+    if (node.type === 'collection') {
+      for (const [id, row] of group.rows.get(name) ?? []) {
+        if (!same(row.values.get(node.key), [id])) throw new TypeError('invalid identity');
+        flatten(node.fields, row, prefix + name + '{' + encodeRowKey(id) + '}.', entries);
+      }
+    } else for (const value of group.values.get(name) ?? []) entries.push({ key: prefix + name, value });
+  }
+  return entries;
+}
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+const prefixOf = (name: string, id: string) => name + '{' + encodeRowKey(id) + '}.';
+
+/** Compare field values, repeated value order and collection order, ignoring unrelated HTML control order. */
+export function diffSnapshots(plan: Plan, base: Snapshot, edited: Snapshot) {
+  if (!plan.action.patch || plan.multipart) return { kind: 'unsupported' } as const;
+  if (!base.revision || base.revision !== edited.revision) return { kind: 'stale' } as const;
+  const changes: Change[] = [];
+  function visit(fields: Fields, a: Group, b: Group, path: string) {
+    for (const [key, node] of Object.entries(fields)) {
+      const name = path + key;
+      if (node.type !== 'collection') {
+        const values = b.values.get(key);
+        if (!same(a.values.get(key), values))
+          changes.push(values ? { op: 'set', name, values } : { op: 'unset', name });
+        continue;
+      }
+      const left = a.rows.get(key) ?? new Map<string, Group>(),
+        right = b.rows.get(key) ?? new Map<string, Group>();
+      for (const row of left.keys()) if (!right.has(row)) changes.push({ op: 'remove', name, row });
+      const order = [...left.keys()].filter((id) => right.has(id));
+      let before: string | undefined;
+      for (const row of [...right.keys()].reverse()) {
+        if (!left.has(row)) {
+          const values = Object.fromEntries([...right.get(row)!.values].filter(([k]) => k !== node.key));
+          changes.push({ op: 'insert', name, row, values, ...(before !== undefined && { before }) });
+        } else {
+          const i = order.indexOf(row);
+          if (order[i + 1] !== before) {
+            changes.push({ op: 'move', name, row, ...(before !== undefined && { before }) });
+            order.splice(i, 1);
+          } else {
+            before = row;
+            continue;
+          }
+        }
+        order.splice(before === undefined ? order.length : order.indexOf(before), 0, row);
+        before = row;
+      }
+      for (const [id, item] of right) {
+        const prior = left.get(id) ?? new Group();
+        if (!left.has(id)) prior.values = item.values;
+        visit(node.fields, prior, item, prefixOf(name, id));
+      }
+    }
+  }
+  try {
+    const a = tree(plan, base),
+      b = tree(plan, edited);
+    flatten(plan.fields, a);
+    const target = flatten(plan.fields, b);
+    visit(plan.fields, a, b, '');
+    if (changes.length > 256) return { kind: 'too-many-changes', count: changes.length } as const;
+    if (!changes.length) return { kind: 'unchanged' } as const;
+    const entries = applyPatch(plan, base, base.revision, changes);
+    if (!same(flatten(plan.fields, tree(plan, { entries, revision: base.revision })), target))
+      return { kind: 'unsupported' } as const;
+    return { kind: 'patch', revision: base.revision, changes } as const;
+  } catch {
+    return { kind: 'invalid' } as const;
+  }
+}
+
+export function reconcileSnapshots(
+  plan: Plan,
+  base: Snapshot,
+  local: Snapshot,
+  remote: Snapshot,
+  choices: Readonly<Record<string, 'local' | 'remote'>> = {},
+) {
+  if (base.revision !== local.revision) return { kind: 'stale' } as const;
+  const conflicts: string[] = [];
+  function choose<T>(key: string, a: T, b: T, c: T) {
+    if (same(a, b)) return c;
+    if (same(a, c) || same(b, c)) return b;
+    if (choices[key] === 'local') return b;
+    if (choices[key] !== 'remote') conflicts.push(key);
+    return c;
+  }
+  function merge(fields: Fields, a: Group, b: Group, c: Group, path: string) {
+    const out = new Group();
+    for (const [k, node] of Object.entries(fields)) {
+      const key = path + k;
+      if (node.type !== 'collection') {
+        const value = choose(key, a.values.get(k), b.values.get(k), c.values.get(k));
+        if (value) out.values.set(k, value);
+        continue;
+      }
+      const rows = new Map<string, Group>();
+      out.rows.set(k, rows);
+      const x = a.rows.get(k) ?? new Map<string, Group>(),
+        y = b.rows.get(k) ?? new Map<string, Group>(),
+        z = c.rows.get(k) ?? new Map<string, Group>();
+      const original = [...x.keys()].filter((id) => y.has(id) && z.has(id));
+      const retained = new Set(original);
+      const left = [...y.keys()],
+        right = [...z.keys()];
+      const order = choose(
+        key + '#order',
+        original,
+        left.filter((id) => retained.has(id)),
+        right.filter((id) => retained.has(id)),
+      );
+      for (const sequence of [right, left]) {
+        let at = 0;
+        for (const id of sequence) {
+          const found = order.indexOf(id);
+          if (found < 0) order.splice(at++, 0, id);
+          else at = found + 1;
+        }
+      }
+      for (const id of order) {
+        const p = prefixOf(key, id);
+        const prior = x.get(id),
+          l = y.get(id),
+          r = z.get(id);
+        if (prior && l && r) rows.set(id, merge(node.fields, prior, l, r, p));
+        else {
+          const data = (g?: Group) => g && flatten(node.fields, g);
+          const selected = choose(p.slice(0, -1), data(prior), data(l), data(r));
+          if (selected) rows.set(id, same(selected, data(l)) ? l! : r!);
+        }
+      }
+    }
+    return out;
+  }
+  try {
+    const result = merge(plan.fields, tree(plan, base), tree(plan, local), tree(plan, remote), '');
+    const preview = { revision: remote.revision, entries: flatten(plan.fields, result) };
+    return conflicts.length
+      ? ({ kind: 'conflict', conflicts, preview } as const)
+      : ({ kind: 'resolved', preview, patch: diffSnapshots(plan, remote, preview) } as const);
+  } catch {
+    return { kind: 'invalid' } as const;
+  }
+}

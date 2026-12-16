@@ -5,6 +5,7 @@ export type { Receipts } from './receipt.ts';
 export { InMemoryIdempotencyStore } from '../form/idempotency-memory.ts';
 export * from './native.ts';
 export * from './patch.ts';
+export * from './snapshots.ts';
 export * from './rules.ts';
 export * from './impact.ts';
 export * from './verify.ts';
