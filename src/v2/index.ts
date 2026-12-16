@@ -19,3 +19,4 @@ export * from './scenario.ts';
 export * from './inspection.ts';
 
 export * from './deployment.ts';
+export * from './evidence.ts';

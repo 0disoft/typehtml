@@ -50,8 +50,13 @@ export async function collectObservations(
   deployment: Deployment,
   fixture: ProbeFactory,
 ) {
-  checkDeployment(deployment, [baseline, candidate]);
   const observations: Observation[] = [];
+  for (const job of observationJobs(baseline, candidate, deployment)) observations.push(await job.run(fixture));
+  return observations;
+}
+export function* observationJobs(baseline: Graph, candidate: Graph, deployment: Deployment) {
+  checkDeployment(deployment, [baseline, candidate]);
+
   const builds = [
     { ...deployment.baseline, graph: baseline },
     { ...deployment.candidate, graph: candidate },
@@ -72,20 +77,24 @@ export async function collectObservations(
           const key = JSON.stringify([data, client.graph.digest, server.graph.digest]);
           if (seen.has(key)) continue;
           seen.add(key);
-          const probe = await fixture({ ...data, client: client.graph, server: server.graph });
-          const observation = await observe(
-            client.graph,
-            server.graph,
-            plan.id,
-            scenario,
-            (t) => probe.send(t),
-            (r) => probe.check(r),
-            { origin: probe.origin, receipts: probe.receipts?.bind(probe) },
-          );
-          observations.push({ ...observation, ...data });
+          yield {
+            identity: { ...data, client: client.graph.digest, server: server.graph.digest, digest: plan.digest },
+            async run(fixture: ProbeFactory) {
+              const probe = await fixture({ ...data, client: client.graph, server: server.graph });
+              const observation = await observe(
+                client.graph,
+                server.graph,
+                plan.id,
+                scenario,
+                (t) => probe.send(t),
+                (r) => probe.check(r),
+                { origin: probe.origin, receipts: probe.receipts?.bind(probe) },
+              );
+              return { ...observation, ...data };
+            },
+          };
         }
       }
-  return observations;
 }
 export function formatRelease(report: ReturnType<typeof release>, format: 'text' | 'html' | 'json') {
   if (format === 'json') return JSON.stringify(report, null, 2);

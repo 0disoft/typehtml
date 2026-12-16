@@ -138,9 +138,45 @@ export async function run(args: string[]) {
     const deployment = args.includes('--deployment')
       ? ((await load(option('deployment'))) as unknown as import('./deployment.ts').Deployment)
       : undefined;
+    const journal = args.includes('--journal');
+    if ((args.includes('--resume') || args.includes('--journal-input')) && !journal)
+      throw new TypeError('journal required');
+    const readJournal = async (path: string) =>
+      (await readFile(path, 'utf8'))
+        .split(/\r?\n/)
+        .filter(Boolean)
+        .map(
+          (line) => decodeStrictJson(line, { integerOnly: true }) as unknown as import('./evidence.ts').EvidenceRecord,
+        );
     let observations: unknown = args.includes('--evidence') ? await load(option('evidence')) : [];
     if (args.includes('--save') && !args.includes('--probe')) throw new TypeError('--save requires --probe');
-    if (args.includes('--probe')) {
+    if (journal) {
+      if (!deployment || args.includes('--evidence') || args.includes('--probe') === args.includes('--journal-input'))
+        throw new TypeError('journal requires deployment and either probe or journal-input');
+      const { collectEvidence, freshObservations } = await import('./evidence.ts');
+      const opts = { fixtureDigest: option('fixture-digest'), ttlMs: Number(option('ttl-ms')) };
+      if (args.includes('--probe')) {
+        const { pathToFileURL } = await import('node:url');
+        const { open } = await import('node:fs/promises');
+        const prior = args.includes('--resume') ? await readJournal(option('resume')) : [];
+        const adapter = await import(pathToFileURL(option('probe')).href);
+        if (typeof adapter.fixture !== 'function') throw new TypeError('missing fixture');
+        const file = await open(option('save'), 'wx', 0o600);
+        try {
+          const records = await collectEvidence(baseline, candidate, deployment, adapter.fixture, {
+            ...opts,
+            prior,
+            save: async (record) => {
+              await file.writeFile(JSON.stringify(record) + '\\n');
+              await file.sync();
+            },
+          });
+          observations = freshObservations(records, opts);
+        } finally {
+          await file.close();
+        }
+      } else observations = freshObservations(await readJournal(option('journal-input')), opts);
+    } else if (args.includes('--probe')) {
       if (!deployment || args.includes('--evidence'))
         throw new TypeError('probe requires deployment and no evidence input');
       const { pathToFileURL } = await import('node:url');
