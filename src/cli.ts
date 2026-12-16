@@ -21,7 +21,7 @@ Usage:
   typehtml generate --contract <file> --out-dir <directory> [--root <directory>] [--with-fetch] [--check]
   typehtml migrate v2 --from <file> [--typescript] (--check|--plan|--write|--verify) [--to <file>]
   typehtml verify v2 --config <file> --environment <id> [--jobs <1..32>] [--previous <file>] [--checkpoint <new-file>]
-  typehtml verify release --baseline <file> --candidate <file> [--evidence <file>] [--enforce]
+  typehtml verify release --baseline <file> --candidate <file> [--deployment <file>] [--evidence <file> | --probe <trusted-module> --save <new-file>] [--format json|text|html] [--enforce]
   typehtml receipts inspect --contract <file> (--metadata <file> | --adapter <trusted-module>)
   typehtml contract impact --from <file> --to <file> [--consumers <file>] [--workspace <file>] [--directional]
   typehtml generate v2 --contract <file> --to <file> [--check]
@@ -54,7 +54,7 @@ async function main(): Promise<void> {
     return;
   }
   if ((args[0]==='receipts' && args[1]==='inspect') || (['generate','migrate','doctor','verify'].includes(args[0]!) && args[1]==='v2') || (args[0]==='contract' && args[1]==='impact') || (args[0]==='verify' && args[1]==='release')) {
-    try { console.log(JSON.stringify(await (await import('./v2/cli.ts')).run(args),null,2)); }
+    try { const result=await (await import('./v2/cli.ts')).run(args); console.log(typeof result==='string'?result:JSON.stringify(result,null,2)); }
     catch(error) { console.error(String(error)); process.exitCode=2; }
     return;
   }

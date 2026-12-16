@@ -16,3 +16,5 @@ export * from './actions.ts';
 export * from './scenario.ts';
 
 export * from './inspection.ts';
+
+export * from './deployment.ts';

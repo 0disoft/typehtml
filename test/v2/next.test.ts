@@ -114,3 +114,21 @@ test('input widening is directional and consumer links remain independent from d
  expect(report.changes[0]!.affected).toEqual(['app/p']);
  expect(report.routes).toEqual(['save']);
 });
+
+import {release,collectObservations,formatRelease,createRouter,MEDIA} from '../../src/v2/index.ts';
+test('deployment requires exact environment, client and server builds, routes and every scenario',async()=>{
+ const a=await defineForm(base),b=await defineForm({...base,actions:{save:{...base.actions.save,path:'/new'}}});
+ const urls=[a.plans.save!.url,b.plans.save!.url];
+ const deployment={environment:'<test>',baseline:{build:'a',routes:urls},candidate:{build:'b',routes:urls},scenarios:{save:['valid','invalid']}};
+ const records=await collectObservations(a,b,deployment,({client,scenario})=>{
+  const router=createRouter(client,{...guards,authorize:()=>true,execute:()=>({}),success:()=>({location:'/ok'})});
+  return {origin,send:target=>router(new Request(origin+target.url,{method:'POST',headers:{origin,accept:MEDIA},body:new URLSearchParams('_bc_csrf=token&qty='+(scenario==='valid'?1:0))})),check:r=>r.status===(scenario==='valid'?'success':'invalid')};
+ });
+ expect(records).toHaveLength(8);
+ const report=release(a,b,records,deployment);
+ expect(report.decision).toBe('ready');
+ expect(formatRelease(report,'html')).toContain('&lt;test&gt;');
+ expect(release(a,b,records.slice(1),deployment).decision).toBe('insufficient-evidence');
+ expect(release(a,b,records,{...deployment,environment:'other'}).decision).toBe('insufficient-evidence');
+ expect(release(a,b,records,{...deployment,candidate:{build:'b',routes:urls.slice(1)}}).decision).toBe('staged-rollout-required');
+});

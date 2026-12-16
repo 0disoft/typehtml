@@ -131,15 +131,24 @@ export async function run(args: string[]) {
   }
   if (args[0] === 'verify') {
     const { release } = await import('./release.ts');
-    const observations = args.includes('--evidence') ? await load(option('evidence')) : [];
+    const baseline=await graphAt(option('baseline')),candidate=await graphAt(option('candidate'));
+    const deployment=args.includes('--deployment')?await load(option('deployment')) as unknown as import('./deployment.ts').Deployment:undefined;
+    let observations:unknown = args.includes('--evidence') ? await load(option('evidence')) : [];
+    if(args.includes('--probe')){
+     if(!deployment||args.includes('--evidence'))throw new TypeError('probe requires deployment and no evidence input');
+     const {pathToFileURL}=await import('node:url');
+     const adapter=await import(pathToFileURL(option('probe')).href);
+     observations=await (await import('./deployment.ts')).collectObservations(baseline,candidate,deployment,adapter.fixture);
+     if(args.includes('--save'))await writeFile(option('save'),JSON.stringify(observations,null,2),{flag:'wx'});
+    }
     if (!Array.isArray(observations)) throw new TypeError('expected observations');
     const report = release(
-      await graphAt(option('baseline')),
-      await graphAt(option('candidate')),
-      observations as unknown as import('./release.ts').Observation[],
+      baseline,candidate,
+      observations as unknown as import('./release.ts').Observation[],deployment,
     );
     if (args.includes('--enforce') && report.decision !== 'ready')
       process.exitCode = report.decision === 'insufficient-evidence' ? 3 : 2;
+    if(args.includes('--format')&&option('format')!=='json')return (await import('./deployment.ts')).formatRelease(report,option('format') as 'text'|'html');
     return report;
   }
   if (args[0] === 'contract') {
