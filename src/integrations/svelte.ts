@@ -25,4 +25,19 @@ export function connectSvelteSubmission<T>(
     run: task.run, cancel: task.cancel, dispose: task.dispose,
   });
 }
+import {enhanceForm, type Enhancement} from '../v2/browser.ts';
+
+/** Attach to a server-rendered native form with use:typeHtml. */
+export function typeHtml(form: HTMLFormElement, options: Enhancement) {
+  let controller = enhanceForm(form, options);
+  return {
+    update(next: Enhancement) {
+      if (next === options) return;
+      controller.dispose();
+      controller = enhanceForm(form, next);
+      options = next;
+    },
+    destroy() { controller.dispose(); },
+  };
+}
 export * as v2 from '../v2/browser.ts';

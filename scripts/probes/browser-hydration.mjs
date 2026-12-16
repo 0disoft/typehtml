@@ -752,8 +752,8 @@ try {
     assert.equal(await native.getByRole('textbox',{name:'Notes',exact:true}).inputValue(),'\nFirst\nSecond');
     assert.equal(await native.getByRole('combobox',{name:'Size'}).inputValue(),'M');
     assert.equal(await native.getByRole('radio',{name:'yes',exact:true}).isChecked(),true);
-    assert.equal((await native.locator('form').getAttribute('method')).toLowerCase(),'post');
-    assert.equal(await native.locator('form').getAttribute('action'),'/submit');
+    assert.equal((await native.locator('form#edit').getAttribute('method')).toLowerCase(),'post');
+    assert.equal(await native.locator('form#edit').getAttribute('action'),'/submit');
     await native.getByRole('textbox',{name:'Display name'}).fill('Native POST');
     const response= native.waitForResponse(r=>r.url()===`${origin}/submit`);
     await native.getByRole('button',{name:'Save',exact:true}).click();
@@ -769,8 +769,12 @@ try {
     await page.getByRole('textbox',{name:'Notes',exact:true}).fill('\nEdited before hydration');
     if(framework==='react')await page.getByRole('textbox',{name:'React props field'}).fill('Edited props');
     await page.evaluate(()=>{window.originalInput=document.querySelector('input[name=name]');});
+    await page.locator('#v2 input').fill('42');
     release();
     await page.waitForFunction(()=>window.ready===true);
+    await page.evaluate(()=>{const form=document.querySelector('#v2');form.requestSubmit();form.requestSubmit();});
+    await page.waitForSelector('#v2 input[aria-invalid=true]');
+    assert.deepEqual(await page.evaluate(()=>[window.v2Calls,window.v2Value]),[1,'42']);
     assert.equal(await page.getByRole('textbox',{name:'Display name'}).inputValue(),'Before hydration');
     assert.equal(await page.evaluate(()=>window.originalInput===document.querySelector('input[name=name]')),true);
     assert.equal(await page.getByRole('textbox',{name:'Notes',exact:true}).inputValue(),'\nEdited before hydration');

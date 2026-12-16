@@ -20,9 +20,32 @@ export function feedback(submitted: FormData, current: FormData, issues: readonl
   });
 }
 const attached = new WeakSet<HTMLFormElement>();
+export function createSubmissionController(options: SubmissionTaskOptions<Result> = {}) {
+  const listeners = new Set<() => void>();
+  const task = createSubmissionTask<Result>({
+    ...options,
+    onState(state) {
+      options.onState?.(state);
+      for (const listener of listeners) listener();
+    },
+  });
+  return {
+    ...task,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    dispose() {
+      listeners.clear();
+      task.dispose();
+    },
+  };
+}
 export function enhanceForm(form: HTMLFormElement, options: Enhancement) {
   if (attached.has(form)) throw new TypeError('form already enhanced');
-  const task = createSubmissionTask<Result>(options);
+  const task = createSubmissionController(options);
   const byPath = new Map(options.actions.map((target) => [target.url, target]));
   const marked = new Map<Element, string | null>();
   let summary: HTMLElement | undefined;
@@ -142,6 +165,7 @@ export function enhanceForm(form: HTMLFormElement, options: Enhancement) {
   EventTarget.prototype.addEventListener.call(form, 'submit', onSubmit as EventListener);
   return {
     cancel: task.cancel,
+    subscribe: task.subscribe,
     getSnapshot: task.getSnapshot,
     dispose() {
       if (disposed) return;

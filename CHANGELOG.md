@@ -1,5 +1,7 @@
 # Changelog
 
+## 2.26.0 — Connect submission lifecycle to React effects and Svelte actions
+
 ## 2.25.0 — Index ordered rows and minimize move counts
 
 ## 2.24.0 — Generate snapshot patches and resolve three-way edits

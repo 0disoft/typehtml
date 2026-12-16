@@ -62,4 +62,26 @@ export function toReactFieldProps(attributes: HtmlAttributes, options: Readonly<
   }
   return Object.freeze(result);
 }
+import {enhanceForm, type Enhancement, type Result} from '../v2/browser.ts';
+
+/** Pass a stable configuration. React owns the form and the field values. */
+export function createTypeHtmlHook(hooks: ReactStateHooks) {
+  return function useTypeHtml(options: Enhancement) {
+    const ref = hooks.useRef<HTMLFormElement | null>(null);
+    const current = hooks.useRef<ReturnType<typeof enhanceForm> | null>(null);
+    const [state,setState] = hooks.useState(initialSubmissionState<Result>);
+    hooks.useEffect(() => {
+      if (!ref.current) return;
+      const controller = enhanceForm(ref.current,options);
+      current.current = controller;
+      const unsubscribe = controller.subscribe(() => setState(controller.getSnapshot()));
+      return () => {
+        current.current = null;
+        unsubscribe();
+        controller.dispose();
+      };
+    }, [options]);
+    return {ref,state,cancel: () => current.current?.cancel()};
+  };
+}
 export * as v2 from '../v2/browser.ts';

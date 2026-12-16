@@ -135,9 +135,16 @@ import {flushSync} from 'react-dom';
 import {createReactSubmissionHook,feedbackValuePatch,submitFormWithFeedback,toReactFieldProps} from '@0disoft/typehtml/adapters/react';
 import {createContractActionResolver} from '@0disoft/typehtml/browser';
 import {applyUncontrolled,prepareControlledName} from './apply-recovery.mjs';
+import {createTypeHtmlHook} from '@0disoft/typehtml/adapters/react';
+const v2Options={actions:[{url:'/check-v2',formId:'p',actionId:'save',digest:'v2',multipart:false}],send:async req=>{
+window.v2Calls=(window.v2Calls??0)+1;
+window.v2Value=new URLSearchParams(await req.text()).get('qty');
+return new Response(JSON.stringify({format:'typehtml-submission-result/3',status:'invalid',formId:'p',actionId:'save',contractDigest:'v2',revision:'r',issues:[{address:[{field:'qty'}],code:'invalid'}]}),{status:422,headers:{'Content-Type':'application/vnd.typehtml.submission-v3+json'}})
+}};
+const useV2=createTypeHtmlHook(React);
 const useSubmission=createReactSubmissionHook(React);
 export function App({markup,structured=false,canonical}) {
-  const task=useSubmission();
+  const task=useSubmission();const v2=useV2(v2Options);
   const scope=React.useRef(null);
   const [invalid,setInvalid]=React.useState(undefined);
   const [name,setName]=React.useState('Ada');
@@ -179,7 +186,8 @@ export function App({markup,structured=false,canonical}) {
     React.createElement('button',{type:'button',onClick:start,disabled:task.state.pending,id:'start'},'Start task'),
     React.createElement('button',{type:'button',onClick:()=>task.cancel(),disabled:!task.state.pending,id:'cancel'},'Cancel task'),
     React.createElement('p',{role:'status',id:'status'},task.state.status),
-    React.createElement('button',{type:'button',onClick:()=>window.unmountApp(),id:'unmount'},'Unmount'));
+    React.createElement('button',{type:'button',onClick:()=>window.unmountApp(),id:'unmount'},'Unmount'),
+    React.createElement('form',{ref:v2.ref,method:'post',action:'/check-v2',id:'v2'},React.createElement('input',{name:'qty','aria-label':'Quantity'})));
 }
 `;
 const REACT_CLIENT = String.raw`
@@ -205,6 +213,12 @@ import {applyUncontrolled,prepareControlledName} from './apply-recovery.mjs';
 export let markup;
 export let structured=false;
 export let canonical=undefined;
+import {typeHtml} from '@0disoft/typehtml/adapters/svelte';
+const v2Options={actions:[{url:'/check-v2',formId:'p',actionId:'save',digest:'v2',multipart:false}],send:async req=>{
+window.v2Calls=(window.v2Calls??0)+1;
+window.v2Value=new URLSearchParams(await req.text()).get('qty');
+return new Response(JSON.stringify({format:'typehtml-submission-result/3',status:'invalid',formId:'p',actionId:'save',contractDigest:'v2',revision:'r',issues:[{address:[{field:'qty'}],code:'invalid'}]}),{status:422,headers:{'Content-Type':'application/vnd.typehtml.submission-v3+json'}})
+}};
 const task=connectSvelteSubmission(writable);
 const status=task.state;
 onMount(()=>{window.qa={...task,framework:'svelte'};window.ready=true;});
@@ -249,7 +263,7 @@ function submit(e){
 <button type="button" onclick={start} disabled={$status.pending} id="start">Start task</button>
 <button type="button" onclick={()=>task.cancel()} disabled={!$status.pending} id="cancel">Cancel task</button>
 <p role="status" id="status">{$status.status}</p>
-<button type="button" onclick={()=>window.unmountApp()} id="unmount">Unmount</button></main>
+<button type="button" onclick={()=>window.unmountApp()} id="unmount">Unmount</button><form use:typeHtml={v2Options} method="post" action="/check-v2" id="v2"><input name="qty" aria-label="Quantity"></form></main>
 `;
 const SVELTE_CLIENT = String.raw`
 import {hydrate,unmount} from 'svelte';
