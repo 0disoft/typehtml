@@ -23,7 +23,7 @@ Usage:
   typehtml verify v2 --config <file> --environment <id> [--jobs <1..32>] [--previous <file>] [--checkpoint <new-file>]
   typehtml verify release --baseline <file> --candidate <file> [--evidence <file>] [--enforce]
   typehtml receipts inspect --contract <file> (--metadata <file> | --adapter <trusted-module>)
-  typehtml contract impact --from <file> --to <file> [--consumers <file>]
+  typehtml contract impact --from <file> --to <file> [--consumers <file>] [--workspace <file>] [--directional]
   typehtml generate v2 --contract <file> --to <file> [--check]
   typehtml doctor v2 --contract <file> --html <file>
   typehtml migrate --config <file>

@@ -83,3 +83,42 @@ export function impact(before: Graph, after: Graph, consumers: readonly Consumer
     affectedRoutes: consumers.filter((c) => routes.includes(c.action)).map((c) => c.id),
   };
 }
+
+/** Compatibility of an individual node, independent of route availability. */
+function direction(source:Node|undefined,target:Node|undefined):Risk {
+ if(!source)return target&&mandatory(target)?'breaking':'compatible';
+ if(!target)return 'conditional';
+ if(source.type!==target.type)return 'breaking';
+ if(!mandatory(source)&&mandatory(target))return 'breaking';
+ if(source.type==='collection'&&target.type==='collection'&&source.key!==target.key)return 'breaking';
+ if(equal(shape(source),shape(target)))return 'compatible';
+ if(source.type==='integer'&&target.type==='integer'||source.type==='string'&&target.type==='string'){
+   if(source.type==='string'&&target.type==='string'&&source.pattern!==target.pattern)return 'unknown';
+   const left=source.const!==undefined?[source.const]:source.enum;
+   const right=target.const!==undefined?[target.const]:target.enum;
+   if(right&&(!left||!left.every(v=>right.some(w=>w===v))))return 'conditional';
+   if(source.type==='integer'&&target.type==='integer'){
+     if((target.minimum??-Infinity)>(source.minimum??-Infinity)||(target.maximum??Infinity)<(source.maximum??Infinity))return 'conditional';
+   }else if(source.type==='string'&&target.type==='string'){
+     if((target.minLength??0)>(source.minLength??0)||(target.maxLength??Infinity)<(source.maxLength??Infinity))return 'conditional';
+   }
+   return 'compatible';
+ }
+ return 'conditional';
+}
+export function directionalImpact(before:Graph,after:Graph,consumers:readonly Consumer[]=[]){
+ const report=impact(before,after,consumers);
+ const index=new Map<Fields,ReturnType<typeof nodes>>();
+ const at=(graph:Graph,id:string,name:string)=>{
+   const fields=graph.plans[id]?.fields;
+   if(!fields)return;
+   if(!index.has(fields))index.set(fields,nodes(fields));
+   return index.get(fields)!.get(name);
+ };
+ return {...report,directions:report.changes.map(({action,node,risk})=>{
+  const left=at(before,action,node),right=at(after,action,node);
+  const policy=node.startsWith('@');
+  return {action,node,forward:node==='@action'?(!before.plans[action]?'compatible':'breaking'):policy?risk:direction(left,right),
+   rollback:node==='@action'?(!after.plans[action]?'compatible':'breaking'):policy?risk:direction(right,left)};
+ })};
+}

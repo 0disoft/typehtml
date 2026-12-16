@@ -103,3 +103,14 @@ test('disposable store conformance and read-only SQLite metadata inspection',asy
  expect((await inspectReceipts(graph,[row,{...row,state:'pending'},{...row,contract:'old'},{...row,conflict:true}],{now:1})).counts).toEqual({reusable:1,conversion:1,conflict:1,unresolved:1,expired:0});
  }finally{await rm(dir,{recursive:true,force:true});}
 });
+
+import {directionalImpact} from '../../src/v2/index.ts';
+import {discoverConsumers} from '../../src/v2/workspace.ts';
+test('input widening is directional and consumer links remain independent from digest routes',async()=>{
+ const after=await defineForm({...base,fields:{qty:{...base.fields.qty,minimum:0}}});
+ const consumers=discoverConsumers({format:'typehtml-verify/6',projects:[{id:'app',definition:base,checks:[{kind:'template',id:'p',action:'save',html:'<form><input name="qty"></form>'}]}]},base.id);
+ const report=directionalImpact(await defineForm(base),after,consumers);
+ expect(report.directions[0]).toMatchObject({forward:'compatible',rollback:'conditional'});
+ expect(report.changes[0]!.affected).toEqual(['app/p']);
+ expect(report.routes).toEqual(['save']);
+});

@@ -143,14 +143,13 @@ export async function run(args: string[]) {
     return report;
   }
   if (args[0] === 'contract') {
-    const { impact } = await import('./impact.ts');
+    const { impact,directionalImpact } = await import('./impact.ts');
     const consumers = args.includes('--consumers') ? await load(option('consumers')) : [];
     if (!Array.isArray(consumers)) throw new TypeError('expected consumers');
-    return impact(
-      await graphAt(option('from')),
-      await graphAt(option('to')),
-      consumers as unknown as import('./impact.ts').Consumer[],
-    );
+    const before=await graphAt(option('from'));
+    const after=await graphAt(option('to'));
+    const auto=args.includes('--workspace')?(await import('./workspace.ts')).discoverConsumers(await load(option('workspace')) as unknown as import('./workspace.ts').Workspace,before.definition.id):[];
+    return (args.includes('--directional')?directionalImpact:impact)(before,after,[...consumers as unknown as import('./impact.ts').Consumer[],...auto]);
   }
   const evidence = await inspectHtml(await graphAt(option('contract')), await readFile(option('html'), 'utf8'));
   if (evidence.problems.length) process.exitCode = 2;

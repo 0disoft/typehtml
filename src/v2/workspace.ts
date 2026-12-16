@@ -97,3 +97,28 @@ export async function inspectWorkspace(
     coverage: 'offline declarations, native controls and isolated request fixtures',
   };
 }
+
+import type {Consumer} from './impact.ts';
+import {parseHtmlDocument} from '../doctor/html.ts';
+export function discoverConsumers(workspace:Workspace,formId:string):Consumer[]{
+ const consumers:Consumer[]=[];
+ for(const project of workspace.projects){
+  if(project.definition.id!==formId)continue;
+  for(const check of project.checks){
+   const names=new Set<string>();
+   const record=(key:string)=>{if(key&&!key.startsWith('_'))names.add(key.replace(/\{[^{}]+\}/g,'[]'));};
+   switch(check.kind){
+    case 'template': for(const c of parseHtmlDocument(check.html,'https://fixture.invalid').controls)if(c.name)record(c.name);break;
+    case 'evidence':record(check.node);break;
+    case 'scenario':for(const entry of check.entries)record(entry.key);break;
+    case 'request':
+     for(const e of check.entries??[])record(e.key);
+     for(const f of check.files??[])record(f.field);
+     for(const operation of check.changes??[])record(operation.name);
+     break;
+   }
+   consumers.push({id:project.id+'/'+check.id,kind:check.kind==='request'?'scenario':check.kind,action:check.action,...(names.size&&{nodes:[...names]})});
+  }
+ }
+ return consumers;
+}
