@@ -36,7 +36,7 @@ type Message = {
     textDocument?: { uri: string; text?: string; version?: number };
     contentChanges?: { text: string }[];
     position?: { line: number; character: number };
-    context?: { diagnostics?: { code?: string }[] };
+    context?: { diagnostics?: { code?: string | number }[] };
   };
 };
 export async function runV2Editor(path: string, input: AsyncIterable<string | Uint8Array>, output: DoctorLspOutput) {
@@ -165,7 +165,7 @@ export async function runV2Editor(path: string, input: AsyncIterable<string | Ui
       if (method === 'textDocument/codeAction') {
         const actions = [];
         for (const d of params?.context?.diagnostics ?? []) {
-          if (!d.code?.startsWith('CONTROL:')) continue;
+          if (typeof d.code !== 'string' || !d.code.startsWith('CONTROL:')) continue;
           const bad = d.code.slice(8);
           const hits = controls.filter((c) => c.raw === bad);
           const c = hits[0];

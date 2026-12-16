@@ -346,7 +346,7 @@ test('live v2 LSP returns diagnostics, completion, definition and a case-only qu
       {
         method: 'textDocument/codeAction',
         id: 3,
-        params: { textDocument, context: { diagnostics: [{ code: 'CONTROL:QTY' }] } },
+        params: { textDocument, context: { diagnostics: [{ code: 12, source: 'other' }, { code: 'CONTROL:QTY' }] } },
       },
       {
         method: 'textDocument/didChange',
