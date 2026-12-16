@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { defineForm, createRouter, MEDIA, decode, fieldName } from '../../src/v2/index.ts';
+import { compileRules, runScenario, defineForm, createRouter, MEDIA, decode, fieldName } from '../../src/v2/index.ts';
 import { inspectHtml } from '../../src/v2/doctor.ts';
 import { migrate } from '../../src/v2/cli.ts';
 export const base = {
@@ -118,6 +118,35 @@ const nested = {
     fields: { id, lines: { type: 'collection', key: 'id', maxItems: 100000, fields: { id, ...base.fields } } },
   },
 } as const;
+test('rules can report nested collection and row issues without accepting unknown paths', async () => {
+  const graph = await defineForm({
+    ...base,
+    fields: nested,
+    actions: { save: { ...base.actions.save, rules: { check: ['orders'] } } },
+  });
+  const plan = graph.plans.save!;
+  const order = rowProps(plan.fields, [], 'orders', 'B');
+  const line = rowProps(order.fields, order.address, 'lines', 'C');
+  const issues = [
+    { code: 'LINES', address: [...order.address, { field: 'lines' }] },
+    { code: 'LINE', address: line.address },
+  ];
+  const result = await runScenario(graph, {
+    action: 'save',
+    entries: [
+      { key: order.identity.name, value: 'B' },
+      { key: line.identity.name, value: 'C' },
+      { key: line.name('qty'), value: '2' },
+    ],
+    expect: { status: 422, issues, executions: 0 },
+  }, { rules: { check: () => issues } });
+  expect(result.status).toBe('passed');
+  for (const address of [[...line.address, { field: 'missing' }], [{ field: 'orders' }, { field: 'lines' }]]) {
+    const evaluate = compileRules(plan, { check: () => [{ code: 'BAD', address }] });
+    await expect(evaluate({}, new AbortController().signal)).rejects.toThrow('unknown rule address');
+  }
+});
+
 test('nested keys are local to each parent and issues retain full paths', async () => {
   const graph = await defineForm({ ...base, fields: nested });
   const plan = graph.plans.save!;

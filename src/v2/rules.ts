@@ -1,8 +1,21 @@
-import { fieldName, resolveField, type Issue } from './decode.ts';
-import type { Plan } from './graph.ts';
+import { fieldName, type Address, type Issue } from './decode.ts';
+import type { Fields, Plan } from './graph.ts';
 import type { Change } from './patch.ts';
 
 export type Rule = (input: unknown, signal: AbortSignal) => readonly Issue[] | Promise<readonly Issue[]>;
+function knownRuleAddress(fields: Fields, address: Address): boolean {
+  fieldName(address);
+  for (let i = 0; i < address.length; i += 2) {
+    const part = address[i]!;
+    if (!('field' in part) || !Object.hasOwn(fields, part.field)) return false;
+    const node = fields[part.field]!;
+    if (i + 1 === address.length) return true;
+    if (node.type !== 'collection' || !('row' in address[i + 1]!)) return false;
+    fields = node.fields;
+  }
+  return true;
+}
+
 export function compileRules(plan: Plan, bindings: Readonly<Record<string, Rule>> = {}) {
   const all = Object.entries(plan.action.rules ?? {}).map(([name, dependencies]) => {
     const run = bindings[name];
@@ -30,8 +43,7 @@ export function compileRules(plan: Plan, bindings: Readonly<Record<string, Rule>
       if (changes && !selected.has(i)) continue;
       signal.throwIfAborted();
       for (const issue of await run(input, signal)) {
-        if (issue.address.length && !resolveField(plan.fields, fieldName(issue.address)))
-          throw new TypeError('unknown rule address');
+        if (!knownRuleAddress(plan.fields, issue.address)) throw new TypeError('unknown rule address');
         issues.push({ address: issue.address, code: issue.code });
       }
     }
