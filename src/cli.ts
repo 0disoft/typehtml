@@ -335,7 +335,12 @@ async function main(): Promise<void> {
   if (configPath === null) usage();
   if (args[0] === 'lsp') {
     const { runDoctorLanguageServer } = await import('./doctor/lsp.ts');
-    try { await runDoctorLanguageServer(configPath, process.stdin, process.stdout); }
+    try {
+      if(configPath.endsWith('.v2.json')){
+        const {runV2Editor}=await import('./v2/editor.ts');
+        await runV2Editor(configPath,process.stdin,process.stdout);
+      }else await runDoctorLanguageServer(configPath, process.stdin, process.stdout);
+    }
     catch (error) { process.stderr.write(`${error instanceof Error ? error.message : 'language server failed'}\n`); process.exitCode = 2; }
     return;
   }

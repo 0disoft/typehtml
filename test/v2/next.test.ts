@@ -45,3 +45,14 @@ test('feedback keeps repeated choices in order and protects newer edits',()=>{
  expect(feedback(a,b,issues)).toEqual([issues[1]!]);
  expect(feedback(a,a,issues)).toEqual(issues);
 });
+
+import {inspectHtml,projectV2} from '../../src/v2/doctor.ts';
+import {editorGraph} from '../../src/v2/editor.ts';
+test('v2 projection shares constraint analysis and nested row-key diagnostics',async()=>{
+ const graph=await defineForm({...base,fields:{...base.fields,items:{type:'collection',key:'id',maxItems:3,fields:{id:{type:'string',required:true},...base.fields}}}});
+ const html='<form method="post" action="'+graph.plans.save!.url+'"><input name="_bc_csrf"><input type="number" name="qty"><input name="items{QQ}.qty"></form>';
+ const report=await inspectHtml(graph,html);
+ expect(report.findings.map(f=>f.code)).toContain('INTEGER_MIN:qty');
+ expect(report.findings.map(f=>f.code)).toContain('ROW_KEY:items{QQ}.id');
+ expect((await inspectHtml(await editorGraph(JSON.stringify(projectV2(graph))),html)).findings).toEqual(report.findings);
+});
