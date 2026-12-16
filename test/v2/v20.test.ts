@@ -70,6 +70,52 @@ test('verify v2 reports missing expectations without abandoning the remaining re
   }
 });
 
+test('verify v2 isolates rejected wire scenarios and checkpoints only successful checks', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'th-wire-'));
+  try {
+    const file = join(dir, 'workspace.json');
+    const definition = {
+      ...base,
+      fields: {
+        ...base.fields,
+        items: { type: 'collection', key: 'id', maxItems: 1, fields: { id: { type: 'string', required: true } } },
+      },
+    };
+    const scenario = (id: string, entries: unknown[]) => ({ id, action: 'save', kind: 'scenario', entries, issues: [] });
+    const checks = [
+      scenario('unknown', [{ key: 'typo', value: '1' }]),
+      scenario('mismatch', [{ key: 'items{QQ}.id', value: 'B' }]),
+      scenario('overflow', [{ key: 'items{QQ}.id', value: 'A' }, { key: 'items{Qg}.id', value: 'B' }]),
+      scenario('malformed', [null]),
+      scenario('valid', [{ key: 'qty', value: '1' }]),
+    ];
+    await writeFile(file, JSON.stringify({
+      format: 'typehtml-verify/6', projects: [{ id: 'p', definition, checks }],
+    }));
+    for (const jobs of ['1', '3']) {
+      const checkpoint = join(dir, jobs + '.json');
+      const result = Bun.spawnSync([
+        process.execPath, join(import.meta.dir, '../../src/cli.ts'), 'verify', 'v2',
+        '--config', file, '--environment', 'local', '--jobs', jobs, '--checkpoint', checkpoint,
+      ]);
+      expect(result.exitCode).toBe(2);
+      expect(result.stderr.toString()).toBe('');
+      const report = JSON.parse(result.stdout.toString());
+      expect(report.passed).toBe(false);
+      expect(report.projects[0].failed).toEqual(['unknown', 'mismatch', 'overflow', 'malformed']);
+      expect(report.projects[0].statuses.valid).toBe('passed');
+      expect(report.projects[0].diagnostics).toMatchObject({
+        unknown: { actual: 400, reason: 'UNKNOWN_FIELD' },
+        mismatch: { actual: 400, reason: 'ROW_KEY_MISMATCH' },
+        overflow: { actual: 400, reason: 'ROW_LIMIT' },
+      });
+      expect(Object.keys((await Bun.file(checkpoint).json()).p.passed)).toEqual(['valid']);
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('warm and cold replay agree despite unrelated bindings', async () => {
   const config = (extra: boolean): Workspace => ({
     format: 'typehtml-verify/6',

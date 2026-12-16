@@ -2,7 +2,7 @@ import { createCompiler, hash, keys, type Definition } from './graph.ts';
 import { verify, type Checkpoint } from './verify.ts';
 import { inspectHtml } from './doctor.ts';
 import { decode } from './decode.ts';
-import type { FormEntry } from '../runtime/wire.ts';
+import { WireError, type FormEntry } from '../runtime/wire.ts';
 import { validateOutputObject } from '../runtime/output.ts';
 
 import { missingBindings, runScenario, type Scenario, type FixtureBindings } from './scenario.ts';
@@ -84,11 +84,23 @@ export async function inspectWorkspace(
             if (
               !Array.isArray(entries) ||
               entries.length > plan.limits.maxEntries ||
-              entries.some((e) => typeof e.key !== 'string' || typeof e.value !== 'string')
+              entries.some((e) => !e || typeof e.key !== 'string' || typeof e.value !== 'string')
             )
               return false;
-            const { issues } = decode(plan, entries);
-            return (await hash(issues.map((i) => i.code))) === (await hash(fixture.issues));
+            let decoded: ReturnType<typeof decode>;
+            try {
+              decoded = decode(plan, entries);
+            } catch (error) {
+              if (!(error instanceof WireError)) throw error;
+              diagnostics[check.id] = {
+                action: fixture.action,
+                actual: error.status,
+                reason: error.code,
+                missing: [],
+              };
+              return 'failed';
+            }
+            return (await hash(decoded.issues.map((i) => i.code))) === (await hash(fixture.issues));
           }
           case 'output': {
             if (plan.action.output === 'opaque') return 'unsupported';
