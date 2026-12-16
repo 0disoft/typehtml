@@ -56,3 +56,16 @@ test('v2 projection shares constraint analysis and nested row-key diagnostics',a
  expect(report.findings.map(f=>f.code)).toContain('ROW_KEY:items{QQ}.id');
  expect((await inspectHtml(await editorGraph(JSON.stringify(projectV2(graph))),html)).findings).toEqual(report.findings);
 });
+
+import {runScenario} from '../../src/v2/index.ts';
+test('router fixtures verify cleanup, patch issues and transformed bindings without production effects',async()=>{
+ const upload=await defineForm({...base,fields:{doc:{type:'file',required:true}},actions:{save:{...base.actions.save,multipart:{}}}});
+ const report=await runScenario(upload,{action:'save',files:[{field:'doc',name:'a.txt',text:'ok'}],expect:{status:200,executions:1,cleanup:true,kind:'json'}});
+ expect(report.status).toBe('passed');
+ const patch=await defineForm({...base,actions:{save:{...base.actions.save,patch:true,rules:{qty:['qty']}}}});
+ const s={action:'save',revision:'1',changes:[{op:'set',name:'qty',values:['2']}],snapshot:{revision:'1',entries:[]},expect:{status:422,executions:0,issues:[{code:'CUSTOM',address:[{field:'qty'}]}]}} as const;
+ expect((await runScenario(patch,s)).status).toBe('incomplete');
+ const rules={qty:()=>[{code:'CUSTOM',address:[{field:'qty'}]}]};
+ expect((await runScenario(patch,s,{rules})).status).toBe('passed');
+ expect((await runScenario(patch,{...s,expect:{...s.expect,issues:[]}},{rules})).status).toBe('failed');
+});

@@ -5,7 +5,9 @@ import { decode } from './decode.ts';
 import type { FormEntry } from '../runtime/wire.ts';
 import { validateOutputObject } from '../runtime/output.ts';
 
-type Fixture = { id: string; action: string } & (
+import {runScenario,type Scenario,type FixtureBindings} from './scenario.ts';
+export type Fixture = { id: string; action: string } & (
+  | ({kind:'request'} & Scenario)
   | { kind: 'template'; html: string }
   | { kind: 'scenario'; entries: FormEntry[]; issues: string[] }
   | { kind: 'output'; value: unknown }
@@ -19,6 +21,7 @@ export async function inspectWorkspace(
   workspace: Workspace,
   environment: string,
   previous: Readonly<Record<string, Checkpoint>> = {},
+  bindings: FixtureBindings = {},
 ) {
   keys(workspace, ['format', 'projects']);
   if (workspace.format !== 'typehtml-verify/6' || !Array.isArray(workspace.projects) || !workspace.projects.length)
@@ -36,7 +39,7 @@ export async function inspectWorkspace(
       project.checks.map(async (f) => ({
         id: f.id,
         action: f.action,
-        kind: f.kind,
+        kind: f.kind==='request'?'scenario' as const:f.kind,
         source: await hash(f),
         ...(f.kind === 'evidence' && { nodes: [f.node], local: true }),
       })),
@@ -49,12 +52,13 @@ export async function inspectWorkspace(
         const fixture = fixtures.get(check.id)!;
         const plan = graph.plans[fixture.action]!;
         switch (fixture.kind) {
+          case 'request':return (await runScenario(graph,fixture,bindings)).status;
           case 'template': {
             const report = await inspectHtml(graph, fixture.html);
             return !report.problems.length && report.actions.includes(plan.digest) && report.actions.length === 1;
           }
           case 'scenario': {
-            if (plan.multipart || plan.action.patch || plan.action.binding || plan.action.rules) return false;
+            if (plan.multipart || plan.action.patch || plan.action.binding || plan.action.rules) return 'unsupported';
             const entries = fixture.entries;
             if (
               !Array.isArray(entries) ||
@@ -66,7 +70,7 @@ export async function inspectWorkspace(
             return (await hash(issues.map((i) => i.code))) === (await hash(fixture.issues));
           }
           case 'output': {
-            if (plan.action.output === 'opaque') return false;
+            if (plan.action.output === 'opaque') return 'unsupported';
             try {
               validateOutputObject(plan.action.output, fixture.value);
               return true;
@@ -89,6 +93,6 @@ export async function inspectWorkspace(
     projects,
     checkpoints,
     passed: projects.every((p) => !p.failed.length),
-    coverage: 'offline declaration and native control checks',
+    coverage: 'offline declarations, native controls and isolated request fixtures',
   };
 }
