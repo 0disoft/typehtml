@@ -38,7 +38,7 @@ export async function inspectWorkspace(
     const fixtures = new Map(project.checks.map((f) => [f.id, f]));
     const diagnostics: Record<
       string,
-      { action: string; expected: number; actual?: number; reason?: string; missing: string[] }
+      { action: string; expected?: number; actual?: number; reason?: string; missing: string[] }
     > = Object.create(null);
     const checks = await Promise.all(
       project.checks.map(async (f) => ({
@@ -67,7 +67,7 @@ export async function inspectWorkspace(
             if (r.status !== 'passed')
               diagnostics[check.id] = {
                 action: fixture.action,
-                expected: fixture.expect.status,
+                ...(Number.isInteger(fixture.expect?.status) && { expected: fixture.expect.status }),
                 actual: r.actual?.status,
                 reason: r.status === 'error' ? 'runtime error' : r.reason,
                 missing: missingBindings(graph, bindings, fixture.action),

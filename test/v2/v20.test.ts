@@ -1,4 +1,7 @@
 import { test, expect } from 'bun:test';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { inspectWorkspace, type Workspace } from '../../src/v2/workspace.ts';
 import { base } from './core.test.ts';
 import { defineForm, hash, verify } from '../../src/v2/index.ts';
@@ -33,6 +36,37 @@ test('request replay distinguishes null from omitted output even with an old pas
     expect(result.projects[0]?.statuses).toEqual({ nil: 'error', omitted: 'passed' });
     expect(result.projects[0]?.diagnostics.nil?.actual).toBe(500);
     expect(result.checkpoints.p?.passed.nil).toBeUndefined();
+  }
+});
+
+test('verify v2 reports missing expectations without abandoning the remaining requests', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'th-incomplete-'));
+  try {
+    const file = join(dir, 'workspace.json');
+    const request = { kind: 'request', action: 'save', entries: [{ key: 'qty', value: '1' }] };
+    const checks = [
+      { ...request, id: 'missing' },
+      { ...request, id: 'empty', expect: null },
+      { ...request, id: 'valid', expect: { status: 200 } },
+    ];
+    await writeFile(file, JSON.stringify({
+      format: 'typehtml-verify/6', projects: [{ id: 'p', definition: base, checks }],
+    }));
+    const result = Bun.spawnSync([
+      process.execPath, join(import.meta.dir, '../../src/cli.ts'),
+      'verify', 'v2', '--config', file, '--environment', 'local',
+    ]);
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr.toString()).toBe('');
+    const report = JSON.parse(result.stdout.toString());
+    expect(report.passed).toBe(false);
+    expect(report.projects[0].statuses).toEqual({ missing: 'incomplete', empty: 'incomplete', valid: 'passed' });
+    expect(report.projects[0].diagnostics.missing).toEqual({
+      action: 'save', reason: 'missing plan or expected status', missing: [],
+    });
+    expect(Object.keys(report.checkpoints.p.passed)).toEqual(['valid']);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
 });
 
