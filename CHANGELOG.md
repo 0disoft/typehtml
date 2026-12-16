@@ -1,5 +1,7 @@
 # Changelog
 
+## 2.32.0 — Reuse decoded fields and row tokens within each reconciliation
+
 ## 2.31.0 — Share three-way order decisions and expose conflict details
 
 ## 2.30.0 — Inspect patch transport budgets with exact or minimum tokens

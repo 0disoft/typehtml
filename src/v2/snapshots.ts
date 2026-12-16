@@ -10,40 +10,54 @@ class Group {
   values = new Map<string, string[]>();
   rows = new Map<string, Map<string, Group>>();
 }
-function tree(plan: Plan, snapshot: Snapshot) {
-  const root = new Group();
-  for (const { key, value } of snapshot.entries) {
-    const field = resolveField(plan.fields, key);
-    if (!field || typeof value !== 'string') throw new TypeError('unknown field');
-    let group = root,
-      name = '';
-    for (const part of field.address) {
-      if ('field' in part) name = part.field;
-      else {
-        if (!group.rows.has(name)) group.rows.set(name, new Map());
-        const rows = group.rows.get(name)!;
-        if (!rows.has(part.row)) rows.set(part.row, new Group());
-        group = rows.get(part.row)!;
-      }
+class Analysis {
+  private readonly fields = new Map<string, NonNullable<ReturnType<typeof resolveField>>>();
+  private readonly tokens = new Map<string, string>();
+  constructor(readonly plan: Plan) {}
+  prefix(name: string, id: string) {
+    let token = this.tokens.get(id);
+    if (!token) {
+      token = encodeRowKey(id);
+      this.tokens.set(id, token);
     }
-    if (!group.values.has(name)) group.values.set(name, []);
-    group.values.get(name)!.push(value);
+    return name + '{' + token + '}.';
   }
-  return root;
+  tree(snapshot: Snapshot) {
+    const root = new Group();
+    for (const { key, value } of snapshot.entries) {
+      const field = this.fields.get(key) ?? resolveField(this.plan.fields, key);
+      if (!field || typeof value !== 'string') throw new TypeError('unknown field');
+      this.fields.set(key, field);
+      let group = root,
+        name = '';
+      for (const part of field.address) {
+        if ('field' in part) name = part.field;
+        else {
+          if (!group.rows.has(name)) group.rows.set(name, new Map());
+          const rows = group.rows.get(name)!;
+          if (!rows.has(part.row)) rows.set(part.row, new Group());
+          group = rows.get(part.row)!;
+        }
+      }
+      if (!group.values.has(name)) group.values.set(name, []);
+      group.values.get(name)!.push(value);
+    }
+    return root;
+  }
 }
-function flatten(fields: Fields, group: Group, prefix = '', entries: FormEntry[] = []) {
+function flatten(analysis: Analysis, fields: Fields, group: Group, prefix = '', entries: FormEntry[] = []) {
   for (const [name, node] of Object.entries(fields)) {
     if (node.type === 'collection') {
       for (const [id, row] of group.rows.get(name) ?? []) {
-        if (!same(row.values.get(node.key), [id])) throw new TypeError('invalid identity');
-        flatten(node.fields, row, prefix + name + '{' + encodeRowKey(id) + '}.', entries);
+        const identity = row.values.get(node.key);
+        if (identity?.length !== 1 || identity[0] !== id) throw new TypeError('invalid identity');
+        flatten(analysis, node.fields, row, analysis.prefix(prefix + name, id), entries);
       }
     } else for (const value of group.values.get(name) ?? []) entries.push({ key: prefix + name, value });
   }
   return entries;
 }
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-const prefixOf = (name: string, id: string) => name + '{' + encodeRowKey(id) + '}.';
 
 // Retain a longest ordered subsequence so a rotation costs one move.
 function stableRows(left: Map<string, Group>, right: Map<string, Group>) {
@@ -94,7 +108,15 @@ export function inspectPatch(plan: Plan, base: Snapshot, edited: Snapshot, token
     reason: report.reason ?? result.kind.toUpperCase().replaceAll('-', '_'),
   } as const;
 }
-function analyze(plan: Plan, base: Snapshot, edited: Snapshot, tokens: PatchTokens, report: Diagnostic) {
+function analyze(
+  plan: Plan,
+  base: Snapshot,
+  edited: Snapshot,
+  tokens: PatchTokens,
+  report: Diagnostic,
+  analysis = new Analysis(plan),
+  trees?: [Group, Group],
+) {
   function fail(reason: string, actual?: number, limit?: number, field?: string) {
     Object.assign(report, { reason, actual, limit, field });
     return { kind: 'invalid' } as const;
@@ -127,7 +149,7 @@ function analyze(plan: Plan, base: Snapshot, edited: Snapshot, tokens: PatchToke
       const left = a.rows.get(key) ?? new Map<string, Group>(),
         right = b.rows.get(key) ?? new Map<string, Group>();
       for (const [row, item] of left)
-        if (!right.has(row)) append({ op: 'remove', name, row }, -flatten(node.fields, item).length);
+        if (!right.has(row)) append({ op: 'remove', name, row }, -flatten(analysis, node.fields, item).length);
       const stable = stableRows(left, right);
       let before: string | undefined;
       for (const row of [...right.keys()].reverse()) {
@@ -141,15 +163,14 @@ function analyze(plan: Plan, base: Snapshot, edited: Snapshot, tokens: PatchToke
       for (const [id, item] of right) {
         const prior = left.get(id) ?? new Group();
         if (!left.has(id)) prior.values = item.values;
-        visit(node.fields, prior, item, prefixOf(name, id));
+        visit(node.fields, prior, item, analysis.prefix(name, id));
       }
     }
   }
   try {
-    const a = tree(plan, base),
-      b = tree(plan, edited);
-    flatten(plan.fields, a);
-    const target = flatten(plan.fields, b);
+    const [a, b] = trees ?? [analysis.tree(base), analysis.tree(edited)];
+    flatten(analysis, plan.fields, a);
+    const target = flatten(analysis, plan.fields, b);
     visit(plan.fields, a, b, '');
     if (changes.length > 256) {
       Object.assign(report, { actual: changes.length, limit: 256 });
@@ -163,7 +184,7 @@ function analyze(plan: Plan, base: Snapshot, edited: Snapshot, tokens: PatchToke
     const entries = applyPatch(plan, base, base.revision, parsePatch(patch));
     // Structural failures throw. Field issues remain submittable for normal 422 feedback.
     decode(plan, entries);
-    if (!same(flatten(plan.fields, tree(plan, { entries, revision: base.revision })), target))
+    if (!same(flatten(analysis, plan.fields, analysis.tree({ entries, revision: base.revision })), target))
       return { kind: 'unsupported' } as const;
     if (base.revision.includes('\0') || !base.revision.isWellFormed()) return fail('INVALID_REVISION');
     const csrf = tokens.csrfToken ?? 'x';
@@ -216,6 +237,7 @@ export function reconcileDetailed(
 ) {
   if (base.revision !== local.revision) return { kind: 'stale' } as const;
   const conflicts: string[] = [];
+  const analysis = new Analysis(plan);
   const details: ConflictDetail[] = [];
   function resolve(key: string, kind: ConflictDetail['kind']) {
     if (choices[key]) return choices[key];
@@ -249,13 +271,13 @@ export function reconcileDetailed(
         z = c.rows.get(k) ?? new Map<string, Group>();
       const order = mergeOrder([...x.keys()], [...y.keys()], [...z.keys()], () => resolve(key + '#order', 'row-order'));
       for (const id of order) {
-        const p = prefixOf(key, id);
+        const p = analysis.prefix(key, id);
         const prior = x.get(id),
           l = y.get(id),
           r = z.get(id);
         if (prior && l && r) rows.set(id, merge(node.fields, prior, l, r, p));
         else {
-          const data = (g?: Group) => g && flatten(node.fields, g);
+          const data = (g?: Group) => g && flatten(analysis, node.fields, g);
           const selected = choose(
             p.slice(0, -1),
             data(prior),
@@ -270,11 +292,16 @@ export function reconcileDetailed(
     return out;
   }
   try {
-    const result = merge(plan.fields, tree(plan, base), tree(plan, local), tree(plan, remote), '');
-    const preview = { revision: remote.revision, entries: flatten(plan.fields, result) };
+    const server = analysis.tree(remote);
+    const result = merge(plan.fields, analysis.tree(base), analysis.tree(local), server, '');
+    const preview = { revision: remote.revision, entries: flatten(analysis, plan.fields, result) };
     return conflicts.length
       ? ({ kind: 'conflict', conflicts, preview, details } as const)
-      : ({ kind: 'resolved', preview, patch: diffSnapshots(plan, remote, preview) } as const);
+      : ({
+          kind: 'resolved',
+          preview,
+          patch: analyze(plan, remote, preview, {}, {}, analysis, [server, result]),
+        } as const);
   } catch {
     return { kind: 'invalid' } as const;
   }
