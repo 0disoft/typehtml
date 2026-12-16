@@ -1,5 +1,7 @@
 # Changelog
 
+## 2.27.0 — Commit SQLite action results and v2 receipts atomically
+
 ## 2.26.0 — Connect submission lifecycle to React effects and Svelte actions
 
 ## 2.25.0 — Index ordered rows and minimize move counts

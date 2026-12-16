@@ -6,8 +6,20 @@ import { validateOutputObject } from '../runtime/output.ts';
 import { hash } from './graph.ts';
 import type { Context } from './runtime.ts';
 
+type Receipt = {
+  format: 'typehtml-receipt/2';
+  contract: string;
+  outputDigest: string;
+  inputDigest: string;
+  result: IdempotencyJson;
+};
 export interface Receipts<P> {
   store: IdempotencyStore;
+  atomic?(
+    ctx: Context<P>,
+    identity: import('../form/idempotency-core.ts').IdempotencyIdentity,
+    wrap: (result: IdempotencyJson) => Receipt,
+  ): Receipt;
   /** Map reviewed prior contract digests to an explicit replay or result migration. */
   compatibility?: Readonly<Record<string, 'reuse' | ((value: IdempotencyJson) => IdempotencyJson)>>;
   principalScope(principal: Readonly<P>): string;
@@ -30,24 +42,34 @@ export async function recorded<P>(formId: string, ctx: Context<P>, policy: Recei
     sha256Utf8,
   );
   const outputDigest = await hash(plan.action.output);
-  const { value } = await executeIdempotentCore(
-    {
-      scope,
-      key: requestKey,
-      inputDigest,
-      store: policy.store,
-      signal: request.signal,
-      authorize: () => true, // router already authorized this attempt, including replays
-      execute: async () => ({
-        format: 'typehtml-receipt/2',
-        contract: plan.digest,
-        outputDigest,
-        inputDigest,
-        result: (await run()) as IdempotencyJson,
-      }),
-    },
-    createIdempotencyKey,
-  );
+  const wrap = (result: IdempotencyJson): Receipt => ({
+    format: 'typehtml-receipt/2',
+    contract: plan.digest,
+    outputDigest,
+    inputDigest,
+    result:
+      plan.action.output === 'opaque' ? result : (validateOutputObject(plan.action.output, result) as IdempotencyJson),
+  });
+  const { value } = policy.atomic
+    ? { value: policy.atomic(ctx, { scope, key: requestKey, inputDigest }, wrap) }
+    : await executeIdempotentCore(
+        {
+          scope,
+          key: requestKey,
+          inputDigest,
+          store: policy.store,
+          signal: request.signal,
+          authorize: () => true, // router already authorized this attempt, including replays
+          execute: async () => ({
+            format: 'typehtml-receipt/2',
+            contract: plan.digest,
+            outputDigest,
+            inputDigest,
+            result: (await run()) as IdempotencyJson,
+          }),
+        },
+        createIdempotencyKey,
+      );
   if (
     value?.format !== 'typehtml-receipt/2' ||
     value.inputDigest !== inputDigest ||

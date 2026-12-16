@@ -199,3 +199,47 @@ export function* readReceiptMetadata(filename:string):Generator<import('../../v2
  }
  }finally{db.close();}
 }
+
+import type { Context } from '../../v2/runtime.ts';
+import type { Receipts } from '../../v2/receipt.ts';
+
+/** Keyed v2 actions only. All transactional callbacks must use this database synchronously. */
+export function sqliteReceipts<P extends object>(
+  options: Omit<Receipts<P>, 'store' | 'atomic'> & {
+    store: SqliteIdempotencyStore;
+    authorize(ctx: Context<P>, db: Database): boolean;
+    revision?(ctx: Context<P>, db: Database): string;
+    execute(ctx: Context<P>, db: Database): IdempotencyJson;
+    ttlMs?: number;
+  },
+): Receipts<P> {
+  const { authorize, execute, revision, store, ttlMs, ...policy } = options;
+  if (
+    !(store instanceof SqliteIdempotencyStore) ||
+    [authorize, execute, ...(revision ? [revision] : [])].some((fn) => typeof fn !== 'function' || isDeclaredAsync(fn))
+  )
+    throw new TypeError('expected synchronous SQLite actions');
+  return {
+    ...policy,
+    store,
+    atomic(ctx, identity, wrap) {
+      try {
+        return store.executeAtomic({
+          ...identity,
+          ttlMs,
+          signal: ctx.request.signal,
+          authorize: (db) => authorize(ctx, db),
+          execute(db) {
+            if (ctx.plan.action.patch && !revision) throw new TypeError('patch requires locked revision check');
+            if (revision && revision(ctx, db) !== ctx.revision) throw new FormHttpError(409, 'REVISION_CONFLICT');
+            return wrap(execute(ctx, db));
+          },
+        }).value;
+      } catch (error) {
+        if (error instanceof IdempotencyError && error.code === 'IDEMPOTENCY_FORBIDDEN')
+          throw new FormHttpError(404, 'NOT_FOUND');
+        throw error;
+      }
+    },
+  };
+}
