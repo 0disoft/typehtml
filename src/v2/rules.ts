@@ -40,7 +40,8 @@ export function compileRules(plan: Plan, bindings: Readonly<Record<string, Rule>
     const selected = new Set(always);
     if (changes)
       for (const change of changes) {
-        for (const [dep, rules] of index) if (affected(dep, change)) for (const i of rules) selected.add(i);
+        for (const [dep, rules] of index)
+          if (affected(dep, change, plan.fields)) for (const i of rules) selected.add(i);
       }
     const issues: Issue[] = [];
     for (const [i, { run }] of all.entries()) {

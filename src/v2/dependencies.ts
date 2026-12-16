@@ -13,9 +13,22 @@ export function acceptsDependency(fields: Fields, path: string) {
   }
   return false;
 }
-export function affected(dep: string, change: Change) {
+export function affected(dep: string, change: Change, fields: Fields) {
   const path = change.name.replace(/\{[^{}]+\}/g, '[]');
   if (dep === path || path.startsWith(dep + '[].')) return true;
-  if (change.op === 'set' || change.op === 'unset') return false;
+  if (change.op === 'set' || change.op === 'unset') {
+    // A low-level identity set/unset can create or remove a whole row.
+    const parts = path.split('[].');
+    let parent = '';
+    for (const part of parts.slice(0, -1)) {
+      const node = fields[part];
+      if (node?.type !== 'collection') return true;
+      parent += part;
+      if (path === parent + '[].' + node.key) return dep.startsWith(parent + '[].') || dep === parent + '#order';
+      parent += '[].';
+      fields = node.fields;
+    }
+    return false;
+  }
   return dep === path + '#order' || dep.startsWith(path + '[].');
 }

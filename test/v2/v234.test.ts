@@ -39,6 +39,9 @@ test('nested selective rules run conservatively for structural changes', async (
   calls.length = 0;
   await run({}, signal, [{ op: 'remove', name: 'items', row: 'A' }]);
   expect(calls).toEqual(['all', 'order', 'price']);
+  calls.length = 0;
+  await run({}, signal, [{ op: 'unset', name: 'items{QQ}.id' }]);
+  expect(calls).toEqual(['all', 'order', 'price']);
   await expect(
     defineForm({ ...base, actions: { save: { ...base.actions.save, rules: { x: ['qty[].bad'] } } } }),
   ).rejects.toThrow();
