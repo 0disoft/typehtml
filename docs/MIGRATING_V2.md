@@ -1,7 +1,7 @@
 # TypeHTML v2
 
 Use `@0disoft/typehtml/v2` or the `v2` namespace of the root or Fetch entry.
-The root now exports v2 directly. Move v1 root imports to `@0disoft/typehtml/v1` before upgrading. Regenerate older TypeScript artifacts with the matching CLI. Existing starters still use v1.
+The root now exports v2 directly. Move v1 root imports to `@0disoft/typehtml/v1` before upgrading. Regenerate older TypeScript artifacts with the matching CLI. Use --profile v2 for new projects. Older starter profiles retain their v1 imports.
 A v2 router only accepts versioned v2 targets. Keep old routes alive until
 open pages and pending operations have drained.
 
@@ -147,3 +147,111 @@ the report is advisory. Enforced exit codes are 0 ready, 3 insufficient
 evidence, 2 blocked or restricted. Review forward and rollback separately.
 Serve both handlers for staged rollout and preserve both receipt histories.
 See examples/purchase-v2.ts in the repository for an in-process replay.
+
+## Typed action handlers and progressive enhancement
+
+Use `defineActions(graph, guards, handlers)` for per-action authorize,
+execute and success callbacks. The keys follow the declared actions.
+Pass Standard Schema validators by binding ID in guards.validators for
+transformed input inference. Keep the original createRouter API for shared
+handlers. Example for a form with a send action and a required integer qty:
+
+```ts
+const handle = defineActions(graph, guards, {
+  send: {
+    authorize: ctx => canBuy(ctx.principal),
+    execute: ctx => saveQuantity(ctx.input.qty),
+    success: () => ({ location: '/received' }),
+  },
+});
+```
+
+From the browser, React or Svelte entry use the shared `v2` namespace.
+Pass the public target made on the server using browserTarget(graph, 'send').
+
+```ts
+const controller = v2.enhanceForm(form, {
+  actions: [target],
+  onInvalid: issues => renderSummary(issues),
+  onError: error => showFailure(error),
+});
+```
+
+The first argument to onInvalid contains issues for unchanged values plus
+form errors. The second argument carries the original result. Native controls
+retain their current values. The helper marks affected controls aria-invalid,
+handles cancellation via controller.cancel(), and follows success unless
+onSuccess is provided. Call controller.dispose() at unmount. Keep native
+method, action, encoding and submitters for fallback.
+
+## Editor and isolated verification
+
+Use `typehtml lsp --config purchase.v2.json` with a form/3 declaration or
+generated form-check/3 projection. The .v2.json suffix selects the v2
+server. For VS Code set typehtml.doctorConfig to that file and enable
+typehtml.liveHtml in a trusted workspace. The server analyzes open HTML
+buffers. Nested completion names describe the declaration. Use concrete
+row keys for submission. Doctor findings are advisory and separate from
+blocking problems.
+
+Use verify v2 with --jobs 4 for independent checks. The default is one.
+Check statuses are passed, failed, incomplete, unsupported and error.
+Unsuccessful checks still appear in failed for older consumers.
+Keep scenario for plain wire checks. Use request to exercise an isolated
+handler with a synthetic principal, CSRF token, upload store and execution
+counter. Example checks for an action with output opaque:
+
+```json
+{"id":"valid","action":"save","kind":"request","entries":[{"key":"qty","value":"2"}],"expect":{"status":200,"kind":"json","executions":1,"cleanup":true}}
+```
+
+Supply output for object schemas, files as field/name/text records, or
+snapshot, revision and changes for a patch. Compare structured issues by
+address and code. Use inspectV2Workspace from the doctor entry with a
+fourth argument containing trusted validators and rules where needed.
+Only provide the fifth argument's deterministic map for pure implementations
+whose version IDs change with every relevant behavior or dependency.
+Keep stateful checks serial. Imported application code never runs from a
+JSON fixture. Runtime probes are isolated tests, not production assertions.
+
+## Receipt inspection and deployment
+
+Call verifyReceiptStore only on a disposable adapter. It writes synthetic
+claims and exercises a real keyed handler. Node and Fetch can supply any
+atomic IdempotencyStore implementation. Bun can use SqliteIdempotencyStore.
+For a read-only inventory use:
+
+```sh
+typehtml receipts inspect --contract purchase.json --metadata redacted.json
+typehtml receipts inspect --contract purchase.json --adapter ./trusted-reader.mjs
+typehtml contract impact --from old.json --to new.json --workspace checks.json --directional
+```
+
+Metadata is an array of ReceiptMetadata records. A trusted module may
+instead export readReceiptMetadata(formId) returning an iterable or async
+iterable. For Bun, wrap readReceiptMetadata(databaseFilename) from the
+sqlite/idempotency entry. The inspector never runs result converters.
+Treat conversion counts as review candidates. Keep old keys blocked until
+their state is resolved. Directional input compatibility and live route
+availability are independent.
+
+Supply a deployment inventory with environment, baseline and candidate
+(each with build and routes containing the exact generated paths served),
+and scenarios mapping every action ID to a nonempty array of fixture IDs.
+Use a separate inventory per deployment environment. Example commands:
+
+```sh
+typehtml verify release --baseline old.json --candidate new.json --deployment routes.json --probe ./trusted-fixtures.mjs --save observations.json
+typehtml verify release --baseline old.json --candidate new.json --deployment routes.json --evidence observations.json --format html --enforce
+```
+
+Adapter and probe modules run as trusted local code. Use isolated targets
+and synthetic data only. The fixture(context) export receives client and
+server graphs, clientBuild, serverBuild, environment, action and scenario.
+It returns origin, send(target) yielding a structured Response, check(result)
+and, for keyed actions, receipts() validating the replay. The host may use
+an in-process handler or capture responses from a browser. Receipts and
+evidence must be freshly checked for every required build pair. The CLI
+does not discover deployed routes, contact a production service by itself,
+or execute a deployment. Advisory JSON is the default. Text and HTML
+include remediation for restricted or missing observations.

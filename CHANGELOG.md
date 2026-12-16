@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.19.0 — v2 application and rollout tooling
+
+- 2.10–2.12 add the native v2 starter, indexed patch processing and typed per-action handlers.
+- 2.13–2.15 add progressive HTML enhancement, editor diagnostics and isolated request fixtures.
+- 2.16–2.17 add bounded verification workers, explicit deterministic binding versions and receipt inspection.
+- 2.18–2.19 add directional impact, workspace consumers, deployment inventories and build-scoped observations with text and HTML reports.
+- See [the v2 guide](docs/MIGRATING_V2.md) for CLI examples and adapter requirements.
+
 ## 2.9.0 — Versioned native form contracts
 
 - 2.0 introduced the form/3 compiler, action-specific URLs, structured keyed errors, receipts and migration commands.
