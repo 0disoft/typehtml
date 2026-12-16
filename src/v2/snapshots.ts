@@ -1,7 +1,8 @@
+import { decision, mergeOrder } from './merge.ts';
 import { applyPatch, parsePatch, type Change, type Snapshot } from './patch.ts';
 import { isValidRequestKey } from '../form/request-key.ts';
 import { decode, resolveField } from './decode.ts';
-import { encodeRowKey } from '../form/row-address.ts';
+import { encodeRowKey, decodeRowKey } from '../form/row-address.ts';
 import type { Fields, Plan } from './graph.ts';
 import { WireError, entrySizeFailure, type FormEntry } from '../runtime/wire.ts';
 
@@ -194,7 +195,19 @@ function analyze(plan: Plan, base: Snapshot, edited: Snapshot, tokens: PatchToke
   }
 }
 
-export function reconcileSnapshots(
+export interface ConflictDetail {
+  key: string;
+  kind: 'row-order' | 'value' | 'delete-edit' | 'concurrent-insert';
+  address: import('./decode.ts').Address;
+  choices: readonly ['local', 'remote'];
+}
+export function reconcileSnapshots(...args: Parameters<typeof reconcileDetailed>) {
+  const result = reconcileDetailed(...args);
+  if (result.kind !== 'conflict') return result;
+  const { details, ...legacy } = result;
+  return legacy;
+}
+export function reconcileDetailed(
   plan: Plan,
   base: Snapshot,
   local: Snapshot,
@@ -203,12 +216,22 @@ export function reconcileSnapshots(
 ) {
   if (base.revision !== local.revision) return { kind: 'stale' } as const;
   const conflicts: string[] = [];
-  function choose<T>(key: string, a: T, b: T, c: T) {
-    if (same(a, b)) return c;
-    if (same(a, c) || same(b, c)) return b;
-    if (choices[key] === 'local') return b;
-    if (choices[key] !== 'remote') conflicts.push(key);
-    return c;
+  const details: ConflictDetail[] = [];
+  function resolve(key: string, kind: ConflictDetail['kind']) {
+    if (choices[key]) return choices[key];
+    conflicts.push(key);
+    const address: Array<ConflictDetail['address'][number]> = [];
+    for (const part of key.replace(/#order$/, '').split('.')) {
+      const [field, token] = part.split('{');
+      address.push({ field: field! });
+      if (token) address.push({ row: decodeRowKey(token.slice(0, -1))! });
+    }
+    details.push({ key, kind, address, choices: ['local', 'remote'] });
+    return 'remote' as const;
+  }
+  function choose<T>(key: string, a: T, b: T, c: T, kind: ConflictDetail['kind'] = 'value') {
+    const d = decision(a, b, c);
+    return (d === 'conflict' ? resolve(key, kind) : d) === 'local' ? b : c;
   }
   function merge(fields: Fields, a: Group, b: Group, c: Group, path: string) {
     const out = new Group();
@@ -224,23 +247,7 @@ export function reconcileSnapshots(
       const x = a.rows.get(k) ?? new Map<string, Group>(),
         y = b.rows.get(k) ?? new Map<string, Group>(),
         z = c.rows.get(k) ?? new Map<string, Group>();
-      const original = [...x.keys()].filter((id) => y.has(id) && z.has(id));
-      const left = [...y.keys()],
-        right = [...z.keys()];
-      const order = choose(
-        key + '#order',
-        original,
-        left.filter((id) => z.has(id)),
-        right.filter((id) => y.has(id)),
-      );
-      for (const sequence of [right, left]) {
-        let at = 0;
-        for (const id of sequence) {
-          const found = order.indexOf(id);
-          if (found < 0) order.splice(at++, 0, id);
-          else at = found + 1;
-        }
-      }
+      const order = mergeOrder([...x.keys()], [...y.keys()], [...z.keys()], () => resolve(key + '#order', 'row-order'));
       for (const id of order) {
         const p = prefixOf(key, id);
         const prior = x.get(id),
@@ -249,7 +256,13 @@ export function reconcileSnapshots(
         if (prior && l && r) rows.set(id, merge(node.fields, prior, l, r, p));
         else {
           const data = (g?: Group) => g && flatten(node.fields, g);
-          const selected = choose(p.slice(0, -1), data(prior), data(l), data(r));
+          const selected = choose(
+            p.slice(0, -1),
+            data(prior),
+            data(l),
+            data(r),
+            prior ? 'delete-edit' : 'concurrent-insert',
+          );
           if (selected) rows.set(id, same(selected, data(l)) ? l! : r!);
         }
       }
@@ -260,7 +273,7 @@ export function reconcileSnapshots(
     const result = merge(plan.fields, tree(plan, base), tree(plan, local), tree(plan, remote), '');
     const preview = { revision: remote.revision, entries: flatten(plan.fields, result) };
     return conflicts.length
-      ? ({ kind: 'conflict', conflicts, preview } as const)
+      ? ({ kind: 'conflict', conflicts, preview, details } as const)
       : ({ kind: 'resolved', preview, patch: diffSnapshots(plan, remote, preview) } as const);
   } catch {
     return { kind: 'invalid' } as const;

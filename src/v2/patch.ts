@@ -1,3 +1,4 @@
+import { decision, mergeOrder } from './merge.ts';
 import { decodeStrictJson } from '../contract/strict-json-data.ts';
 import { WireError, type FormEntry } from '../runtime/wire.ts';
 import { FormHttpError } from '../form/boundary.ts';
@@ -171,7 +172,12 @@ export function mergeEdits(submitted: Snapshot, current: Snapshot, server: Snaps
     }
     const edited =
       !same(a.get(key), b.get(key)) || (preserved.size > 0 && prefixes(key).some((prefix) => preserved.has(prefix)));
-    if (edited && !same(a.get(key), c.get(key)) && !same(b.get(key), c.get(key))) conflicts.push(key);
+    if (
+      edited &&
+      (decision(a.get(key), b.get(key), c.get(key)) === 'conflict' ||
+        (same(a.get(key), b.get(key)) && !same(a.get(key), c.get(key))))
+    )
+      conflicts.push(key);
     for (const value of (edited ? b : c).get(key) ?? []) entries.push({ key, value });
   }
   // Compare the order of shared rows separately from insertions and deletions.
@@ -179,30 +185,19 @@ export function mergeEdits(submitted: Snapshot, current: Snapshot, server: Snaps
     const changed = new Map<string, string[]>();
     for (const [name, rows] of remote) {
       const edited = local.get(name) ?? [];
-      const prior = (original.get(name) ?? []).filter((row) => localRows.has(row) && serverRows.has(row));
-      const localOrder = edited.filter((row) => serverRows.has(row));
-      const serverOrder = rows.filter((row) => localRows.has(row));
-      const useServer = same(prior, localOrder);
-      if (!useServer && !same(prior, serverOrder) && !same(localOrder, serverOrder)) conflicts.push(name + '#order');
-      const primary = useServer ? rows : edited;
-      const secondary = useServer ? edited : rows;
-      const present = useServer ? serverRows : localRows;
-      // Keep each side's additions immediately after their preceding shared row.
-      const after = new Map<string, string[]>();
-      let anchor = '';
-      for (const row of secondary) {
-        if (present.has(row)) anchor = row;
-        else {
-          if (!after.has(anchor)) after.set(anchor, []);
-          after.get(anchor)!.push(row);
-        }
-      }
-      const target = after.get('') ?? [];
-      for (const row of primary) {
-        target.push(row);
-        for (const added of after.get(row) ?? []) target.push(added);
-      }
-      changed.set(name, target);
+      changed.set(
+        name,
+        mergeOrder(
+          original.get(name) ?? [],
+          edited,
+          rows,
+          () => {
+            conflicts.push(name + '#order');
+            return 'local';
+          },
+          true,
+        ),
+      );
     }
     const slots = new Map<string, number[]>();
     entries.forEach(({ key }, index) => {
