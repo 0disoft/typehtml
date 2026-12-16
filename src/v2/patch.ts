@@ -169,7 +169,10 @@ export function mergeEdits(submitted: Snapshot, current: Snapshot, server: Snaps
     for (const [name, rows] of remote) {
       const edited = local.get(name) ?? [];
       const prior = (original.get(name) ?? []).filter((row) => localRows.has(row) && serverRows.has(row));
-      const useServer = same(prior, edited.filter((row) => serverRows.has(row)));
+      const localOrder = edited.filter((row) => serverRows.has(row));
+      const serverOrder = rows.filter((row) => localRows.has(row));
+      const useServer = same(prior, localOrder);
+      if (!useServer && !same(prior, serverOrder) && !same(localOrder, serverOrder)) conflicts.push(name + '#order');
       const primary = useServer ? rows : edited;
       const secondary = useServer ? edited : rows;
       const present = useServer ? serverRows : localRows;

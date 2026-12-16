@@ -73,8 +73,14 @@ test('order choices include rows inserted by both sides and survive patch applic
       return [{ key: row.identity.name, value: id }, { key: row.name('qty'), value: '1' }];
     }),
   });
-  for (const [before, left, right] of [['abc', 'bxac', 'cxba'], ['ab', 'xab', 'abx']] as const) {
+  for (const [left, right] of [['bac', 'bac'], ['bac', 'abc'], ['abc', 'bca']] as const) {
+    expect(mergeEdits(state('abc', '1'), state(left, '1'), state(right, '2')).conflicts).toEqual([]);
+  }
+  for (const [before, left, right] of [['abc', 'bac', 'bca'], ['abc', 'bxac', 'cxba'], ['ab', 'xab', 'abx']] as const) {
     const base = state(before, '1'), local = state(left, '1'), remote = state(right, '2');
+    expect(mergeEdits(base, local, remote)).toEqual({
+      entries: local.entries, revision: '2', conflicts: ['items#order'],
+    });
     expect(reconcileSnapshots(plan, base, local, remote)).toMatchObject({
       kind: 'conflict', conflicts: ['items#order'],
     });
