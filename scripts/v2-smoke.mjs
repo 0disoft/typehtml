@@ -1,0 +1,122 @@
+import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { spawnSync } from 'node:child_process';
+import assert from 'node:assert/strict';
+const cwd = await mkdtemp(join(tmpdir(), 'typehtml-219-fixture-'));
+const run = (tool, args, code = 0) => {
+  const result = spawnSync(tool, args, { cwd, encoding: 'utf8', timeout: 120000 });
+  assert.equal(result.status, code, result.stderr + ' ' + result.stdout);
+  return result.stdout;
+};
+const write = (name, data) => writeFile(join(cwd, name), typeof data === 'string' ? data : JSON.stringify(data));
+try {
+  await write('package.json', { type: 'module', private: true });
+  run('bun', [
+    'add',
+    '--ignore-scripts',
+    resolve('artifacts/0disoft-typehtml-' + JSON.parse(await readFile('package.json', 'utf8')).version + '.tgz'),
+  ]);
+  const cli = (...args) => run('node', ['node_modules/@0disoft/typehtml/dist/cli.js', ...args]);
+  await write(
+    'test.ts',
+    `import {defineForm,defineActions,type StandardSchemaV1} from '@0disoft/typehtml';
+const g=await defineForm({format:'typehtml-form/3',id:'p',fields:{qty:{type:'integer',required:true},name:{type:'string',required:true}},actions:{
+save:{path:'/save',input:['qty'],output:{type:'object',additionalProperties:false,properties:{total:{type:'integer'}},required:['total']}},
+draft:{path:'/draft',output:'opaque',binding:'trim'}}});
+declare const trim:StandardSchemaV1<unknown,{normalized:string}>;
+defineActions(g,{validators:{trim},allowedOrigins:['https://x.test'],authenticate:()=>({id:1}),csrfToken:()=>'token'},{
+save:{authorize:ctx=>ctx.principal.id===1,execute:ctx=>{
+// @ts-expect-error name is absent from save
+ctx.input.name;
+return {total:ctx.input.qty+1}},success:o=>({location:'/ok/'+o.total.toFixed()})},
+draft:{authorize:()=>true,execute:ctx=>ctx.input.normalized.trim(),success:()=>({location:'/ok'})}
+});`,
+  );
+  await write('tsconfig.json', {
+    compilerOptions: {
+      strict: true,
+      noEmit: true,
+      skipLibCheck: false,
+      target: 'ESNext',
+      module: 'NodeNext',
+      types: [],
+      lib: ['ESNext', 'DOM', 'DOM.Iterable'],
+    },
+    files: ['test.ts'],
+  });
+  run('bun', [resolve('node_modules/typescript/bin/tsc'), '-p', 'tsconfig.json']);
+  console.log('installed consumer type inference passed');
+  const def = {
+    format: 'typehtml-form/3',
+    id: 'p',
+    fields: { qty: { type: 'integer', required: true } },
+    actions: { save: { path: '/save', output: 'opaque' } },
+  };
+  await write('form.json', def);
+  const { actions } = JSON.parse(cli('generate', 'v2', '--contract', 'form.json', '--to', 'projection.v2.json'));
+  await write('ws.json', {
+    format: 'typehtml-verify/6',
+    projects: [
+      {
+        id: 'p',
+        definition: def,
+        checks: [
+          {
+            id: 'x',
+            action: 'save',
+            kind: 'request',
+            entries: [{ key: 'qty', value: '1' }],
+            expect: { executions: 1, status: 200 },
+          },
+        ],
+      },
+    ],
+  });
+  const args = ['verify', 'v2', '--config', 'ws.json', '--environment', 'test', '--jobs', '2'];
+  assert.equal(JSON.parse(cli(...args, '--checkpoint', 'a.json')).passed, true);
+  assert.deepEqual(JSON.parse(cli(...args, '--previous', 'a.json')).projects[0].reused, ['x']);
+  assert.ok(
+    JSON.parse(
+      cli('contract', 'impact', '--from', 'form.json', '--to', 'form.json', '--workspace', 'ws.json', '--directional'),
+    ).directions,
+  );
+  await write('meta.json', []);
+  assert.equal(JSON.parse(cli('receipts', 'inspect', '--contract', 'form.json', '--metadata', 'meta.json')).review, 0);
+  await write('deployment.json', {
+    environment: 'e',
+    baseline: { build: 'a', routes: actions },
+    candidate: { build: 'b', routes: actions },
+    scenarios: { save: ['submit'] },
+  });
+  await write(
+    'probe.mjs',
+    `import {createRouter,MEDIA} from '@0disoft/typehtml';
+export function fixture({server}){const origin='https://demo.test';const h=createRouter(server,{allowedOrigins:[origin],authenticate:()=>({}),csrfToken:()=>'test',authorize:()=>true,execute:()=>({}),success:()=>({location:'/ok'})});return {origin,send:t=>h(new Request(origin+t.url,{method:'POST',headers:{origin,accept:MEDIA},body:new URLSearchParams('_bc_csrf=test&qty=3')})),check:r=>r.status==='success'}}`,
+  );
+  const check = [
+    'verify',
+    'release',
+    '--baseline',
+    'form.json',
+    '--candidate',
+    'form.json',
+    '--deployment',
+    'deployment.json',
+    '--enforce',
+  ];
+  assert.equal(JSON.parse(cli(...check, '--probe', 'probe.mjs', '--save', 'evidence.json')).decision, 'ready');
+  assert.equal(JSON.parse(await readFile(join(cwd, 'evidence.json'))).length, 4);
+  for (const format of ['html', 'text'])
+    assert.match(cli(...check, '--evidence', 'evidence.json', '--format', format), /decision ready/);
+  console.log('isolated CLI jobs, inspection, directional impact, rollout probe and reports passed');
+  if (process.argv.includes('--browser')) {
+    run('bun', ['add', '--ignore-scripts', 'playwright@1.66.0']);
+    await write('probe.mjs', await readFile('scripts/probes/v2-browser.mjs', 'utf8'));
+    await write('browser.mjs', "import {v2} from '@0disoft/typehtml/browser';export const enhanceForm=v2.enhanceForm;");
+    run('bun', ['build', 'browser.mjs', '--target', 'browser', '--outfile', 'client.js']);
+    console.log(run('node', ['probe.mjs']));
+  }
+} finally {
+  await rm(cwd, { recursive: true, force: true });
+}
