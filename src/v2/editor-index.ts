@@ -1,4 +1,4 @@
-import { parseHtmlDocument, findSubmitters, resolveEffectiveTarget } from '../doctor/html.ts';
+import { attribute, parseHtmlDocument, findSubmitters, resolveEffectiveTarget } from '../doctor/html.ts';
 import type { Graph, Plan } from './graph.ts';
 
 export function indexControls(graph: Graph, html: string) {
@@ -14,22 +14,29 @@ export function indexControls(graph: Graph, html: string) {
     };
     const all = [...new Set([null, ...findSubmitters(form)].flatMap(plans))];
     return form.controls.flatMap((c) => {
-      const loc = c.element.sourceCodeLocation?.attrs?.name;
-      if (!loc || !c.name) return [];
-      const attr = html.slice(loc.startOffset, loc.endOffset);
-      const prefix = /^name\s*=\s*["']?/i.exec(attr)?.[0];
-      if (!prefix || attr.includes('\n')) return [];
-      const literal = attr.slice(prefix.length).replace(/["']$/, '');
-      const line = loc.startLine - 1,
-        character = loc.startCol - 1 + prefix.length;
-      return [
-        {
-          raw: c.name,
-          key: c.name.replace(/\{[^}]+\}/g, '[]'),
-          plans: c.type === 'submit' || c.type === 'image' ? plans(c) : all,
-          range: { start: { line, character }, end: { line, character: character + literal.length } },
-        },
-      ];
+      if (!c.name) return [];
+      const attrs = ['name'];
+      if (['textarea', 'hidden', 'text', 'search', 'email', 'url', 'tel', 'password'].includes(c.type))
+        attrs.push('dirname');
+      return attrs.flatMap((key) => {
+        const loc = c.element.sourceCodeLocation?.attrs?.[key];
+        const name = attribute(c.element, key);
+        if (!loc || !name) return [];
+        const attr = html.slice(loc.startOffset, loc.endOffset);
+        const prefix = /^(?:dir)?name\s*=\s*["']?/i.exec(attr)?.[0];
+        if (!prefix || attr.includes('\n')) return [];
+        const literal = attr.slice(prefix.length).replace(/["']$/, '');
+        const line = loc.startLine - 1,
+          character = loc.startCol - 1 + prefix.length;
+        return [
+          {
+            raw: name,
+            key: name.replace(/\{[^}]+\}/g, '[]'),
+            plans: c.type === 'submit' || c.type === 'image' ? plans(c) : all,
+            range: { start: { line, character }, end: { line, character: character + literal.length } },
+          },
+        ];
+      });
     });
   });
 }
