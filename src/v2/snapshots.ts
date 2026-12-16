@@ -70,24 +70,37 @@ export function diffSnapshots(plan: Plan, base: Snapshot, edited: Snapshot) {
   if (!plan.action.patch || plan.multipart) return { kind: 'unsupported' } as const;
   if (!base.revision || base.revision !== edited.revision) return { kind: 'stale' } as const;
   const changes: Change[] = [];
+  const shrinking = new Set<Change>();
+  let size = base.entries.length;
+  let overflow = false;
+  function append(change: Change, delta: number) {
+    changes.push(change);
+    if (delta < 0) shrinking.add(change);
+    size += delta;
+    if (size > plan.limits.maxEntries) overflow = true;
+  }
   function visit(fields: Fields, a: Group, b: Group, path: string) {
     for (const [key, node] of Object.entries(fields)) {
       const name = path + key;
       if (node.type !== 'collection') {
         const values = b.values.get(key);
-        if (!same(a.values.get(key), values))
-          changes.push(values ? { op: 'set', name, values } : { op: 'unset', name });
+        const previous = a.values.get(key);
+        if (!same(previous, values))
+          append(values ? { op: 'set', name, values } : { op: 'unset', name },
+            (values?.length ?? 0) - (previous?.length ?? 0));
         continue;
       }
       const left = a.rows.get(key) ?? new Map<string, Group>(),
         right = b.rows.get(key) ?? new Map<string, Group>();
-      for (const row of left.keys()) if (!right.has(row)) changes.push({ op: 'remove', name, row });
+      for (const [row, item] of left)
+        if (!right.has(row)) append({ op: 'remove', name, row }, -flatten(node.fields, item).length);
       const stable = stableRows(left, right);
       let before: string | undefined;
       for (const row of [...right.keys()].reverse()) {
         if (!left.has(row)) {
           const values = Object.fromEntries([...right.get(row)!.values].filter(([k]) => k !== node.key));
-          changes.push({ op: 'insert', name, row, values, ...(before !== undefined && { before }) });
+          const added = 1 + Object.values(values).reduce((count, list) => count + list.length, 0);
+          append({ op: 'insert', name, row, values, ...(before !== undefined && { before }) }, added);
         } else if (!stable.has(row)) changes.push({ op: 'move', name, row, ...(before !== undefined && { before }) });
         before = row;
       }
@@ -106,6 +119,9 @@ export function diffSnapshots(plan: Plan, base: Snapshot, edited: Snapshot) {
     visit(plan.fields, a, b, '');
     if (changes.length > 256) return { kind: 'too-many-changes', count: changes.length } as const;
     if (!changes.length) return { kind: 'unchanged' } as const;
+    // applyPatch enforces the limit after each operation. Keep insert anchors in their original order.
+    if (size > plan.limits.maxEntries) return { kind: 'invalid' } as const;
+    if (overflow) changes.sort((a, b) => Number(shrinking.has(b)) - Number(shrinking.has(a)));
     const entries = applyPatch(plan, base, base.revision, changes);
     if (!same(flatten(plan.fields, tree(plan, { entries, revision: base.revision })), target))
       return { kind: 'unsupported' } as const;

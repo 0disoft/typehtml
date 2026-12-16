@@ -44,6 +44,25 @@ test('row deltas round trip and delete/edit conflicts require resolution', async
   expect(done.preview).toEqual(state('bc', '3', '2'));
 });
 
+test('field replacement at the entry limit releases capacity before adding entries', async () => {
+  const text = { type: 'string' } as const;
+  const graph = await defineForm({
+    ...base,
+    fields: { a: text, b: text, c: text, d: text, e: text },
+    actions: { save: { ...base.actions.save, patch: true, limits: { maxEntries: 4 } } },
+  });
+  const plan = graph.plans.save!;
+  const state = (keys: string) => ({ revision: '1', entries: [...keys].map((key) => ({ key, value: key })) });
+  const before = state('bcde');
+  const patch = diffSnapshots(plan, before, state('abcd'));
+  if (patch.kind !== 'patch') throw Error(patch.kind);
+  expect(applyPatch(plan, before, '1', patch.changes)).toEqual(state('bcda').entries);
+  expect(diffSnapshots(plan, before, state('abcde')).kind).toBe('invalid');
+  expect(diffSnapshots(plan, state('bce'), state('abc'))).toMatchObject({
+    changes: [{ op: 'set', name: 'a', values: ['a'] }, { op: 'unset', name: 'e' }],
+  });
+});
+
 test('empty values, missing fields and oversized batches remain distinct', async () => {
   const p = await rowsPlan();
   const key = rowProps(p.fields, [], 'items', '1').identity.name;
