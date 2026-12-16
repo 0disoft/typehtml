@@ -1,7 +1,7 @@
 import { chromium, firefox, webkit } from 'playwright';
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
-import { defineForm, createRouter, browserTarget } from '@0disoft/typehtml';
+import { defineForm, createRouter, browserTarget, createTemporaryUploadStore } from '@0disoft/typehtml';
 import { toNodeListener } from '@0disoft/typehtml/adapters/node';
 import assert from 'node:assert/strict';
 const graph = await defineForm({
@@ -16,7 +16,10 @@ const graph = await defineForm({
       fields: { id: { type: 'string', required: true }, qty: { type: 'integer', minimum: 1 } },
     },
   },
-  actions: { save: { path: '/save', output: 'opaque' } },
+  actions: {
+    save: { path: '/save', output: 'opaque' },
+    upload: { path: '/upload', output: 'opaque', multipart: {}, fields: { doc: { type: 'file', required: true } } },
+  },
 });
 const target = browserTarget(graph, 'save');
 const server = createServer();
@@ -25,6 +28,7 @@ const origin = 'http://127.0.0.1:' + server.address().port;
 let posts = 0;
 const router = createRouter(graph, {
   allowedOrigins: [origin],
+  uploadStore: createTemporaryUploadStore(),
   authenticate: () => ({}),
   csrfToken: () => 'token',
   authorize: () => true,
@@ -113,6 +117,26 @@ for (const engine of [chromium, firefox, webkit]) {
     await p.click('button');
     await p.waitForFunction(() => window.ok);
     await p.evaluate(() => window.ctrl.dispose());
+    await p.evaluate(async (upload) => {
+      const { enhanceForm } = await import('/client.js');
+      const form = document.createElement('form');
+      form.action = upload.url;
+      form.method = 'post';
+      form.enctype = 'multipart/form-data';
+      form.innerHTML = '<input type=hidden name=_bc_csrf value=token><input type=file name=doc>';
+      document.body.append(form);
+      window.upload = enhanceForm(form, {
+        actions: [upload],
+        onInvalid: (issues, response) => {
+          window.uploadResult = [issues.map(i => i.code), response.issues.map(i => i.code)];
+        },
+      });
+      form.requestSubmit();
+    }, browserTarget(graph, 'upload'));
+    await p.waitForFunction(() => window.uploadResult);
+    assert.deepEqual(await p.evaluate(() => window.uploadResult), [['REQUIRED'], ['REQUIRED']]);
+    assert.equal(await p.locator('input[type=file]').getAttribute('aria-invalid'), 'true');
+    await p.evaluate(() => window.upload.dispose());
     const native = await browser.newPage({ javaScriptEnabled: false });
     await native.goto(origin);
     await native.fill('#one input:not([type=hidden])', '2');

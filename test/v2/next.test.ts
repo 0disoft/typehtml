@@ -102,6 +102,19 @@ test('minimum row feedback follows the count of distinct rows in the addressed c
   current.set('items{QQ}.parts{WA}.id', 'X');
   expect(feedback(submitted, current, [nested])).toEqual([]);
 });
+test('feedback treats only unnamed zero-byte files as interchangeable placeholders', () => {
+  const files = (name: string, text = '') => {
+    const data = new FormData();
+    data.set('doc', new File([text], name));
+    return data;
+  };
+  const issues = [{ code: 'REQUIRED', address: [{ field: 'doc' }] }];
+  expect(feedback(files(''), files(''), issues)).toEqual(issues);
+  expect(feedback(files(''), files('selected.txt'), issues)).toEqual([]);
+  expect(feedback(files('same.txt'), files('same.txt'), issues)).toEqual([]);
+  expect(feedback(files(''), files('', 'content'), issues)).toEqual([]);
+});
+
 test('feedback keeps repeated choices in order and protects newer edits', () => {
   const a = new FormData(),
     b = new FormData();

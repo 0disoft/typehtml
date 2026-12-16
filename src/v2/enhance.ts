@@ -21,6 +21,11 @@ function rowCount(data: FormData, name: string) {
   return rows.size;
 }
 
+// Each FormData snapshot creates a fresh placeholder for an unselected file input.
+function emptyUpload(value: FormDataEntryValue | undefined) {
+  return value !== undefined && typeof value !== 'string' && value.name === '' && value.size === 0;
+}
+
 export function feedback(submitted: FormData, current: FormData, issues: readonly Issue[]) {
   return issues.filter((issue) => {
     const name = controlName(issue.address);
@@ -28,7 +33,7 @@ export function feedback(submitted: FormData, current: FormData, issues: readonl
     if (issue.code === 'MIN_ROWS' && rowCount(submitted, name) !== rowCount(current, name)) return false;
     const a = submitted.getAll(name),
       b = current.getAll(name);
-    return a.length === b.length && a.every((value, i) => value === b[i]);
+    return a.length === b.length && a.every((value, i) => value === b[i] || (emptyUpload(value) && emptyUpload(b[i])));
   });
 }
 const attached = new WeakSet<HTMLFormElement>();
