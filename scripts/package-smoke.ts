@@ -57,6 +57,14 @@ async function consumer(directory: string, manager: 'npm' | 'bun'): Promise<void
   const bunDigest=await run('Bun v2 contract', [bun,'v2-package.mjs'],directory);
   expect(/^[a-f0-9]{64}$/.test(nodeDigest) && nodeDigest===bunDigest, 'v2 runtime digest mismatch');
   checks.push(manager+' v2 package graph, browser, adapters, Doctor and Node/Bun parity');
+  const v2Dir = join(directory, 'purchase-v2');
+  const v2Runtime = manager === 'npm' ? 'node' : 'bun';
+  const runner = manager === 'npm' ? npm : [bun];
+  await run('v2 init', [node,join(installed,'dist/cli.js'),'init',v2Dir,'--profile','v2','--runtime',v2Runtime,
+    '--package-manager',manager,'--package-source',artifact,'--with-verify'], directory);
+  await run('v2 install', [...runner, 'install','--ignore-scripts',...(manager==='npm'?['--no-audit','--no-fund']:[])],v2Dir,300_000);
+  for (const name of ['generate','check','verify']) await run('v2 '+name,[...runner,'run',name],v2Dir);
+  checks.push(manager+' v2 starter generation, Doctor, verify/6 and real POST 303/422');
   const binaries = await readdir(join(directory, 'node_modules/.bin'));
   expect(binaries.some((name) => ['typehtml', 'typehtml.cmd', 'typehtml.exe'].includes(name)), `${manager}: installed CLI shim missing`);
   const shimCommand = manager === 'npm'
