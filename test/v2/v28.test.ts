@@ -18,6 +18,34 @@ export const probe: ProbeFactory = ({ client, action }) => ({
     ),
   check: () => true,
 });
+test('resume checks expiration at each scenario after preceding saves', async () => {
+  const graph = await defineForm(base);
+  const build = { build: 'a', routes: [graph.plans.save!.url] };
+  const deployment = { environment: 'test', baseline: build, candidate: build };
+  for (const [originalTtl, resumeTtl] of [[10, 20], [20, 10]] as const) {
+    let now = 100;
+    const policy = { fixtureDigest: 'a'.repeat(64), now: () => now };
+    const prior = await collectEvidence(
+      graph, graph, { ...deployment, scenarios: { save: ['first', 'second'] } },
+      probe, { ...policy, ttlMs: originalTtl },
+    );
+    now = 109;
+    const ran: string[] = [];
+    const options = { ...policy, ttlMs: resumeTtl };
+    const records = await collectEvidence(
+      graph, graph, { ...deployment, scenarios: { save: ['first', 'second'] } },
+      (context) => {
+        ran.push(context.scenario);
+        return probe(context);
+      },
+      { ...options, prior, save: async () => { now = 110; } },
+    );
+    expect(ran).toEqual(['second']);
+    expect(records.map((record) => record.at)).toEqual([100, 110]);
+    expect(freshObservations(records, options).map((item) => item.scenario)).toEqual(['second']);
+  }
+});
+
 test('partial results survive faults, resume only missing and reject expired evidence', async () => {
   const g = await defineForm(base);
   const build = { build: 'a', routes: [g.plans.save!.url] };

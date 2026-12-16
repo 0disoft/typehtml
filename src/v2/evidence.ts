@@ -42,6 +42,9 @@ function time(opts: EvidencePolicy) {
     throw new TypeError('invalid evidence policy');
   return now;
 }
+function usable(r: EvidenceRecord, now: number, ttlMs: number) {
+  return r.at <= now && now < r.expires && now - r.at < ttlMs && r.status !== 'incomplete';
+}
 function current(records: readonly EvidenceRecord[], opts: EvidencePolicy) {
   const now = time(opts);
   const latest = new Map<string, EvidenceRecord>();
@@ -65,7 +68,7 @@ function current(records: readonly EvidenceRecord[], opts: EvidencePolicy) {
     if ((latest.get(k)?.at ?? -Infinity) <= r.at) latest.set(k, r);
   }
   for (const [k, r] of latest)
-    if (r.at > now || r.expires <= now || now - r.at >= opts.ttlMs || r.status === 'incomplete') latest.delete(k);
+    if (!usable(r, now, opts.ttlMs)) latest.delete(k);
   return latest;
 }
 export function freshObservations(records: readonly EvidenceRecord[], opts: EvidencePolicy): Observation[] {
@@ -85,10 +88,10 @@ export async function collectEvidence(
   const records: EvidenceRecord[] = [];
   for (const job of observationJobs(baseline, candidate, deployment)) {
     const saved = previous.get(identity(job.identity));
+    const at = time(options);
     let r: EvidenceRecord;
-    if (saved) r = saved;
+    if (saved && usable(saved, at, options.ttlMs)) r = saved;
     else {
-      const at = time(options);
       r = {
         ...job.identity,
         format: 'typehtml-evidence/1',
