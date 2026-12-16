@@ -1,7 +1,7 @@
 import {
   createBoundaryRequestHandler,
   FormHttpError,
-  successLocation,
+
   type BoundaryGuards,
   type BoundaryCsrf,
 } from '../form/boundary.ts';
@@ -12,8 +12,8 @@ import { readMultipartForm } from '../form/multipart-core.ts';
 import type { TemporaryUploadStore } from '../form/upload-capability.ts';
 import { validateOutputObject } from '../runtime/output.ts';
 import { isValidRequestKey } from '../form/request-key.ts';
-import { validateStandard, type StandardSchemaV1 } from '../form/standard-schema.ts';
-import { decode, issueAddress, resolveField, type Issue } from './decode.ts';
+import { type StandardSchemaV1 } from '../form/standard-schema.ts';
+import { resolveField, type Issue } from './decode.ts';
 import type { Graph, Plan } from './graph.ts';
 
 import { filePolicy } from './uploads.ts';
@@ -22,8 +22,8 @@ import { applyPatch, parsePatch, type Change, type Snapshot } from './patch.ts';
 import { allowsStep } from './native.ts';
 import { recorded, type Receipts } from './receipt.ts';
 
-import { MEDIA } from './browser.ts';
-import { cloneUploadInput } from '../form/upload-capability.ts';
+import { respond } from './response.ts';
+import {validateRequest} from './validation.ts';
 export interface Context<P> {
   readonly principal: Readonly<P>;
   readonly plan: Plan;
@@ -56,7 +56,7 @@ export function createRouter<P extends object>(graph: Graph, hooks: Hooks<P>) {
     if (action.from && !hooks.previous) throw new TypeError('step requires previous');
     const store = hooks.uploadStore;
     if (multipart && !store) throw new TypeError('uploadStore required');
-    const validator = action.binding && hooks.validators?.[action.binding];
+    const validator = action.binding ? hooks.validators?.[action.binding] : undefined;
     if (action.binding && !validator) throw new TypeError('missing runtime binding');
     const evaluate = compileRules(plan, hooks.rules);
     const policy: FormEntryPolicy = {
@@ -129,40 +129,9 @@ export function createRouter<P extends object>(graph: Graph, hooks: Hooks<P>) {
               throw new WireError(400, 'INVALID_PATCH');
             }
           }
-          const { value, issues } = decode(plan, business, body?.files);
-          let input: unknown = value;
-          if (!issues.length && validator) {
-            const result = await validateStandard(validator, value, {
-              signal: request.signal,
-              cloneInput: cloneUploadInput,
-            });
-            if (result.issues) {
-              for (const issue of result.issues)
-                issues.push({ address: issueAddress(fields, value, issue.path), code: 'INVALID_INPUT' });
-              if (!issues.length) issues.push({ address: [], code: 'INVALID_INPUT' });
-            } else input = result.value;
-          }
-          if (!issues.length)
-            issues.push(...(await evaluate(input, request.signal, validated && !validator ? changes : undefined)));
-          const envelope = {
-            format: 'typehtml-submission-result/3',
-            formId: graph.definition.id,
-            actionId: plan.id,
-            contractDigest: plan.digest,
-            revision,
-          };
-          const json = request.headers
-            .get('accept')
-            ?.split(',')
-            .some((v) => v.trim() === MEDIA);
-          const headers = { 'Content-Type': MEDIA, 'Cache-Control': 'no-store', Vary: 'Accept' };
-          if (issues.length)
-            return json
-              ? Response.json({ ...envelope, status: 'invalid', issues }, { status: 422, headers })
-              : new Response(hooks.invalid?.(issues, plan) ?? 'Invalid form', {
-                  status: 422,
-                  headers: { ...headers, 'Content-Type': 'text/html; charset=utf-8' },
-                });
+          const {input,issues}=await validateRequest(plan,business,body?.files,request,validator,evaluate,validated?changes:undefined);
+          const reply=respond(graph,plan,request,revision,target);
+          if(issues.length) return reply.invalid(issues,hooks.invalid);
           const ctx = Object.freeze({ request, principal, input, requestKey, plan, revision, changes });
           if ((await hooks.authorize(ctx)) !== true) throw new FormHttpError(404, 'NOT_FOUND');
           request.signal.throwIfAborted();
@@ -175,16 +144,7 @@ export function createRouter<P extends object>(graph: Graph, hooks: Hooks<P>) {
               ? await recorded(graph.definition.id, ctx, hooks.receipts, run)
               : await run();
           const success = await hooks.success(output, ctx);
-          const location = successLocation(success, target.origin);
-          return json
-            ? Response.json(
-                { ...envelope, revision: success.revision ?? revision, status: 'success', location },
-                { headers },
-              )
-            : new Response(null, {
-                status: 303,
-                headers: { Location: location, Vary: 'Accept', 'Cache-Control': 'no-store' },
-              });
+          return reply.success(success);
         },
       ),
     );

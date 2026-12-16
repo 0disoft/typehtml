@@ -21,3 +21,17 @@ test('interleaved repeats survive edits and row deletion conflicts preserve iden
  const b={...a,entries:[a.entries[0]!,{key:'items{QQ}.qty',value:'2'}]};
  expect(mergeEdits(a,b,{revision:'2',entries:[]}).entries).toEqual(b.entries);
 });
+
+import {defineActions} from '../../src/v2/index.ts';
+const origin='https://demo.test';
+const guards={allowedOrigins:[origin],authenticate:()=>({id:'me'}),csrfToken:()=>'token'};
+const post=(url:string,body:BodyInit)=>new Request(origin+url,{method:'POST',headers:{origin},body});
+test('action handlers infer projected inputs and typed outputs',async()=>{
+ const graph=await defineForm({...base,actions:{save:{path:'/save',output:{type:'object',additionalProperties:false,properties:{total:{type:'integer'}},required:['total']}}}});
+ const handler=defineActions(graph,guards,{save:{
+ authorize:ctx=>ctx.principal.id==='me',
+ execute:({input})=>({total:input.qty*2}),
+ success:out=>({location:'/ok/'+out.total.toFixed()})}});
+ const response=await handler(post(graph.plans.save!.url,new URLSearchParams('_bc_csrf=token&qty=3')));
+ expect(response.headers.get('Location')).toBe('/ok/6');
+});
