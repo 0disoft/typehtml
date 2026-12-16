@@ -1,0 +1,62 @@
+import type {FormEntry} from '../runtime/wire.ts';
+
+interface Link {entry:FormEntry;prev?:Link;next?:Link}
+export function prefixes(key:string) {
+ const result:string[]=[];
+ for(let at=key.indexOf('}.');at>=0;at=key.indexOf('}.',at+2)) result.push(key.slice(0,at+2));
+ return result;
+}
+/** Keep repeated values in submission order, including interleaved groups. */
+export class EntryList {
+ private first?:Link;
+ private last?:Link;
+ private index=new Map<string,Set<Link>>();
+ length=0;
+ constructor(entries:readonly FormEntry[]){this.insert(entries);}
+ private keys(key:string){return [key,...prefixes(key)];}
+ private ordered(key:string){
+   const set=this.index.get(key);
+   if(!set)return [];
+   if(set.size===1)return [...set];
+   const links:Link[]=[];
+   for(let p=this.first;p && links.length<set.size;p=p.next) if(set.has(p))links.push(p);
+   return links;
+ }
+ has(key:string){return this.index.has(key);}
+ insert(entries:readonly FormEntry[],before?:Link) {
+   for(const entry of entries){
+    const prev=before?before.prev:this.last;
+    const link={entry,prev,next:before};
+    if(prev)prev.next=link;else this.first=link;
+    if(before)before.prev=link;else this.last=link;
+    for(const key of this.keys(entry.key)){
+      let set=this.index.get(key);
+      if(!set)this.index.set(key,set=new Set());
+      set.add(link);
+    }
+    this.length++;
+   }
+ }
+ remove(key:string){
+   const links=this.ordered(key);
+   for(const link of links){
+    if(link.prev)link.prev.next=link.next;else this.first=link.next;
+    if(link.next)link.next.prev=link.prev;else this.last=link.prev;
+    for(const part of this.keys(link.entry.key)){
+      const set=this.index.get(part)!;
+      set.delete(link);
+      if(!set.size)this.index.delete(part);
+    }
+    this.length--;
+   }
+   return links.map(l=>l.entry);
+ }
+ replace(key:string,entries:FormEntry[]){
+   const first=this.index.get(key)?.values().next().value;
+   const prev=first?.prev;
+   this.remove(key);
+   this.insert(entries,first?(prev?prev.next:this.first):undefined);
+ }
+ head(key:string){return this.ordered(key)[0];}
+ array(){const result:FormEntry[]=[];for(let p=this.first;p;p=p.next)result.push(p.entry);return result;}
+}
