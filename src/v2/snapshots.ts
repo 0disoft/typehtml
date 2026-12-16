@@ -43,6 +43,28 @@ function flatten(fields: Fields, group: Group, prefix = '', entries: FormEntry[]
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const prefixOf = (name: string, id: string) => name + '{' + encodeRowKey(id) + '}.';
 
+// Retain a longest ordered subsequence so a rotation costs one move.
+function stableRows(left: Map<string, Group>, right: Map<string, Group>) {
+  const rank = new Map([...left.keys()].map((id, i) => [id, i]));
+  const tails: string[] = [],
+    prev = new Map<string, string | undefined>();
+  for (const id of right.keys()) {
+    const n = rank.get(id);
+    if (n === undefined) continue;
+    let lo = 0,
+      hi = tails.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (rank.get(tails[mid]!)! < n) lo = mid + 1;
+      else hi = mid;
+    }
+    prev.set(id, tails[lo - 1]);
+    tails[lo] = id;
+  }
+  const stable = new Set<string>();
+  for (let id = tails.at(-1); id !== undefined; id = prev.get(id)) stable.add(id);
+  return stable;
+}
 /** Compare field values, repeated value order and collection order, ignoring unrelated HTML control order. */
 export function diffSnapshots(plan: Plan, base: Snapshot, edited: Snapshot) {
   if (!plan.action.patch || plan.multipart) return { kind: 'unsupported' } as const;
@@ -60,23 +82,13 @@ export function diffSnapshots(plan: Plan, base: Snapshot, edited: Snapshot) {
       const left = a.rows.get(key) ?? new Map<string, Group>(),
         right = b.rows.get(key) ?? new Map<string, Group>();
       for (const row of left.keys()) if (!right.has(row)) changes.push({ op: 'remove', name, row });
-      const order = [...left.keys()].filter((id) => right.has(id));
+      const stable = stableRows(left, right);
       let before: string | undefined;
       for (const row of [...right.keys()].reverse()) {
         if (!left.has(row)) {
           const values = Object.fromEntries([...right.get(row)!.values].filter(([k]) => k !== node.key));
           changes.push({ op: 'insert', name, row, values, ...(before !== undefined && { before }) });
-        } else {
-          const i = order.indexOf(row);
-          if (order[i + 1] !== before) {
-            changes.push({ op: 'move', name, row, ...(before !== undefined && { before }) });
-            order.splice(i, 1);
-          } else {
-            before = row;
-            continue;
-          }
-        }
-        order.splice(before === undefined ? order.length : order.indexOf(before), 0, row);
+        } else if (!stable.has(row)) changes.push({ op: 'move', name, row, ...(before !== undefined && { before }) });
         before = row;
       }
       for (const [id, item] of right) {

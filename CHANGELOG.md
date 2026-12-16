@@ -1,5 +1,7 @@
 # Changelog
 
+## 2.25.0 — Index ordered rows and minimize move counts
+
 ## 2.24.0 — Generate snapshot patches and resolve three-way edits
 
 ## 2.23.0 — Resolve HTML references against scoped contract locations

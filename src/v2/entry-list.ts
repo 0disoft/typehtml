@@ -12,6 +12,8 @@ export function prefixes(key: string) {
 }
 /** Keep repeated values in submission order, including interleaved groups. */
 export class EntryList {
+  // Initial and append-only membership already follows submission order.
+  private dirty = new Set<string>();
   private first?: Link;
   private last?: Link;
   private index = new Map<string, Set<Link>>();
@@ -25,7 +27,7 @@ export class EntryList {
   private ordered(key: string) {
     const set = this.index.get(key);
     if (!set) return [];
-    if (set.size === 1) return [...set];
+    if (!this.dirty.has(key) || set.size === 1) return [...set];
     const links: Link[] = [];
     for (let p = this.first; p && links.length < set.size; p = p.next) if (set.has(p)) links.push(p);
     return links;
@@ -44,6 +46,7 @@ export class EntryList {
       for (const key of this.keys(entry.key)) {
         let set = this.index.get(key);
         if (!set) this.index.set(key, (set = new Set()));
+        else if (before) this.dirty.add(key);
         set.add(link);
       }
       this.length++;
@@ -59,7 +62,10 @@ export class EntryList {
       for (const part of this.keys(link.entry.key)) {
         const set = this.index.get(part)!;
         set.delete(link);
-        if (!set.size) this.index.delete(part);
+        if (!set.size) {
+          this.index.delete(part);
+          this.dirty.delete(part);
+        }
       }
       this.length--;
     }
@@ -72,7 +78,7 @@ export class EntryList {
     this.insert(entries, first ? (prev ? prev.next : this.first) : undefined);
   }
   head(key: string) {
-    return this.ordered(key)[0];
+    return this.dirty.has(key) ? this.ordered(key)[0] : this.index.get(key)?.values().next().value;
   }
   array() {
     const result: FormEntry[] = [];
