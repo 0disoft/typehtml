@@ -1,5 +1,7 @@
 # Changelog
 
+## 2.22.0 — Bind projected fields and connect accessible validation summaries
+
 ## 2.21.0 — Bound response reads and expose typed submission outcomes
 
 ## 2.20.0 — Scope replay readiness and explain cache decisions

@@ -228,7 +228,7 @@ async function compile<const D extends Definition>(source: D, intern: (fields: F
   }
   return freeze({ format: 'typehtml-compiled-form/1', definition, plans, digest: await hash(definition) });
 }
-type Project<F extends Fields, A extends Action> = A extends { fields: infer T extends Fields }
+export type Project<F extends Fields, A extends Action> = A extends { fields: infer T extends Fields }
   ? T
   : A extends { input: readonly (infer K)[] }
     ? Pick<F, Extract<K, keyof F>>

@@ -1,4 +1,39 @@
-import type { Plan } from './graph.ts';
+import type { Collection, Definition, Fields, Graph, Project, Plan } from './graph.ts';
+function inputProps(name: string, node: Exclude<Fields[string], Collection>) {
+  const required = !!node.required;
+  if (node.type === 'file') return { name, type: 'file', multiple: !!node.multiple, required } as const;
+  const scalar = node.type === 'array' ? node.items : node;
+  if (scalar.type === 'boolean') return { name, type: 'checkbox', value: scalar.trueValue ?? 'on', required } as const;
+  if (node.control === 'radio' || node.control === 'checkbox') return { name, type: node.control, required } as const;
+  if (node.control === 'select' || node.control === 'textarea') return { name, required } as const;
+  if (scalar.type === 'integer')
+    return { name, type: 'number', step: 1, min: scalar.minimum, max: scalar.maximum, required } as const;
+  return { name, type: 'text', required } as const;
+}
+export type FieldBindings<F extends Fields> = {
+  readonly [K in keyof F]: F[K] extends Collection
+    ? { row(id: string): FieldBindings<F[K]['fields']>; identity(id: string): ReturnType<typeof rowProps>['identity'] }
+    : { props(): ReturnType<typeof inputProps> };
+};
+function bind<F extends Fields>(fields: F, parent: Address): FieldBindings<F> {
+  const result: Record<string, unknown> = Object.create(null);
+  for (const [field, node] of Object.entries(fields)) {
+    const address = [...parent, { field }];
+    result[field] =
+      node.type === 'collection'
+        ? {
+            row: (id: string) => bind(node.fields, rowProps(fields, parent, field, id).address),
+            identity: (id: string) => rowProps(fields, parent, field, id).identity,
+          }
+        : { props: () => inputProps(fieldName(address), node) };
+  }
+  return result as FieldBindings<F>;
+}
+export function bindFields<D extends Definition, K extends keyof D['actions'] & string>(graph: Graph<D>, action: K) {
+  const plan = graph.plans[action];
+  if (!plan) throw new TypeError('unknown action');
+  return bind(plan.fields as Project<D['fields'], D['actions'][K]>, []);
+}
 export function formProps(plan: Plan) {
   return {
     method: 'post',

@@ -3,6 +3,7 @@ import { submit, controlName, type Target, type Result } from './client.ts';
 import type { Issue } from './decode.ts';
 
 export interface Enhancement extends SubmissionTaskOptions<Result> {
+  errors?: { container: HTMLElement; message: (issue: Issue) => string; focus?: 'summary' | 'first' | 'none' };
   actions: readonly Target[];
   send?: (request: Request) => Promise<Response>;
   onInvalid?: (issues: readonly Issue[], result: Extract<Result, { status: 'invalid' }>) => void;
@@ -24,6 +25,8 @@ export function enhanceForm(form: HTMLFormElement, options: Enhancement) {
   const task = createSubmissionTask<Result>(options);
   const byPath = new Map(options.actions.map((target) => [target.url, target]));
   const marked = new Map<Element, string | null>();
+  let summary: HTMLElement | undefined;
+  const described = new Map<Element, string[]>();
   let disposed = false;
   const clear = () => {
     for (const [element, old] of marked)
@@ -32,6 +35,13 @@ export function enhanceForm(form: HTMLFormElement, options: Enhancement) {
         else element.setAttribute('aria-invalid', old);
       }
     marked.clear();
+    summary?.remove();
+    for (const [el, ids] of described) {
+      const rest = (el.getAttribute('aria-describedby') ?? '').split(/\s+/).filter((t) => t && !ids.includes(t));
+      if (rest.length) el.setAttribute('aria-describedby', rest.join(' '));
+      else el.removeAttribute('aria-describedby');
+    }
+    described.clear();
   };
   const attr = (name: string) => Element.prototype.getAttribute.call(form, name);
   const controls = () =>
@@ -92,6 +102,33 @@ export function enhanceForm(form: HTMLFormElement, options: Enhancement) {
             marked.set(el, el.getAttribute('aria-invalid'));
             el.setAttribute('aria-invalid', 'true');
           }
+        const view = options.errors;
+        if (view && issues.length) {
+          summary = document.createElement('ul');
+          summary.tabIndex = -1;
+          summary.setAttribute('role', 'alert');
+          summary.setAttribute('data-typehtml-error-summary', '');
+          for (const issue of issues) {
+            const item = document.createElement('li');
+            item.textContent = view.message(issue);
+            item.id = 'th-' + crypto.randomUUID();
+            summary.append(item);
+            for (const el of marked.keys())
+              if (el.getAttribute('name') === controlName(issue.address)) {
+                described.set(el, [...(described.get(el) ?? []), item.id]);
+                el.setAttribute(
+                  'aria-describedby',
+                  [el.getAttribute('aria-describedby'), item.id].filter(Boolean).join(' '),
+                );
+              }
+          }
+          view.container.append(summary);
+          const first = [...marked.keys()].find(
+            (el) => el instanceof HTMLElement && !el.matches(':disabled,[type=hidden]'),
+          );
+          if (view.focus === 'first' && first instanceof HTMLElement) first.focus();
+          else if (view.focus !== 'none') summary.focus();
+        }
         options.onInvalid?.(issues, result);
       })
       .catch((error) => {
