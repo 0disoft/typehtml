@@ -132,3 +132,30 @@ test('deployment requires exact environment, client and server builds, routes an
  expect(release(a,b,records,{...deployment,environment:'other'}).decision).toBe('insufficient-evidence');
  expect(release(a,b,records,{...deployment,candidate:{build:'b',routes:urls.slice(1)}}).decision).toBe('staged-rollout-required');
 });
+
+import {runV2Editor} from '../../src/v2/editor.ts';
+import {writeFile} from 'node:fs/promises';
+test('live v2 LSP returns diagnostics, completion, definition and a case-only quickfix',async()=>{
+ const g=await defineForm(base),projection=projectV2(g);
+ const dir=await mkdtemp(join(tmpdir(),'typehtml-editor-'));
+ try{
+ const file=join(dir,'check.v2.json');
+ await writeFile(file,JSON.stringify(projection,null,2));
+ const text='<form method="post" action="'+g.plans.save!.url+'">\n<input name="QTY"><input name="_bc_csrf">\n</form>';
+ const textDocument={uri:'file:///test.html'};
+ const messages=[{method:'initialize',id:1},{method:'textDocument/didOpen',params:{textDocument:{...textDocument,text}}},
+ {method:'textDocument/completion',id:2,params:{textDocument}},
+ {method:'textDocument/codeAction',id:3,params:{textDocument,context:{diagnostics:[{code:'CONTROL:QTY'}]}}},
+ {method:'textDocument/didChange',params:{textDocument,contentChanges:[{text:text.replace('QTY','qty')}]}},
+ {method:'textDocument/definition',id:4,params:{textDocument,position:{line:1,character:14}}},{method:'exit'}];
+ async function* input(){for(const message of messages){const body=JSON.stringify(message);yield 'Content-Length: '+Buffer.byteLength(body)+'\r\n\r\n'+body;}}
+ const replies:string[]=[];
+ await runV2Editor(file,input(),{write(chunk,cb){replies.push(Buffer.from(chunk).toString());cb();}});
+ expect(replies[1]).toContain('CONTROL:QTY');
+ expect(replies[2]).toContain('"label":"qty"');
+ expect(replies[3]).toContain('"newText":"qty"');
+ expect(replies[5]).toContain('check.v2.json');
+ projection.actions[0]!.url='/wrong';
+ await expect(editorGraph(JSON.stringify(projection))).rejects.toThrow('inconsistent');
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
