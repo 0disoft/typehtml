@@ -143,8 +143,7 @@ export function mergeEdits(submitted: Snapshot, current: Snapshot, server: Snaps
     if (edited && !same(a.get(key), c.get(key)) && !same(b.get(key), c.get(key))) conflicts.push(key);
     for (const value of (edited ? b : c).get(key) ?? []) entries.push({ key, value });
   }
-  // Field presence can change independently of row order. Restore server ordering
-  // only for collections whose row sequence was untouched locally.
+  // Compare the order of shared rows separately from insertions and deletions.
   if (!same([...a.keys()], [...b.keys()])) {
     const byCollection = (rows: Set<string>) => {
       const groups = new Map<string, string[]>();
@@ -159,9 +158,28 @@ export function mergeEdits(submitted: Snapshot, current: Snapshot, server: Snaps
     const local = byCollection(localRows);
     const changed = new Map<string, string[]>();
     for (const [name, rows] of byCollection(serverRows)) {
-      const edited = local.get(name);
-      const target = same(original.get(name), edited) ? rows : edited;
-      if (target) changed.set(name, target);
+      const edited = local.get(name) ?? [];
+      const prior = (original.get(name) ?? []).filter((row) => localRows.has(row) && serverRows.has(row));
+      const useServer = same(prior, edited.filter((row) => serverRows.has(row)));
+      const primary = useServer ? rows : edited;
+      const secondary = useServer ? edited : rows;
+      const present = useServer ? serverRows : localRows;
+      // Keep each side's additions immediately after their preceding shared row.
+      const after = new Map<string, string[]>();
+      let anchor = '';
+      for (const row of secondary) {
+        if (present.has(row)) anchor = row;
+        else {
+          if (!after.has(anchor)) after.set(anchor, []);
+          after.get(anchor)!.push(row);
+        }
+      }
+      const target = after.get('') ?? [];
+      for (const row of primary) {
+        target.push(row);
+        for (const added of after.get(row) ?? []) target.push(added);
+      }
+      changed.set(name, target);
     }
     const slots = new Map<string, number[]>();
     entries.forEach(({ key }, index) => {
@@ -181,9 +199,8 @@ export function mergeEdits(submitted: Snapshot, current: Snapshot, server: Snaps
         if (!members.has(row)) members.set(row, []);
         members.get(row)!.push(entry);
       }
-      const target = changed.get(name)!;
-      if (members.size !== target.length || same([...members.keys()], target) || !target.every((row) => members.has(row)))
-        continue;
+      const target = changed.get(name)!.filter((row) => members.has(row));
+      if (members.size !== target.length || same([...members.keys()], target)) continue;
       let i = 0;
       for (const row of target) {
         for (const entry of members.get(row)!) entries[positions[i++]!] = entry;

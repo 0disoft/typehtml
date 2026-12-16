@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { decode, defineForm, diffSnapshots, reconcileSnapshots, applyPatch, rowProps } from '../../src/public.ts';
+import { mergeEdits, decode, defineForm, diffSnapshots, reconcileSnapshots, applyPatch, rowProps } from '../../src/public.ts';
 import { base } from './core.test.ts';
 export const rowsPlan = async () =>
   (
@@ -42,6 +42,26 @@ test('row deltas round trip and delete/edit conflicts require resolution', async
   const done = reconcileSnapshots(p, a, state('abc', '3'), server, { 'items{YQ}': 'remote' });
   if (done.kind !== 'resolved') throw Error(done.kind);
   expect(done.preview).toEqual(state('bc', '3', '2'));
+});
+
+test('independent row additions and deletions keep shared anchors and server moves', async () => {
+  const plan = await rowsPlan();
+  const state = (ids: string, revision = '1') => ({
+    revision,
+    entries: [...ids].flatMap((id) => {
+      const row = rowProps(plan.fields, [], 'items', id);
+      return [{ key: row.identity.name, value: id }, { key: row.name('qty'), value: '1' }];
+    }),
+  });
+  for (const [local, remote, expected] of [
+    ['BC', 'ABXC', 'BXC'],
+    ['AYBC', 'ABXC', 'AYBXC'],
+    ['AC', 'CBA', 'CA'],
+    ['BAC', 'XABC', 'XBAC'],
+  ] as const) {
+    const merged = mergeEdits(state('ABC'), state(local), state(remote, '2'));
+    expect(merged).toEqual({ ...state(expected, '2'), conflicts: [] });
+  }
 });
 
 test('order choices include rows inserted by both sides and survive patch application', async () => {
