@@ -18,6 +18,34 @@ export const probe: ProbeFactory = ({ client, action }) => ({
     ),
   check: () => true,
 });
+test('explicit resume reruns only keyed passes missing receipt evidence', async () => {
+  const graph = await defineForm({
+    ...base,
+    actions: { save: { ...base.actions.save, requestKey: true } },
+  });
+  const build = { build: 'a', routes: [graph.plans.save!.url] };
+  const deployment = {
+    environment: 'test', baseline: build, candidate: build,
+    scenarios: { save: ['missing', 'verified', 'failed', 'conflict'] },
+  };
+  const policy = { fixtureDigest: 'a'.repeat(64), ttlMs: 100, now: () => 50 };
+  const prior = await collectEvidence(graph, graph, deployment, async (ctx) => ({
+    ...(await probe(ctx)),
+    check: () => ctx.scenario !== 'failed',
+    ...(['verified', 'conflict'].includes(ctx.scenario) && { receipts: async () => ctx.scenario === 'verified' }),
+  }), policy);
+  const ran: string[] = [];
+  const resumed = await collectEvidence(graph, graph, deployment, async (ctx) => {
+    ran.push(ctx.scenario);
+    return { ...(await probe(ctx)), receipts: async () => true };
+  }, { ...policy, prior });
+  expect(ran).toEqual(['missing']);
+  expect(resumed[0]?.receipts).toBe('verified');
+  expect(resumed.slice(1)).toEqual(prior.slice(1));
+  expect(resumed[2]?.status).toBe('fail');
+  expect(resumed[3]?.receipts).toBe('conflict');
+});
+
 test('resume checks expiration at each scenario after preceding saves', async () => {
   const graph = await defineForm(base);
   const build = { build: 'a', routes: [graph.plans.save!.url] };

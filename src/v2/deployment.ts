@@ -78,6 +78,7 @@ export function* observationJobs(baseline: Graph, candidate: Graph, deployment: 
           if (seen.has(key)) continue;
           seen.add(key);
           yield {
+            requiresReceipt: plan.action.requestKey === true,
             identity: { ...data, client: client.graph.digest, server: server.graph.digest, digest: plan.digest },
             async run(fixture: ProbeFactory) {
               const probe = await fixture({ ...data, client: client.graph, server: server.graph });

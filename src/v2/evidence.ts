@@ -103,7 +103,8 @@ export async function collectEvidence(
     const saved = previous.get(identity(job.identity));
     const at = time(options);
     let r: EvidenceRecord;
-    if (saved && usable(saved, at, options.ttlMs)) r = saved;
+    const missingReceipt = job.requiresReceipt && saved?.status === 'pass' && saved.receipts === undefined;
+    if (saved && !missingReceipt && usable(saved, at, options.ttlMs)) r = saved;
     else {
       r = {
         ...job.identity,
