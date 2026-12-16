@@ -464,6 +464,14 @@ test('scalar aliases are rejected and external validation paths map back to nest
   });
   expect((await handler(post(graph.plans.save!.url, new URLSearchParams('_bc_csrf=csrf&qty=3')))).status).toBe(200);
 });
+test('Standard Schema string indices locate the submitted nested row without coercing other keys', () => {
+  const input = { orders: [{ id: 'B' }, { id: 'A', lines: [{ id: 'C' }] }] };
+  expect(issueAddress(nested, input, ['orders', '1', 'lines', { key: '0' }, 'qty'])).toEqual([
+    { field: 'orders' }, { row: 'A' }, { field: 'lines' }, { row: 'C' }, { field: 'qty' },
+  ]);
+  for (const key of ['', '01', ' 1', '+1', '1.0', '1e0', '-1', '2'])
+    expect(issueAddress(nested, input, ['orders', key])).toEqual([]);
+});
 test('independent local edits preserve server insertion order in each nested collection', async () => {
   const graph = await defineForm({ ...base, fields: { ...nested, note: { type: 'string' } } });
   const plan = graph.plans.save!;

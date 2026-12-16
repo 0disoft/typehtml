@@ -111,9 +111,10 @@ export function issueAddress(
     const node = fields[field]!;
     address.push({ field });
     if (node.type === 'collection' && i + 1 < parts.length) {
-      const index = parts[++i];
+      const key = parts[++i];
+      const index = typeof key === 'string' && /^(0|[1-9]\d*)$/.test(key) ? Number(key) : key;
       const rows = input[field];
-      if (!Array.isArray(rows) || typeof index !== 'number' || !Number.isInteger(index)) return [];
+      if (!Array.isArray(rows) || typeof index !== 'number' || !Number.isInteger(index) || index < 0 || index >= rows.length) return [];
       const row = rows[index];
       if (typeof row?.[node.key] !== 'string') return [];
       address.push({ row: row[node.key] });
