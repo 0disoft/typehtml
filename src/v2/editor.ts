@@ -5,6 +5,7 @@ import { readLspFrames } from '../doctor/lsp-frames.ts';
 import type { DoctorLspOutput } from '../doctor/lsp.ts';
 import { defineForm, type Definition, hash } from './graph.ts';
 import { inspectHtml, projectV2 } from './doctor.ts';
+import { indexControls, definitionPath, sourceIndex } from './editor-index.ts';
 import { nodes } from './impact.ts';
 
 export async function editorGraph(text: string) {
@@ -91,6 +92,7 @@ export async function runV2Editor(path: string, input: AsyncIterable<string | Ui
           textDocumentSync: { openClose: true, change: 1, save: { includeText: true } },
           completionProvider: {},
           definitionProvider: true,
+          referencesProvider: true,
           codeActionProvider: true,
         },
       };
@@ -120,41 +122,65 @@ export async function runV2Editor(path: string, input: AsyncIterable<string | Ui
       for (const [key, html] of docs) await publish(key, html);
     } else if (
       method === 'textDocument/completion' ||
+      method === 'textDocument/references' ||
       method === 'textDocument/definition' ||
       method === 'textDocument/codeAction'
     ) {
-      const names = new Set(Object.values(graph.plans).flatMap((plan) => [...nodes(plan.fields).keys()]));
-      const lines = docs.get(uri)?.split('\n') ?? [],
-        pos = params?.position;
+      const html = docs.get(uri) ?? '';
+      const controls = indexControls(graph, html);
+      const pos = params?.position;
+      const selected =
+        pos &&
+        controls.find(
+          (c) =>
+            c.range.start.line === pos.line &&
+            pos.character >= c.range.start.character &&
+            pos.character <= c.range.end.character,
+        );
+      const names = new Set(
+        (selected ? selected.plans : Object.values(graph.plans)).flatMap((plan) => [...nodes(plan.fields).keys()]),
+      );
       if (method === 'textDocument/completion')
         result = [...names].map((label) => ({ label, kind: 5, detail: 'TypeHTML field' }));
-      if (method === 'textDocument/definition' && pos) {
-        const match = [...(lines[pos.line] ?? '').matchAll(/\sname\s*=\s*["']([^"']+)["']/g)].find(
-          (m) => m.index <= pos.character && pos.character <= m.index + m[0].length,
-        );
-        const key = match?.[1]?.replace(/\{[^}]+\}/g, '[]');
-        if (key && names.has(key)) {
-          const token = JSON.stringify(key.split('.').at(-1)!.replace('[]', ''));
-          const hits = source.split('\n').flatMap((line, i) => {
-            const at = line.indexOf(token);
-            return at < 0 ? [] : [{ uri: pathToFileURL(path).href, range: range(i, at, token.length) }];
+      if (selected && (method === 'textDocument/definition' || method === 'textDocument/references')) {
+        const paths = selected.plans
+          .filter((p) => nodes(p.fields).has(selected.key))
+          .map((p) => definitionPath(source, p, selected.key));
+        if (method === 'textDocument/definition') {
+          const index = sourceIndex(source);
+          result = [...new Set(paths)].flatMap((key) => {
+            const hit = index.get(key);
+            return hit ? [{ uri: pathToFileURL(path).href, range: hit }] : [];
           });
-          result = hits;
-        }
+        } else
+          result = [...docs].flatMap(([uri, doc]) =>
+            indexControls(graph, doc)
+              .filter(
+                (c) =>
+                  c.key === selected.key && c.plans.some((plan) => paths.includes(definitionPath(source, plan, c.key))),
+              )
+              .map((c) => ({ uri, range: c.range })),
+          );
       }
       if (method === 'textDocument/codeAction') {
         const actions = [];
         for (const d of params?.context?.diagnostics ?? []) {
-          const bad = d.code?.startsWith('CONTROL:') ? d.code.slice(8) : '';
-          const candidates = [...names].filter((n) => n.toLowerCase() === bad.toLowerCase());
-          if (!bad || candidates.length !== 1 || bad === candidates[0]) continue;
-          const edits = lines.flatMap((line, i) =>
-            [...line.matchAll(/\sname=["']([^"']+)["']/g)]
-              .filter((m) => m[1] === bad)
-              .map((m) => ({ range: range(i, m.index + 7, bad.length), newText: candidates[0] })),
+          if (!d.code?.startsWith('CONTROL:')) continue;
+          const bad = d.code.slice(8);
+          const hits = controls.filter((c) => c.raw === bad);
+          const c = hits[0];
+          if (hits.length !== 1 || !c || c.plans.length !== 1) continue;
+          const candidates = [...nodes(c.plans[0]!.fields).keys()].filter(
+            (n) => n.toLowerCase() === c.key.toLowerCase(),
           );
-          if (edits.length === 1)
-            actions.push({ title: 'Use ' + candidates[0], kind: 'quickfix', edit: { changes: { [uri]: edits } } });
+          if (candidates.length !== 1 || candidates[0] === c.key) continue;
+          const ids = bad.match(/\{[^}]+\}/g) ?? [];
+          const newText = candidates[0]!.replace(/\[\]/g, () => ids.shift() ?? '[]');
+          actions.push({
+            title: 'Use ' + newText,
+            kind: 'quickfix',
+            edit: { changes: { [uri]: [{ range: c.range, newText }] } },
+          });
         }
         result = actions;
       }
