@@ -26,11 +26,22 @@ function emptyUpload(value: FormDataEntryValue | undefined) {
   return value !== undefined && typeof value !== 'string' && value.name === '' && value.size === 0;
 }
 
+function hasRow(data: FormData, prefix: string) {
+  for (const key of data.keys()) if (key.startsWith(prefix)) return true;
+  return false;
+}
+
 export function feedback(submitted: FormData, current: FormData, issues: readonly Issue[]) {
   return issues.filter((issue) => {
     const name = controlName(issue.address);
     if (!name) return true;
     if (issue.code === 'MIN_ROWS' && rowCount(submitted, name) !== rowCount(current, name)) return false;
+    // A missing control (e.g. an unchecked checkbox) has no value even before its row is deleted.
+    const rowEnd = name.lastIndexOf('}');
+    if (rowEnd >= 0) {
+      const prefix = name.slice(0, rowEnd + 1) + '.';
+      if (hasRow(submitted, prefix) && !hasRow(current, prefix)) return false;
+    }
     const a = submitted.getAll(name),
       b = current.getAll(name);
     return a.length === b.length && a.every((value, i) => value === b[i] || (emptyUpload(value) && emptyUpload(b[i])));

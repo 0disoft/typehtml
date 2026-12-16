@@ -102,6 +102,40 @@ test('minimum row feedback follows the count of distinct rows in the addressed c
   current.set('items{QQ}.parts{WA}.id', 'X');
   expect(feedback(submitted, current, [nested])).toEqual([]);
 });
+test('feedback drops missing-field errors only for the removed nested row', async () => {
+  const graph = await defineForm({
+    ...base,
+    fields: {
+      orders: {
+        type: 'collection', key: 'id', maxItems: 2,
+        fields: {
+          id: { type: 'string', required: true },
+          items: {
+            type: 'collection', key: 'id', maxItems: 2,
+            fields: { id: { type: 'string', required: true }, agree: { type: 'boolean', required: true } },
+          },
+        },
+      },
+    },
+  });
+  const submitted = new FormData();
+  const current = new FormData();
+  const entries = [
+    { key: 'orders{QQ}.id', value: 'A' },
+    { key: 'orders{QQ}.items{WA}.id', value: 'X' },
+    { key: 'orders{Qg}.id', value: 'B' },
+    { key: 'orders{Qg}.items{WA}.id', value: 'X' },
+  ];
+  for (const { key, value } of entries) submitted.append(key, value);
+  for (const { key, value } of entries.slice().reverse()) current.append(key, value);
+  const { issues } = decode(graph.plans.save!, entries);
+  expect(issues.map((issue) => issue.code)).toEqual(['REQUIRED', 'REQUIRED']);
+  expect(feedback(submitted, current, issues)).toEqual(issues);
+  current.delete('orders{QQ}.items{WA}.id');
+  const global = { address: [], code: 'FORM' };
+  expect(feedback(submitted, current, [...issues, global])).toEqual([issues[1]!, global]);
+});
+
 test('feedback treats only unnamed zero-byte files as interchangeable placeholders', () => {
   const files = (name: string, text = '') => {
     const data = new FormData();
