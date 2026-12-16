@@ -310,6 +310,7 @@ async function main(): Promise<void> {
     return;
   }
   if (args.length === 0 || !['doctor', 'lsp'].includes(args[0]!)) usage();
+  let htmlRoot: string | undefined;
   let configPath: string | null = null;
   let format: DoctorOutputFormat | 'json-v2' = 'json';
   let watch = false;
@@ -318,6 +319,7 @@ async function main(): Promise<void> {
     const flag = args[index]!;
     if (seen.has(flag)) usage();
     seen.add(flag);
+    if (flag === '--html-root' && args[0] === 'lsp') { htmlRoot = args[++index]; if (!htmlRoot || htmlRoot.startsWith('--')) usage(); continue; }
     if (flag === '--watch' && args[0] === 'doctor') { watch = true; continue; }
     if (flag === '--format' && args[0] === 'doctor') {
       const value = args[++index];
@@ -340,7 +342,7 @@ async function main(): Promise<void> {
     try {
       if(configPath.endsWith('.v2.json')){
         const {runV2Editor}=await import('./v2/editor.ts');
-        await runV2Editor(configPath,process.stdin,process.stdout);
+        await runV2Editor(configPath,process.stdin,process.stdout,htmlRoot);
       }else await runDoctorLanguageServer(configPath, process.stdin, process.stdout);
     }
     catch (error) { process.stderr.write(`${error instanceof Error ? error.message : 'language server failed'}\n`); process.exitCode = 2; }

@@ -5,7 +5,8 @@ import { readLspFrames } from '../doctor/lsp-frames.ts';
 import type { DoctorLspOutput } from '../doctor/lsp.ts';
 import { defineForm, type Definition, hash } from './graph.ts';
 import { inspectHtml, projectV2 } from './doctor.ts';
-import { indexControls, definitionPath, sourceIndex } from './editor-index.ts';
+import { HtmlIndex, renameField } from './html-index.ts';
+import { definitionPath, sourceIndex } from './editor-index.ts';
 import { nodes } from './impact.ts';
 
 export async function editorGraph(text: string) {
@@ -35,11 +36,17 @@ type Message = {
   params?: {
     textDocument?: { uri: string; text?: string; version?: number };
     contentChanges?: { text: string }[];
+    newName?: string;
     position?: { line: number; character: number };
     context?: { diagnostics?: { code?: string | number }[] };
   };
 };
-export async function runV2Editor(path: string, input: AsyncIterable<string | Uint8Array>, output: DoctorLspOutput) {
+export async function runV2Editor(
+  path: string,
+  input: AsyncIterable<string | Uint8Array>,
+  output: DoctorLspOutput,
+  root?: string,
+) {
   const send = async (payload: object) => {
     const body = Buffer.from(JSON.stringify({ jsonrpc: '2.0', ...payload }));
     await new Promise<void>((resolve, reject) =>
@@ -51,6 +58,8 @@ export async function runV2Editor(path: string, input: AsyncIterable<string | Ui
   const docs = new Map<string, string>();
   let source = await readFile(path, 'utf8'),
     graph = await editorGraph(source);
+  const indexFiles = new HtmlIndex(graph);
+  await indexFiles.refresh(root, docs, graph);
   let stopped = false;
   const publish = async (uri: string, text: string) => {
     const report = await inspectHtml(graph, text);
@@ -93,18 +102,21 @@ export async function runV2Editor(path: string, input: AsyncIterable<string | Ui
           completionProvider: {},
           definitionProvider: true,
           referencesProvider: true,
+          renameProvider: true,
           codeActionProvider: true,
         },
       };
     else if (method === 'shutdown') stopped = true;
     else if (method === 'textDocument/didClose') {
       docs.delete(uri);
+      await indexFiles.refresh(root, docs, graph);
       await send({ method: 'textDocument/publishDiagnostics', params: { uri, diagnostics: [] } });
     } else if (['textDocument/didOpen', 'textDocument/didSave', 'textDocument/didChange'].includes(method)) {
       const html =
         params?.contentChanges?.[0]?.text ?? (params as { text?: string })?.text ?? doc?.text ?? docs.get(uri);
       if (typeof html === 'string') {
         docs.set(uri, html);
+        indexFiles.set(uri, html);
         await publish(uri, html);
       }
     } else if (method === 'workspace/didChangeWatchedFiles') {
@@ -119,15 +131,17 @@ export async function runV2Editor(path: string, input: AsyncIterable<string | Ui
         });
         continue;
       }
+      await indexFiles.refresh(root, docs, graph);
       for (const [key, html] of docs) await publish(key, html);
     } else if (
+      method === 'textDocument/rename' ||
+      method === 'typehtml/previewRename' ||
       method === 'textDocument/completion' ||
       method === 'textDocument/references' ||
       method === 'textDocument/definition' ||
       method === 'textDocument/codeAction'
     ) {
-      const html = docs.get(uri) ?? '';
-      const controls = indexControls(graph, html);
+      const controls = indexFiles.controls(uri);
       const pos = params?.position;
       const selected =
         pos &&
@@ -137,6 +151,21 @@ export async function runV2Editor(path: string, input: AsyncIterable<string | Ui
             pos.character >= c.range.start.character &&
             pos.character <= c.range.end.character,
         );
+      if (selected && (method === 'textDocument/rename' || method === 'typehtml/previewRename') && params?.newName) {
+        try {
+          const change = await renameField(
+            graph,
+            source,
+            pathToFileURL(path).href,
+            indexFiles,
+            selected,
+            params.newName,
+          );
+          result = method === 'textDocument/rename' && change ? { changes: change.changes } : change;
+        } catch {
+          result = null;
+        }
+      }
       const names = new Set(
         (selected ? selected.plans : Object.values(graph.plans)).flatMap((plan) => [...nodes(plan.fields).keys()]),
       );
@@ -153,8 +182,8 @@ export async function runV2Editor(path: string, input: AsyncIterable<string | Ui
             return hit ? [{ uri: pathToFileURL(path).href, range: hit }] : [];
           });
         } else
-          result = [...docs].flatMap(([uri, doc]) =>
-            indexControls(graph, doc)
+          result = [...indexFiles.entries()].flatMap(([uri, doc]) =>
+            doc.controls
               .filter(
                 (c) =>
                   c.key === selected.key &&

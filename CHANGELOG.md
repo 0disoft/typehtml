@@ -1,5 +1,7 @@
 # Changelog
 
+## 2.36.0 — Index workspace HTML and preview scoped LSP field renames
+
 ## 2.35.0 — Bind localized errors and selected edit state with detailed submit callbacks
 
 ## 2.34.0 — Select nested rules and attest validator-preserved dependencies

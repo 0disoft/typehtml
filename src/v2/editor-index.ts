@@ -48,7 +48,7 @@ export function definitionPath(source: string, plan: Plan, key: string) {
   ]);
 }
 // Input was validated by editorGraph. Walk tokens in source order, including escaped keys.
-export function sourceIndex(text: string) {
+export function sourceIndex(text: string, values = false) {
   const source = text.replace(/\r\n?/g, '\n');
   const tokens = [...source.matchAll(/"(?:\\.|[^"\\])*"|[{}\[\]]|[^\s,:{}\[\]"]+/g)];
   let cursor = 0,
@@ -60,7 +60,19 @@ export function sourceIndex(text: string) {
   >();
   function walk(path: (string | number)[]) {
     const open = tokens[cursor++]![0];
-    if (open !== '{' && open !== '[') return;
+    if (open !== '{' && open !== '[') {
+      if (values && open.startsWith('"') && typeof path.at(-1) === 'number') {
+        const offset = tokens[cursor - 1]!.index;
+        const lines = source.slice(0, offset).split('\n');
+        const line = lines.length - 1,
+          character = lines[line]!.length;
+        index.set(JSON.stringify(path), {
+          start: { line, character },
+          end: { line, character: character + open.length },
+        });
+      }
+      return;
+    }
     let i = 0;
     while (!['}', ']'].includes(tokens[cursor]![0])) {
       if (open === '[') {
