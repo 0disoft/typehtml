@@ -2,6 +2,21 @@ import { test, expect } from 'bun:test';
 import { sourceIndex, indexControls, definitionPath } from '../../src/v2/editor-index.ts';
 import { defineForm } from '../../src/public.ts';
 import { base } from './core.test.ts';
+test('definition ranges count CR, LF and CRLF as one editor line each', async () => {
+  const graph = await defineForm(base);
+  const lines = JSON.stringify(graph.definition, null, 2).split('\n');
+  const line = lines.findIndex((text) => text.includes('"qty"'));
+  const character = lines[line]!.indexOf('"qty"');
+  for (const separator of ['\r', '\n', '\r\n']) {
+    const source = lines.join(separator);
+    const path = definitionPath(source, graph.plans.save!, 'qty');
+    expect(sourceIndex(source).get(path)).toEqual({
+      start: { line, character },
+      end: { line, character: character + 5 },
+    });
+  }
+});
+
 test('same spelling, distinct action field origins', async () => {
   const d = {
     ...base,

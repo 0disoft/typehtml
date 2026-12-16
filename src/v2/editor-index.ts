@@ -48,7 +48,8 @@ export function definitionPath(source: string, plan: Plan, key: string) {
   ]);
 }
 // Input was validated by editorGraph. Walk tokens in source order, including escaped keys.
-export function sourceIndex(source: string) {
+export function sourceIndex(text: string) {
+  const source = text.replace(/\r\n?/g, '\n');
   const tokens = [...source.matchAll(/"(?:\\.|[^"\\])*"|[{}\[\]]|[^\s,:{}\[\]"]+/g)];
   let cursor = 0,
     line = 0,
