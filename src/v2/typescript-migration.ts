@@ -7,7 +7,7 @@ export function extractDeclaration(text: string) {
   }
   if (text.length > 2 * 1024 * 1024) return unsupported();
   const scanner =
-    /\s+|\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|[a-zA-Z_$][\w$]*|-?(?:0|[1-9]\d*)|[{}[\]():,;*=]/y;
+    /\s+|\/\/[^\r\n\u2028\u2029]*|\/\*[\s\S]*?\*\/|"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|[a-zA-Z_$][\w$]*|-?(?:0|[1-9]\d*)|[{}[\]():,;*=]/y;
   let i = 0;
   function peek(): string {
     while (i < text.length) {

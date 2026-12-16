@@ -538,6 +538,17 @@ test('migration keeps native submitter options and prevents scalar protocol alia
   await expect(defineForm({ ...base, actions: { constructor: base.actions.save } })).rejects.toThrow();
 });
 import { extractDeclaration } from '../../src/v2/typescript-migration.ts';
+test('TypeScript migration preserves constraints after every line comment terminator', async () => {
+  for (const end of ['\n', '\r\n', '\r', '\u2028', '\u2029']) {
+    const source = "export const f=defineWireForm({id:'p',path:'/p',fields:{qty:{type:'integer',// units" +
+      end + "minimum:1,\nrequired:true}}});";
+    const plan = (await migrate(extractDeclaration(source))).plans.submit!;
+    expect(plan.fields.qty).toEqual({ type: 'integer', minimum: 1, required: true });
+    expect(decode(plan, [{ key: 'qty', value: '0' }]).issues.map((issue) => issue.code)).toEqual(['MINIMUM']);
+    expect(decode(plan, [{ key: 'qty', value: '1' }]).issues).toEqual([]);
+  }
+});
+
 test('static TypeScript conversion accepts literal data without evaluating module code', async () => {
   const graph = await migrate(
     extractDeclaration(
