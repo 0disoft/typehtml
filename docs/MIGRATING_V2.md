@@ -345,3 +345,58 @@ Use actual compiled URLs in routes. Mark complete only when all live clients
 An optional receipts array per build accepts redacted receipt metadata.
 The sample blocks rollback if a new client requires /new-route. With --enforce,
 READY exits 0, BLOCKED exits 2 and INCOMPLETE exits 3.
+
+## Editing and deployment additions in 2.30–2.38
+
+The existing v2 definition and wire formats remain valid. A new action policy changes its digest and URL. Deploy matching templates and keep the previous routes available during rollout.
+
+### Prepare and reconcile text edits
+
+Use `inspectPatch(plan, original, edited, { csrfToken, requestKey })` to calculate the UTF-8 size of the URL-encoded body. The report gives `kind`, `ok` and, when available, `bytes`, `exact`, `reason`, `field`, `actual` and `limit`. Missing host tokens use minimum lengths. Only a `patch` has changes to send. Field validation can still produce 422.
+
+```ts
+import { createEditSession } from '@0disoft/typehtml';
+
+const editor = createEditSession(plan, initial, { historyLimit: 20 });
+editor.set('title', 'Purchase order');
+editor.insert('items', 'b', { qty: ['2'] });
+editor.undo();
+editor.redo();
+const patch = editor.prepare({ csrfToken });
+if (patch.kind === 'patch') {
+  // The host posts the revision and changes using its normal request tokens.
+  const outcome = await save(patch);
+  if (outcome.ok) editor.commit(outcome.snapshot);
+  else if (outcome.latest) editor.rebase(outcome.latest);
+  else editor.reject();
+}
+```
+
+A successful preparation reserves one submission. Release it with `reject()` on validation, cancellation or send failure. Resolve uncertain writes before retrying. Commit the authoritative saved snapshot, including the new revision. Edits made during submission are merged against it. Commit and rebase clear the old undo history. The default history holds 50 previous drafts. Use zero for large documents when undo is unnecessary.
+
+Use `reconcileDetailed` for the regular reconciliation result plus conflict details. Resolve each outstanding `editor.conflicts` entry with `editor.resolve(detail.key, 'local' | 'remote')`, then inspect the updated list. Row keys are decoded in `detail.address`. Conflict kinds are `value`, `row-order`, `delete-edit` and `concurrent-insert`. The legacy string paths remain available. Files still require separate multipart actions.
+
+### Validation and UI
+
+Dependencies may include `items[].qty`, `orders[].lines[].price` or `items#order`. Structural changes invalidate descendant rules. An empty list always runs. Selective execution needs a trusted snapshot validated against this plan digest. For externally bound patch actions, optionally declare `ruleReuse: { version: 'v1', preserved: ['items[].qty'] }`. This attests that the named dependencies are preserved by the transformation and that dependent rules are deterministic. Bump the version when those assumptions change. Standard Schema validation still runs. Only rules whose entire dependency set is covered can be skipped.
+
+Browser v2 exports `createEditSession`, `selectEdit`, `issueMessages` and `bindIssues`. Supply a stable, unique ID prefix to `bindIssues(issues, issueMessages(catalog), prefix)`. Render the returned list with its IDs and use `at(address, true).props` for a row including descendants. Select stable values with `createEditHook(React.useSyncExternalStore)` from the React adapter or `editStore(session, selector)` from the Svelte adapter. Pass `onConflict`, `onRateLimited` or `onTransportError` to `enhanceForm` for detailed dispatch. The host controls retries.
+
+### Static HTML workspaces
+
+`typehtml lsp --config form.v2.json --html-root ./templates` includes closed HTML files under that directory. Open buffers win. Send watched-file changes to refresh disk state. Select a static control in HTML and use LSP rename, or request `typehtml/previewRename` with the same parameters for changes and directional impact. Only unambiguous leaf names in source definitions are supported. Review generated routes, dynamic references, row identities and fixtures separately. Generated projections must be regenerated.
+
+### PostgreSQL
+
+Import `postgresReceipts` and `postgresReceiptSchema` from `@0disoft/typehtml/postgres/idempotency`. Apply the DDL during provisioning. The host supplies the database driver and a transaction callback with a parameterized `query(sql, params)` returning `{ rows }` on one connection. Use READ COMMITTED, commit after the callback resolves, roll back on rejection. Pass the adapter as `hooks.receipts`. It runs its own authorize and execute callbacks for keyed requests. Patch actions also need a locked revision read. Keep external effects outside the atomicity guarantee. See `scripts/v2-postgres-smoke.ts` in the source repository for the complete transaction example. Expired keys remain reserved.
+
+### CI
+
+```sh
+typehtml manifest v2 --contract form.v2.json --build web1 --to desired.json
+typehtml manifest v2 --contract form.v2.json --build web1 --inventory observed.json --enforce
+```
+
+Observed inventory must contain the build and routes. Optional formId and graph digest are checked when present. A mismatch exits with status 2 under enforcement. A match does not establish fleet completeness. Continue to verify both rollout and rollback.
+
+Journal inputs are read incrementally. `compactEvidence` accepts an async record source and an evidence policy. For independent probe fixtures only, add `--isolated --jobs 4` to `verify release --journal --probe ...`, or supply `isolated: true, concurrency: 4` to `collectEvidence`. The default is sequential. Batches are bounded to 32 and saved in declaration order. A host should isolate side effects even if a journal write fails.
