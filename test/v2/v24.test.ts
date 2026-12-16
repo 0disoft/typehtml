@@ -140,6 +140,33 @@ test('field replacement at the entry limit releases capacity before adding entri
   });
 });
 
+test('mandatory patch entries fit the router entry count and UTF-8 key and value limits', async () => {
+  for (const [requestKey, maxEntries, maxKeyBytes, revision, status] of [
+    [false, 3, 12, '한'.repeat(20), 200],
+    [false, 2, 12, '1', 413],
+    [true, 3, 12, '1', 413],
+    [true, 4, 12, '1', 200],
+    [false, 3, 11, '1', 413],
+    [false, 3, 12, '한'.repeat(20) + 'x', 413],
+  ] as const) {
+    const limits = { maxEntries, maxKeyBytes, maxValueBytes: 60 };
+    const graph = await defineForm({
+      ...base,
+      actions: { save: { ...base.actions.save, patch: true, requestKey, limits } },
+    });
+    const snapshot = { revision, entries: [] };
+    const edited = { revision, entries: [{ key: 'qty', value: '2' }] };
+    const result = diffSnapshots(graph.plans.save!, snapshot, edited);
+    expect(result.kind).toBe(status === 200 ? 'patch' : 'invalid');
+    const report = await runScenario(graph, {
+      action: 'save', revision, snapshot,
+      changes: [{ op: 'set', name: 'qty', values: ['2'] }],
+      expect: { status, executions: status === 200 ? 1 : 0 },
+    });
+    expect(report.status).toBe('passed');
+  }
+});
+
 test('URL-encoded patch bodies respect the exact request byte limit', async () => {
   const snapshot = { revision: '1', entries: [] };
   const value = '한'.repeat(30);

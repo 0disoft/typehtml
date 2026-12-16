@@ -127,10 +127,15 @@ export function diffSnapshots(plan: Plan, base: Snapshot, edited: Snapshot) {
       return { kind: 'unsupported' } as const;
     // The transport reads the entire JSON array as one _bc_patch field.
     const patch = JSON.stringify(changes);
-    if (new TextEncoder().encode(patch).length > plan.limits.maxValueBytes) return { kind: 'invalid' } as const;
     // Host tokens are unknown here. Count only their minimum encoded lengths.
     const minimumBody = new URLSearchParams({ _bc_csrf: 'x', _bc_revision: base.revision, _bc_patch: patch });
     if (plan.action.requestKey) minimumBody.append('_bc_request', 'x'.repeat(16));
+    if (minimumBody.size > plan.limits.maxEntries) return { kind: 'invalid' } as const;
+    const encoder = new TextEncoder();
+    for (const [key, value] of minimumBody) {
+      if (encoder.encode(key).length > plan.limits.maxKeyBytes || encoder.encode(value).length > plan.limits.maxValueBytes)
+        return { kind: 'invalid' } as const;
+    }
     if (minimumBody.toString().length > plan.limits.maxBytes) return { kind: 'invalid' } as const;
     return { kind: 'patch', revision: base.revision, changes } as const;
   } catch {
