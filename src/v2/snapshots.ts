@@ -1,5 +1,5 @@
 import { applyPatch, parsePatch, type Change, type Snapshot } from './patch.ts';
-import { resolveField } from './decode.ts';
+import { decode, resolveField } from './decode.ts';
 import { encodeRowKey } from '../form/row-address.ts';
 import type { Fields, Plan } from './graph.ts';
 import type { FormEntry } from '../runtime/wire.ts';
@@ -124,6 +124,8 @@ export function diffSnapshots(plan: Plan, base: Snapshot, edited: Snapshot) {
     if (overflow) changes.sort((a, b) => Number(shrinking.has(b)) - Number(shrinking.has(a)));
     const patch = JSON.stringify(changes);
     const entries = applyPatch(plan, base, base.revision, parsePatch(patch));
+    // Structural failures throw. Field issues remain submittable for normal 422 feedback.
+    decode(plan, entries);
     if (!same(flatten(plan.fields, tree(plan, { entries, revision: base.revision })), target))
       return { kind: 'unsupported' } as const;
     // Host tokens are unknown here. Count only their minimum encoded lengths.

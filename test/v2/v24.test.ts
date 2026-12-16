@@ -140,6 +140,40 @@ test('field replacement at the entry limit releases capacity before adding entri
   });
 });
 
+test('patch preview rejects row and node overflow at the same boundaries as the router', async () => {
+  for (const [width, count, maxItems, status] of [
+    [1, 1, 1, 200],
+    [1, 2, 1, 400],
+    [256, 127, 128, 200],
+    [256, 128, 128, 413],
+  ] as const) {
+    const fields = {
+      id: { type: 'string', required: true },
+      ...Object.fromEntries(Array.from({ length: width - 1 }, (_, i) => ['f' + i, { type: 'string' }] as const)),
+    } as const;
+    const graph = await defineForm({
+      ...base,
+      fields: { items: { type: 'collection', key: 'id', maxItems, fields } },
+      actions: { save: { ...base.actions.save, patch: true } },
+    });
+    const plan = graph.plans.save!;
+    const entries = Array.from({ length: count }, (_, i) => {
+      const { name, value } = rowProps(plan.fields, [], 'items', String(i)).identity;
+      return { key: name, value };
+    });
+    const snapshot = { revision: '1', entries: entries.slice(0, -1) };
+    const changes = [{ op: 'insert' as const, name: 'items', row: String(count - 1), values: {} }];
+    const result = diffSnapshots(plan, snapshot, { revision: '1', entries });
+    if (status === 200) expect(result).toEqual({ kind: 'patch', revision: '1', changes });
+    else expect(result.kind).toBe('invalid');
+    const report = await runScenario(graph, {
+      action: 'save', revision: '1', snapshot, changes,
+      expect: { status, executions: status === 200 ? 1 : 0 },
+    });
+    expect(report.status).toBe('passed');
+  }
+});
+
 test('patch preview rejects incomplete surrogate pairs just like the router JSON parser', async () => {
   const graph = await defineForm({
     ...base,
