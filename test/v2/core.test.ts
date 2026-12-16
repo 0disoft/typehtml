@@ -351,6 +351,29 @@ test('browser rejects an unrelated response and translates stable issue addresse
   ).rejects.toThrow('stale');
 });
 import { inspectWorkspace, type Workspace } from '../../src/v2/workspace.ts';
+test('direction entries use their own contract field and respect disabled controls', async () => {
+  const definition = { ...base, fields: { ...base.fields, memo: { type: 'string' as const } } };
+  const graph = await defineForm(definition);
+  const form = (url: string, control: string) =>
+    '<form method=post action="' + url + '"><input name=_bc_csrf><input name=qty>' + control + '</form>';
+  const textarea = '<textarea name=memo dirname=dir>Hi</textarea>';
+  for (const control of [textarea, '<input name=memo dirname=dir>']) {
+    const html = form(graph.plans.save!.url, control);
+    expect((await inspectHtml(graph, html)).problems).toEqual(['CONTROL:dir']);
+    const report = await inspectWorkspace({
+      format: 'typehtml-verify/6',
+      projects: [{ id: 'p', definition, checks: [{ id: 't', kind: 'template', html, action: 'save' }] }],
+    }, 'dev');
+    expect(report.passed).toBe(false);
+  }
+  const skipped = form(graph.plans.save!.url, '<textarea disabled name=memo dirname=dir></textarea>');
+  expect((await inspectHtml(graph, skipped)).problems).toEqual([]);
+  const declared = await defineForm({
+    ...definition, fields: { ...definition.fields, dir: { type: 'string', required: true } },
+  });
+  expect((await inspectHtml(declared, form(declared.plans.save!.url, textarea))).problems).toEqual([]);
+});
+
 test('image submitters supply coordinates only for the active submitter', async () => {
   const graph = await defineForm({ ...base, fields: { ...base.fields, memo: { type: 'string' } } });
   const inspect = (attrs: string) => inspectHtml(graph,

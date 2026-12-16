@@ -1,4 +1,4 @@
-import { parseHtmlDocument, findSubmitters, resolveEffectiveTarget, type ControlFact } from '../doctor/html.ts';
+import { attribute, parseHtmlDocument, findSubmitters, resolveEffectiveTarget, type ControlFact } from '../doctor/html.ts';
 import { hash, type Graph } from './graph.ts';
 import {
   nativeIntegerLimits,
@@ -19,6 +19,9 @@ function* submittedControls(controls: readonly ControlFact[], submitter: Control
       yield { ...control, name: prefix + 'y' };
     } else if (control.name) {
       yield { ...control, name: control.name };
+      const direction = attribute(control.element, 'dirname');
+      if (direction && ['textarea', 'hidden', 'text', 'search', 'email', 'url', 'tel', 'password'].includes(control.type))
+        yield { ...control, name: direction, type: 'dirname' };
     }
   }
 }
