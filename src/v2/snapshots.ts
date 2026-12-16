@@ -240,7 +240,7 @@ export function reconcileDetailed(
   const analysis = new Analysis(plan);
   const details: ConflictDetail[] = [];
   function resolve(key: string, kind: ConflictDetail['kind']) {
-    if (choices[key]) return choices[key];
+    if (Object.hasOwn(choices, key) && (choices[key] === 'local' || choices[key] === 'remote')) return choices[key];
     conflicts.push(key);
     const address: Array<ConflictDetail['address'][number]> = [];
     for (const part of key.replace(/#order$/, '').split('.')) {

@@ -18,3 +18,17 @@ test('order decisions are shared while defaults differ', async () => {
     { key: 'items#order', address: [{ field: 'items' }], kind: 'row-order', choices: ['local', 'remote'] },
   ]);
 });
+
+test('object prototype names cannot implicitly resolve a conflict', async () => {
+  const plan = (
+    await defineForm({
+      ...base,
+      fields: { toString: { type: 'string' } },
+      actions: { save: { ...base.actions.save, patch: true } },
+    })
+  ).plans.save!;
+  const s = (value: string) => ({ revision: '1', entries: [{ key: 'toString', value }] });
+  expect(reconcileDetailed(plan, s('a'), s('b'), s('c'))).toMatchObject({ kind: 'conflict', conflicts: ['toString'] });
+});
+import { base } from './core.test.ts';
+import { defineForm } from '../../src/public.ts';
