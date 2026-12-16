@@ -1,5 +1,7 @@
 # Changelog
 
+## 2.29.0 — Check live client fleets against rollout and rollback inventories
+
 ## 2.28.0 — Journal independent probes and resume fresh evidence
 
 ## 2.27.0 — Commit SQLite action results and v2 receipts atomically

@@ -9,7 +9,7 @@ export * from './snapshots.ts';
 export * from './rules.ts';
 export * from './impact.ts';
 export * from './verify.ts';
-export * from './release.ts';
+export { observe, release, type Observation } from './release.ts';
 export * from './browser.ts';
 
 export * from './actions.ts';
@@ -20,3 +20,4 @@ export * from './inspection.ts';
 
 export * from './deployment.ts';
 export * from './evidence.ts';
+export * from './matrix.ts';

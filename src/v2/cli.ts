@@ -133,8 +133,7 @@ export async function run(args: string[]) {
   }
   if (args[0] === 'verify') {
     const { release } = await import('./release.ts');
-    const baseline = await graphAt(option('baseline')),
-      candidate = await graphAt(option('candidate'));
+
     const deployment = args.includes('--deployment')
       ? ((await load(option('deployment'))) as unknown as import('./deployment.ts').Deployment)
       : undefined;
@@ -148,6 +147,37 @@ export async function run(args: string[]) {
         .map(
           (line) => decodeStrictJson(line, { integerOnly: true }) as unknown as import('./evidence.ts').EvidenceRecord,
         );
+    if (args.includes('--matrix')) {
+      if (
+        args.includes('--probe') ||
+        args.includes('--save') ||
+        args.includes('--evidence') ||
+        args.includes('--resume')
+      )
+        throw new TypeError('matrix reads completed journals only');
+      const config = (await load(option('matrix'))) as unknown as import('./matrix.ts').Fleet<string>;
+      const builds = await Promise.all(config.builds.map(async (b) => ({ ...b, graph: await graphAt(b.graph) })));
+      const consumers =
+        builds.length && args.includes('--workspace')
+          ? (await import('./workspace.ts')).discoverConsumers(
+              (await load(option('workspace'))) as unknown as import('./workspace.ts').Workspace,
+              builds[0]!.graph.definition.id,
+            )
+          : [];
+      const report = await (
+        await import('./matrix.ts')
+      ).releaseMatrix(
+        { ...config, builds },
+        await readJournal(option('journal-input')),
+        { fixtureDigest: option('fixture-digest'), ttlMs: Number(option('ttl-ms')) },
+        consumers,
+      );
+      if (args.includes('--enforce') && report.decision !== 'READY')
+        process.exitCode = report.decision === 'BLOCKED' ? 2 : 3;
+      return report;
+    }
+    const baseline = await graphAt(option('baseline')),
+      candidate = await graphAt(option('candidate'));
     let observations: unknown = args.includes('--evidence') ? await load(option('evidence')) : [];
     if (args.includes('--save') && !args.includes('--probe')) throw new TypeError('--save requires --probe');
     if (journal) {
@@ -167,7 +197,7 @@ export async function run(args: string[]) {
             ...opts,
             prior,
             save: async (record) => {
-              await file.writeFile(JSON.stringify(record) + '\\n');
+              await file.writeFile(JSON.stringify(record) + '\n');
               await file.sync();
             },
           });

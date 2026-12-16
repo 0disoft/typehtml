@@ -21,6 +21,7 @@ Usage:
   typehtml generate --contract <file> --out-dir <directory> [--root <directory>] [--with-fetch] [--check]
   typehtml migrate v2 --from <file> [--typescript] (--check|--plan|--write|--verify) [--to <file>]
   typehtml verify v2 --config <file> --environment <id> [--jobs <1..32>] [--previous <file>] [--checkpoint <new-file>]
+  typehtml verify release --matrix <fleet> --journal --journal-input <jsonl> --fixture-digest <sha256> --ttl-ms <ms> [--workspace <file>] [--enforce]
   typehtml verify release --baseline <file> --candidate <file> [--deployment <file>] [--evidence <file> | --probe <trusted-module> --save <new-file>] [--format json|text|html] [--enforce]
   typehtml receipts inspect --contract <file> (--metadata <file> | --adapter <trusted-module>)
   typehtml contract impact --from <file> --to <file> [--consumers <file>] [--workspace <file>] [--directional]

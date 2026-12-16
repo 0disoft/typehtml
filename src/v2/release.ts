@@ -14,6 +14,67 @@ export interface Observation {
   readonly source: string;
   readonly receipts?: 'verified' | 'conflict';
 }
+export function comparePair(
+  client: Graph,
+  server: Graph,
+  from: 'baseline' | 'candidate',
+  to: 'baseline' | 'candidate',
+  evidence: readonly Observation[],
+  deployment?: Deployment,
+) {
+  const actions = Object.values(client.plans).map((plan) => {
+    const target = server.plans[plan.id];
+    const observations = evidence.filter(
+      (e) =>
+        (!deployment ||
+          (e.clientBuild === deployment[from].build &&
+            e.serverBuild === deployment[to].build &&
+            e.environment === deployment.environment)) &&
+        e.client === client.digest &&
+        e.server === server.digest &&
+        e.action === plan.id &&
+        e.digest === plan.digest &&
+        typeof e.source === 'string' &&
+        e.source.trim().length > 0,
+    );
+    const result = (status: 'block' | 'pass' | 'unknown', reason: string) => ({
+      action: plan.id,
+      status,
+      reason,
+      remediation:
+        status === 'pass'
+          ? ''
+          : reason === 'route-not-served'
+            ? 'retain ' + plan.url
+            : reason === 'replay-failed'
+              ? 'investigate failed fixture before rollout'
+              : reason === 'missing-receipt-check'
+                ? 'verify keyed replay'
+                : 'collect required scenario evidence',
+    });
+    if (deployment ? !deployment[to].routes.includes(plan.url) : !target || target.url !== plan.url)
+      return result('block', 'route-not-served');
+    if (observations.some((e) => e.status === 'fail' || e.receipts === 'conflict'))
+      return result('block', 'replay-failed');
+    if (deployment)
+      for (const name of deployment.scenarios[plan.id]!) {
+        const matching = observations.filter((e) => e.scenario === name && e.status === 'pass');
+        if (!matching.length) return result('unknown', 'missing-replay ' + name);
+        if (plan.action.requestKey && !matching.some((e) => e.receipts === 'verified'))
+          return result('unknown', 'missing-receipt-check');
+      }
+    if (!observations.some((e) => e.status === 'pass')) return result('unknown', 'missing-replay');
+    if (plan.action.requestKey && !observations.some((e) => e.status === 'pass' && e.receipts === 'verified'))
+      return result('unknown', 'missing-receipt-check');
+    return result('pass', 'observed');
+  });
+  const status = actions.some((a) => a.status === 'block')
+    ? 'block'
+    : actions.every((a) => a.status === 'pass')
+      ? 'pass'
+      : 'unknown';
+  return { client: client.digest, server: server.digest, status, actions };
+}
 export function release(
   baseline: Graph,
   candidate: Graph,
@@ -37,60 +98,8 @@ export function release(
   )
     throw new TypeError('invalid release evidence');
   const diff = impact(baseline, candidate);
-  function compare(client: Graph, server: Graph, from: 'baseline' | 'candidate', to: 'baseline' | 'candidate') {
-    const actions = Object.values(client.plans).map((plan) => {
-      const target = server.plans[plan.id];
-      const observations = evidence.filter(
-        (e) =>
-          (!deployment ||
-            (e.clientBuild === deployment[from].build &&
-              e.serverBuild === deployment[to].build &&
-              e.environment === deployment.environment)) &&
-          e.client === client.digest &&
-          e.server === server.digest &&
-          e.action === plan.id &&
-          e.digest === plan.digest &&
-          typeof e.source === 'string' &&
-          e.source.trim().length > 0,
-      );
-      const result = (status: 'block' | 'pass' | 'unknown', reason: string) => ({
-        action: plan.id,
-        status,
-        reason,
-        remediation:
-          status === 'pass'
-            ? ''
-            : reason === 'route-not-served'
-              ? 'retain ' + plan.url
-              : reason === 'replay-failed'
-                ? 'investigate failed fixture before rollout'
-                : reason === 'missing-receipt-check'
-                  ? 'verify keyed replay'
-                  : 'collect required scenario evidence',
-      });
-      if (deployment ? !deployment[to].routes.includes(plan.url) : !target || target.url !== plan.url)
-        return result('block', 'route-not-served');
-      if (observations.some((e) => e.status === 'fail' || e.receipts === 'conflict'))
-        return result('block', 'replay-failed');
-      if (deployment)
-        for (const name of deployment.scenarios[plan.id]!) {
-          const matching = observations.filter((e) => e.scenario === name && e.status === 'pass');
-          if (!matching.length) return result('unknown', 'missing-replay ' + name);
-          if (plan.action.requestKey && !matching.some((e) => e.receipts === 'verified'))
-            return result('unknown', 'missing-receipt-check');
-        }
-      if (!observations.some((e) => e.status === 'pass')) return result('unknown', 'missing-replay');
-      if (plan.action.requestKey && !observations.some((e) => e.status === 'pass' && e.receipts === 'verified'))
-        return result('unknown', 'missing-receipt-check');
-      return result('pass', 'observed');
-    });
-    const status = actions.some((a) => a.status === 'block')
-      ? 'block'
-      : actions.every((a) => a.status === 'pass')
-        ? 'pass'
-        : 'unknown';
-    return { client: client.digest, server: server.digest, status, actions };
-  }
+  const compare = (client: Graph, server: Graph, from: 'baseline' | 'candidate', to: 'baseline' | 'candidate') =>
+    comparePair(client, server, from, to, evidence, deployment);
   const matrix = {
     baseline: compare(baseline, baseline, 'baseline', 'baseline'),
     forward: compare(baseline, candidate, 'baseline', 'candidate'),
