@@ -1,7 +1,7 @@
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { parseHtmlDocument, findSubmitters } from '../doctor/html.ts';
+import { parseHtmlDocument, findSubmitters, resolveEffectiveTarget } from '../doctor/html.ts';
 import { defineForm, type Graph } from './graph.ts';
 import { directionalImpact, nodes } from './impact.ts';
 import { indexControls, definitionPath, sourceIndex } from './editor-index.ts';
@@ -101,22 +101,26 @@ export async function renameField(
       file.push({ range: c.range, newText: c.raw.slice(0, -old.length) + name });
     }
     for (const form of parseHtmlDocument(text, 'https://form.invalid/').forms) {
-      for (const item of [form, ...findSubmitters(form)]) {
-        const attr = item === form ? 'action' : 'formaction';
-        const loc = item.element.sourceCodeLocation?.attrs?.[attr];
-        if (!loc || loc.startLine !== loc.endLine) continue;
+      for (const button of [null, ...findSubmitters(form)]) {
+        const attr = button ? 'formaction' : 'action';
+        const loc = (button ?? form).element.sourceCodeLocation?.attrs?.[attr];
+        if (!loc) continue;
+        const { target } = resolveEffectiveTarget(form, button);
+        if (!target || target.url.origin !== new URL(form.documentUrl).origin) continue;
+        const plan = Object.values(graph.plans).find((p) => p.url === target.url.pathname);
+        if (!plan || plan.url === next.plans[plan.id]!.url) continue;
         const raw = text.slice(loc.startOffset, loc.endOffset);
-        for (const p of Object.values(graph.plans)) {
-          const url = next.plans[p.id]!.url;
-          const literal = raw.replace(/^[^=]+=\s*["']?/, '').replace(/["']$/, '');
-          if (p.url === url || literal !== p.url) continue;
-          const start = loc.startCol - 1 + raw.indexOf(p.url);
-          const line = loc.startLine - 1;
-          file.push({
-            range: { start: { line, character: start }, end: { line, character: start + p.url.length } },
-            newText: url,
-          });
-        }
+        const prefix = /^[^=]+=\s*["']?/.exec(raw)?.[0];
+        if (!prefix || loc.startLine !== loc.endLine) return null;
+        const literal = raw.slice(prefix.length).replace(/["']$/, '');
+        const offset = literal.split(/[?#]/, 1)[0]!.lastIndexOf(plan.digest);
+        if (offset < 0) return null;
+        const start = loc.startCol - 1 + prefix.length;
+        const line = loc.startLine - 1;
+        file.push({
+          range: { start: { line, character: start }, end: { line, character: start + literal.length } },
+          newText: literal.slice(0, offset) + next.plans[plan.id]!.digest + literal.slice(offset + plan.digest.length),
+        });
       }
     }
     if (file.length) changes[uri] = file;

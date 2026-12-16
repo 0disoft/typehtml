@@ -20,3 +20,19 @@ test('rename previews contract, rule, input projection, name and digest edits', 
   expect(result?.changes.a?.[0]?.newText).toBe('amount');
   expect(result?.changes.a?.[1]?.newText).not.toBe(graph.plans.save!.url);
 });
+
+test('rename updates relative action and formaction digests with the document base', async () => {
+  const graph = await defineForm(base);
+  const next = await defineForm({ ...base, fields: { amount: base.fields.qty } });
+  const index = new HtmlIndex(graph);
+  const form = (url: string, key: string) =>
+    '<base href="/save/"><form method=post action=".' + url.slice(5) + '"><input name=' + key +
+    '><button formaction="' + url.slice(6) + '">Save</button></form>';
+  let html = form(graph.plans.save!.url, 'qty');
+  index.set('a', html);
+  const result = await renameField(graph, JSON.stringify(base), 'contract', index, index.controls('a')[0]!, 'amount');
+  for (const edit of result!.changes.a!.sort((a, b) => b.range.start.character - a.range.start.character)) {
+    html = html.slice(0, edit.range.start.character) + edit.newText + html.slice(edit.range.end.character);
+  }
+  expect(html).toBe(form(next.plans.save!.url, 'amount'));
+});
