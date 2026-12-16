@@ -157,7 +157,10 @@ export async function runV2Editor(path: string, input: AsyncIterable<string | Ui
             indexControls(graph, doc)
               .filter(
                 (c) =>
-                  c.key === selected.key && c.plans.some((plan) => paths.includes(definitionPath(source, plan, c.key))),
+                  c.key === selected.key &&
+                  c.plans.some(
+                    (plan) => nodes(plan.fields).has(c.key) && paths.includes(definitionPath(source, plan, c.key)),
+                  ),
               )
               .map((c) => ({ uri, range: c.range })),
           );

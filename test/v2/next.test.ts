@@ -329,6 +329,57 @@ test('deployment requires exact environment, client and server builds, routes an
 
 import { runV2Editor } from '../../src/v2/editor.ts';
 import { writeFile } from 'node:fs/promises';
+test('v2 LSP references include only actions accepting the shared field', async () => {
+  const graph = await defineForm({
+    ...base,
+    fields: { ...base.fields, memo: { type: 'string' } },
+    actions: {
+      ...base.actions,
+      note: { ...base.actions.save, path: '/note', input: ['memo'] },
+      order: { ...base.actions.save, path: '/order', input: ['qty'] },
+    },
+  });
+  const dir = await mkdtemp(join(tmpdir(), 'typehtml-refs-'));
+  try {
+    const file = join(dir, 'form.v2.json');
+    await writeFile(file, JSON.stringify(graph.definition));
+    const docs = ['save', 'note', 'order'].map((id) => ({
+      uri: 'file:///' + id + '.html',
+      text: '<form method="post" action="' + graph.plans[id]!.url + '"><input name="qty"></form>',
+    }));
+    const messages = [
+      { id: 1, method: 'initialize' },
+      ...docs.map((textDocument) => ({ method: 'textDocument/didOpen', params: { textDocument } })),
+      {
+        id: 2,
+        method: 'textDocument/references',
+        params: {
+          textDocument: { uri: docs[0]!.uri },
+          position: { line: 0, character: docs[0]!.text.indexOf('qty') + 1 },
+          context: { includeDeclaration: false },
+        },
+      },
+      { method: 'exit' },
+    ];
+    async function* input() {
+      for (const message of messages) {
+        const body = JSON.stringify({ jsonrpc: '2.0', ...message });
+        yield 'Content-Length: ' + Buffer.byteLength(body) + '\r\n\r\n' + body;
+      }
+    }
+    const replies: { id?: number; result?: { uri: string }[] }[] = [];
+    await runV2Editor(file, input(), {
+      write(chunk, cb) {
+        replies.push(JSON.parse(Buffer.from(chunk).toString().split('\r\n\r\n')[1]!));
+        cb();
+      },
+    });
+    expect(replies.find((r) => r.id === 2)?.result?.map((hit) => hit.uri)).toEqual([docs[0]!.uri, docs[2]!.uri]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('live v2 LSP returns diagnostics, completion, definition and a case-only quickfix', async () => {
   const g = await defineForm(base),
     projection = projectV2(g);
