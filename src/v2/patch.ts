@@ -143,5 +143,49 @@ export function mergeEdits(submitted: Snapshot, current: Snapshot, server: Snaps
     if (edited && !same(a.get(key), c.get(key)) && !same(b.get(key), c.get(key))) conflicts.push(key);
     for (const value of (edited ? b : c).get(key) ?? []) entries.push({ key, value });
   }
+  // Field presence can change independently of row order. Restore server ordering
+  // only for collections whose row sequence was untouched locally.
+  if (!same([...a.keys()], [...b.keys()])) {
+    const byCollection = (rows: Set<string>) => {
+      const groups = new Map<string, string[]>();
+      for (const row of rows) {
+        const name = row.slice(0, row.lastIndexOf('{'));
+        if (!groups.has(name)) groups.set(name, []);
+        groups.get(name)!.push(row);
+      }
+      return groups;
+    };
+    const original = byCollection(originalRows);
+    const local = byCollection(localRows);
+    const changed = new Map<string, string[]>();
+    for (const [name, rows] of byCollection(serverRows)) {
+      if (same(original.get(name), local.get(name)) && !same(local.get(name), rows)) changed.set(name, rows);
+    }
+    const slots = new Map<string, number[]>();
+    entries.forEach(({ key }, index) => {
+      for (const row of prefixes(key)) {
+        const name = row.slice(0, row.lastIndexOf('{'));
+        if (!changed.has(name)) continue;
+        if (!slots.has(name)) slots.set(name, []);
+        slots.get(name)!.push(index);
+      }
+    });
+    // A child's slots remain valid until its parent is reordered.
+    for (const [name, positions] of [...slots].reverse()) {
+      const members = new Map<string, FormEntry[]>();
+      for (const index of positions) {
+        const entry = entries[index]!;
+        const row = entry.key.slice(0, entry.key.indexOf('}.', name.length) + 2);
+        if (!members.has(row)) members.set(row, []);
+        members.get(row)!.push(entry);
+      }
+      const target = changed.get(name)!;
+      if (members.size !== target.length || !target.every((row) => members.has(row))) continue;
+      let i = 0;
+      for (const row of target) {
+        for (const entry of members.get(row)!) entries[positions[i++]!] = entry;
+      }
+    }
+  }
   return { entries, revision: server.revision, conflicts };
 }

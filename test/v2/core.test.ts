@@ -411,6 +411,32 @@ test('scalar aliases are rejected and external validation paths map back to nest
   });
   expect((await handler(post(graph.plans.save!.url, new URLSearchParams('_bc_csrf=csrf&qty=3')))).status).toBe(200);
 });
+test('independent local edits preserve server insertion order in each nested collection', async () => {
+  const graph = await defineForm({ ...base, fields: { ...nested, note: { type: 'string' } } });
+  const plan = graph.plans.save!;
+  function order(id: string, ids: string) {
+    const parent = rowProps(plan.fields, [], 'orders', id);
+    return [
+      { key: parent.identity.name, value: id },
+      ...[...ids].flatMap((line) => {
+        const child = rowProps(parent.fields, parent.address, 'lines', line);
+        return [{ key: child.identity.name, value: line }, { key: child.name('qty'), value: '2' }];
+      }),
+    ];
+  }
+  const original = { revision: '1', entries: [...order('A', 'ab'), ...order('B', 'ab')] };
+  const remote = { revision: '2', entries: [...order('A', 'axb'), ...order('X', 'x'), ...order('B', 'ab')] };
+  const note = { key: 'note', value: 'edited' };
+  for (const ids of ['ab', 'ba']) {
+    const local = { revision: '1', entries: [...order('A', 'ab'), ...order('B', ids), note] };
+    const result = mergeEdits(original, local, remote);
+    expect(result.conflicts).toEqual([]);
+    expect(result.revision).toBe('2');
+    const expected = [...order('A', 'axb'), ...order('X', 'x'), ...order('B', ids), note];
+    expect(decode(plan, result.entries)).toEqual(decode(plan, expected));
+  }
+});
+
 test('deleting a row locally cannot leave newly added server fields without their key', async () => {
   const graph = await defineForm({
     ...base,
