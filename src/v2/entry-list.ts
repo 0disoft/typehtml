@@ -54,7 +54,10 @@ export class EntryList {
   }
   remove(key: string, preserveParent = true) {
     const links = this.ordered(key);
-    const parent = preserveParent ? prefixes(key).findLast((prefix) => prefix !== key) : undefined;
+    // Unsetting the final field of a row must preserve the nearest surviving ancestor.
+    const parent = preserveParent
+      ? prefixes(key).findLast((prefix) => (this.index.get(prefix)?.size ?? 0) > links.length)
+      : undefined;
     const keepPosition = parent && links.length && this.head(parent) === links[0];
     const previous = links[0]?.prev;
     for (const link of links) {

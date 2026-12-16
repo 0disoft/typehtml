@@ -308,3 +308,44 @@ test('empty values, missing fields and oversized batches remain distinct', async
     count: 257,
   });
 });
+
+test('unsetting the last nested field preserves parent order for full and incremental validation', async () => {
+  const id = { type: 'string', required: true } as const;
+  const graph = await defineForm({
+    ...base,
+    fields: {
+      orders: {
+        type: 'collection', key: 'id', maxItems: 2,
+        fields: { id, lines: { type: 'collection', key: 'id', maxItems: 2, fields: { id } } },
+      },
+    },
+    actions: { save: { ...base.actions.save, patch: true, rules: { first: ['orders#order'] } } },
+  });
+  const plan = graph.plans.save!;
+  const key = 'orders{QQ}.lines{WA}.id';
+  const snapshot = {
+    revision: '1',
+    entries: [
+      { key, value: 'X' },
+      { key: 'orders{Qg}.id', value: 'B' },
+      { key: 'orders{QQ}.id', value: 'A' },
+    ],
+  };
+  const changes = [{ op: 'unset', name: key }] as const;
+  const expected = { orders: [{ id: 'A', lines: [] }, { id: 'B', lines: [] }] };
+  expect(decode(plan, applyPatch(plan, snapshot, '1', changes))).toEqual({ value: expected, issues: [] });
+  for (const validatedDigest of [undefined, plan.digest]) {
+    const report = await runScenario(graph, {
+      action: 'save', revision: '1', snapshot: { ...snapshot, validatedDigest }, changes,
+      expect: { status: 200, executions: 1 },
+    }, {
+      rules: {
+        first: (input) => {
+          expect(input).toEqual(expected);
+          return [];
+        },
+      },
+    });
+    expect(report.status).toBe('passed');
+  }
+});
