@@ -45,6 +45,17 @@ function time(opts: EvidencePolicy) {
 function usable(r: EvidenceRecord, now: number, ttlMs: number) {
   return r.at <= now && now < r.expires && now - r.at < ttlMs && r.status !== 'incomplete';
 }
+// Journal order cannot establish which check ran later within the same millisecond.
+function preferAtSameTime(candidate: EvidenceRecord, saved: EvidenceRecord, now: number, ttlMs: number) {
+  const rank = (record: EvidenceRecord) => {
+    if (!usable(record, now, ttlMs)) return 0;
+    if (record.status === 'fail') return 4;
+    if (record.receipts === 'conflict') return 3;
+    return record.receipts === 'verified' ? 2 : 1;
+  };
+  const difference = rank(candidate) - rank(saved);
+  return difference > 0 || (difference === 0 && candidate.expires > saved.expires);
+}
 function current(records: readonly EvidenceRecord[], opts: EvidencePolicy) {
   const now = time(opts);
   const latest = new Map<string, EvidenceRecord>();
@@ -65,7 +76,9 @@ function current(records: readonly EvidenceRecord[], opts: EvidencePolicy) {
       throw new TypeError('invalid evidence record');
     if (r.version !== VERSION || r.fixtureDigest !== opts.fixtureDigest) continue;
     const k = identity(r);
-    if ((latest.get(k)?.at ?? -Infinity) <= r.at) latest.set(k, r);
+    const saved = latest.get(k);
+    if (!saved || r.at > saved.at || (r.at === saved.at && preferAtSameTime(r, saved, now, opts.ttlMs)))
+      latest.set(k, r);
   }
   for (const [k, r] of latest)
     if (!usable(r, now, opts.ttlMs)) latest.delete(k);
