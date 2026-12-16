@@ -7,7 +7,7 @@ import { formatDoctorReport, type DoctorOutputFormat } from './doctor/format.ts'
 const HELP = `TypeHTML ${VERSION}
 
 Usage:
-  typehtml init <directory> [--profile plain|rich|contract] [--with-verify] [--with-verification-plan] [--with-scenarios] [--with-browser] [--runtime bun|node] [--package-manager bun|npm] [--package-source <local.tgz>]
+  typehtml init <directory> [--profile plain|rich|contract|v2] [--with-verify] [--with-verification-plan] [--with-scenarios] [--with-browser] [--runtime bun|node] [--package-manager bun|npm] [--package-source <local.tgz>]
   typehtml doctor --config <file> [--format json|text|sarif|json-v2] [--watch]
   typehtml capture --config <file> --out-dir <new-directory>
   typehtml catalog --config <file> --out-dir <new-directory>
@@ -31,7 +31,7 @@ Usage:
 
 The CLI runs on Node.js 22+ or Bun 1.4+. Select the starter server with --runtime bun|node.
 init writes files only; it does not install dependencies or start a server.
---with-verify adds an in-process verification command to rich and contract starters.
+--with-verify adds an in-process verification command to rich, contract and v2 starters.
 --with-scenarios adds named primary and secondary submission scenarios to the rich starter.
 --with-browser adds JavaScript submission and paired browser verification to rich and contract starters.
 `;
@@ -213,7 +213,7 @@ async function main(): Promise<void> {
     let packageManager: 'bun' | 'npm' = 'bun';
     let runtime: 'bun' | 'node' = 'bun';
     let packageSource: string | undefined;
-    let profile: 'plain' | 'rich' | 'contract' | undefined;
+    let profile: 'plain' | 'rich' | 'contract' | 'v2' | undefined;
     let selectedManager = false;
     let selectedRuntime = false;
     let withVerificationPlan = false;
@@ -237,7 +237,7 @@ async function main(): Promise<void> {
       } else if (argument === '--profile') {
         if (profile !== undefined) usage();
         const value = args[++index];
-        if (value !== 'plain' && value !== 'rich' && value !== 'contract') usage();
+        if (value !== 'plain' && value !== 'rich' && value !== 'contract' && value !== 'v2') usage();
         profile = value;
       } else if (argument === '--with-verification-plan') {
         if (withVerificationPlan) usage();
