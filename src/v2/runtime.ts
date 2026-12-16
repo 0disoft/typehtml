@@ -18,7 +18,7 @@ import type { Graph, Plan } from './graph.ts';
 import { compileRules, type Rule } from './rules.ts';
 import { applyPatch, parsePatch, type Change, type Snapshot } from './patch.ts';
 import { allowsStep } from './native.ts';
-import { recorded, type Receipts } from './receipt.ts';
+import { recorded, type AsyncReceipts, type Receipts } from './receipt.ts';
 
 import { respond } from './response.ts';
 import { validateRequest } from './validation.ts';
@@ -36,7 +36,7 @@ export interface Hooks<P extends object> extends BoundaryGuards<P>, BoundaryCsrf
   rules?: Readonly<Record<string, Rule>>;
   snapshot?(principal: Readonly<P>, plan: Plan, request: Request): Awaitable<Snapshot>;
   previous?(principal: Readonly<P>, request: Request): Awaitable<string | null>;
-  receipts?: Receipts<P>;
+  receipts?: Receipts<P> | AsyncReceipts<P>;
   uploadStore?: TemporaryUploadStore;
   validators?: Readonly<Record<string, StandardSchemaV1>>;
   authorize(ctx: Context<P>): Awaitable<boolean>;

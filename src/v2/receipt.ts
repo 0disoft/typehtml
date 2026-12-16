@@ -27,7 +27,15 @@ export interface Receipts<P> {
   /** Use the existing atomic namespace on cutover. Never reclaim a v1 key. */
   legacyNamespace?: boolean;
 }
-export async function recorded<P>(formId: string, ctx: Context<P>, policy: Receipts<P>, run: () => Promise<unknown>) {
+export type AsyncReceipts<P> = Omit<Receipts<P>, 'store' | 'atomic'> & {
+  atomicAsync(...args: Parameters<NonNullable<Receipts<P>['atomic']>>): Promise<Receipt>;
+};
+export async function recorded<P>(
+  formId: string,
+  ctx: Context<P>,
+  policy: Receipts<P> | AsyncReceipts<P>,
+  run: () => Promise<unknown>,
+) {
   const { plan, requestKey, request } = ctx;
   const owner = policy.principalScope(ctx.principal);
   if (!requestKey || typeof owner !== 'string' || !owner) throw new TypeError('missing operation identity');
@@ -50,26 +58,29 @@ export async function recorded<P>(formId: string, ctx: Context<P>, policy: Recei
     result:
       plan.action.output === 'opaque' ? result : (validateOutputObject(plan.action.output, result) as IdempotencyJson),
   });
-  const { value } = policy.atomic
-    ? { value: policy.atomic(ctx, { scope, key: requestKey, inputDigest }, wrap) }
-    : await executeIdempotentCore(
-        {
-          scope,
-          key: requestKey,
-          inputDigest,
-          store: policy.store,
-          signal: request.signal,
-          authorize: () => true, // router already authorized this attempt, including replays
-          execute: async () => ({
-            format: 'typehtml-receipt/2',
-            contract: plan.digest,
-            outputDigest,
-            inputDigest,
-            result: (await run()) as IdempotencyJson,
-          }),
-        },
-        createIdempotencyKey,
-      );
+  const { value } =
+    'atomicAsync' in policy
+      ? { value: await policy.atomicAsync(ctx, { scope, key: requestKey, inputDigest }, wrap) }
+      : policy.atomic
+        ? { value: policy.atomic(ctx, { scope, key: requestKey, inputDigest }, wrap) }
+        : await executeIdempotentCore(
+            {
+              scope,
+              key: requestKey,
+              inputDigest,
+              store: policy.store,
+              signal: request.signal,
+              authorize: () => true, // router already authorized this attempt, including replays
+              execute: async () => ({
+                format: 'typehtml-receipt/2',
+                contract: plan.digest,
+                outputDigest,
+                inputDigest,
+                result: (await run()) as IdempotencyJson,
+              }),
+            },
+            createIdempotencyKey,
+          );
   if (
     value?.format !== 'typehtml-receipt/2' ||
     value.inputDigest !== inputDigest ||

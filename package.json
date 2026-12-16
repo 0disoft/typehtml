@@ -1,6 +1,6 @@
 {
   "name": "@0disoft/typehtml",
-  "version": "2.36.0",
+  "version": "2.37.0",
   "type": "module",
   "description": "Typed native HTML forms, server validation, and form contract diagnostics",
   "license": "MIT",
@@ -93,6 +93,10 @@
     "./adapters/capture": {
       "types": "./dist/integrations/capture.d.ts",
       "import": "./dist/integrations/capture.js"
+    },
+    "./postgres/idempotency": {
+      "types": "./dist/adapter/postgres-receipts.d.ts",
+      "import": "./dist/adapter/postgres-receipts.js"
     },
     "./sqlite/idempotency": {
       "types": "./dist/adapter/sqlite/idempotency-store.d.ts",
