@@ -74,3 +74,18 @@ test('rename updates submitted dirname fields across documents', async () => {
   expect(html).toContain('type=number name=memo dirname=dir disabled');
   expect((await inspectHtml(next, html)).problems).toEqual([]);
 });
+
+test('rename locates a field on the line after its attribute assignment', async () => {
+  const graph = await defineForm(base);
+  const index = new HtmlIndex(graph);
+  const start = '<form method=post action="' + graph.plans.save!.url + '"><input name=';
+  index.set('plain', start + 'qty></form>');
+  for (const newline of ['\n', '\r\n']) {
+    index.set('split', start + newline + '  "qty" required></form>');
+    const result = await renameField(graph, JSON.stringify(base), 'contract', index, index.controls('plain')[0]!, 'amount');
+    expect(result?.changes.split).toContainEqual({
+      range: { start: { line: 1, character: 3 }, end: { line: 1, character: 6 } },
+      newText: 'amount',
+    });
+  }
+});

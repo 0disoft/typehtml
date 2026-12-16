@@ -24,10 +24,12 @@ export function indexControls(graph: Graph, html: string) {
         if (!loc || !name) return [];
         const attr = html.slice(loc.startOffset, loc.endOffset);
         const prefix = /^(?:dir)?name\s*=\s*["']?/i.exec(attr)?.[0];
-        if (!prefix || attr.includes('\n')) return [];
+        if (!prefix) return [];
         const literal = attr.slice(prefix.length).replace(/["']$/, '');
-        const line = loc.startLine - 1,
-          character = loc.startCol - 1 + prefix.length;
+        if (/[\r\n]/.test(literal)) return [];
+        const lines = prefix.split(/\r\n?|\n/);
+        const line = loc.startLine - 1 + lines.length - 1;
+        const character = (lines.length === 1 ? loc.startCol - 1 : 0) + lines.at(-1)!.length;
         return [
           {
             raw: name,
