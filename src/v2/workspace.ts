@@ -5,9 +5,9 @@ import { decode } from './decode.ts';
 import type { FormEntry } from '../runtime/wire.ts';
 import { validateOutputObject } from '../runtime/output.ts';
 
-import {runScenario,type Scenario,type FixtureBindings} from './scenario.ts';
+import { runScenario, type Scenario, type FixtureBindings } from './scenario.ts';
 export type Fixture = { id: string; action: string } & (
-  | ({kind:'request'} & Scenario)
+  | ({ kind: 'request' } & Scenario)
   | { kind: 'template'; html: string }
   | { kind: 'scenario'; entries: FormEntry[]; issues: string[] }
   | { kind: 'output'; value: unknown }
@@ -22,7 +22,7 @@ export async function inspectWorkspace(
   environment: string,
   previous: Readonly<Record<string, Checkpoint>> = {},
   bindings: FixtureBindings = {},
-  options:import('./verify.ts').VerifyOptions={},
+  options: import('./verify.ts').VerifyOptions = {},
 ) {
   keys(workspace, ['format', 'projects']);
   if (workspace.format !== 'typehtml-verify/6' || !Array.isArray(workspace.projects) || !workspace.projects.length)
@@ -40,7 +40,7 @@ export async function inspectWorkspace(
       project.checks.map(async (f) => ({
         id: f.id,
         action: f.action,
-        kind: f.kind==='request'?'scenario' as const:f.kind,
+        kind: f.kind === 'request' ? ('scenario' as const) : f.kind,
         source: await hash(f),
         ...(f.kind === 'evidence' && { nodes: [f.node], local: true }),
       })),
@@ -53,7 +53,8 @@ export async function inspectWorkspace(
         const fixture = fixtures.get(check.id)!;
         const plan = graph.plans[fixture.action]!;
         switch (fixture.kind) {
-          case 'request':return (await runScenario(graph,fixture,bindings)).status;
+          case 'request':
+            return (await runScenario(graph, fixture, bindings)).status;
           case 'template': {
             const report = await inspectHtml(graph, fixture.html);
             return !report.problems.length && report.actions.includes(plan.digest) && report.actions.length === 1;
@@ -85,7 +86,8 @@ export async function inspectWorkspace(
             throw new TypeError('unknown check');
         }
       },
-      previous[project.id],options,
+      previous[project.id],
+      options,
     );
     checkpoints[project.id] = checkpoint;
     projects.push({ id: project.id, ...result });
@@ -98,27 +100,40 @@ export async function inspectWorkspace(
   };
 }
 
-import type {Consumer} from './impact.ts';
-import {parseHtmlDocument} from '../doctor/html.ts';
-export function discoverConsumers(workspace:Workspace,formId:string):Consumer[]{
- const consumers:Consumer[]=[];
- for(const project of workspace.projects){
-  if(project.definition.id!==formId)continue;
-  for(const check of project.checks){
-   const names=new Set<string>();
-   const record=(key:string)=>{if(key&&!key.startsWith('_'))names.add(key.replace(/\{[^{}]+\}/g,'[]'));};
-   switch(check.kind){
-    case 'template': for(const c of parseHtmlDocument(check.html,'https://fixture.invalid').controls)if(c.name)record(c.name);break;
-    case 'evidence':record(check.node);break;
-    case 'scenario':for(const entry of check.entries)record(entry.key);break;
-    case 'request':
-     for(const e of check.entries??[])record(e.key);
-     for(const f of check.files??[])record(f.field);
-     for(const operation of check.changes??[])record(operation.name);
-     break;
-   }
-   consumers.push({id:project.id+'/'+check.id,kind:check.kind==='request'?'scenario':check.kind,action:check.action,...(names.size&&{nodes:[...names]})});
+import type { Consumer } from './impact.ts';
+import { parseHtmlDocument } from '../doctor/html.ts';
+export function discoverConsumers(workspace: Workspace, formId: string): Consumer[] {
+  const consumers: Consumer[] = [];
+  for (const project of workspace.projects) {
+    if (project.definition.id !== formId) continue;
+    for (const check of project.checks) {
+      const names = new Set<string>();
+      const record = (key: string) => {
+        if (key && !key.startsWith('_')) names.add(key.replace(/\{[^{}]+\}/g, '[]'));
+      };
+      switch (check.kind) {
+        case 'template':
+          for (const c of parseHtmlDocument(check.html, 'https://fixture.invalid').controls) if (c.name) record(c.name);
+          break;
+        case 'evidence':
+          record(check.node);
+          break;
+        case 'scenario':
+          for (const entry of check.entries) record(entry.key);
+          break;
+        case 'request':
+          for (const e of check.entries ?? []) record(e.key);
+          for (const f of check.files ?? []) record(f.field);
+          for (const operation of check.changes ?? []) record(operation.name);
+          break;
+      }
+      consumers.push({
+        id: project.id + '/' + check.id,
+        kind: check.kind === 'request' ? 'scenario' : check.kind,
+        action: check.action,
+        ...(names.size && { nodes: [...names] }),
+      });
+    }
   }
- }
- return consumers;
+  return consumers;
 }

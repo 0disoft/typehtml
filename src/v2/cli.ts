@@ -72,27 +72,27 @@ export async function run(args: string[]) {
     if (i < 0 || !args[i + 1] || args[i + 1]!.startsWith('--')) throw new Error('expected --' + key);
     return args[i + 1]!;
   };
-  if(args[0]==='receipts'){
-    const {inspectReceipts}=await import('./inspection.ts');
-    const graph=await graphAt(option('contract'));
-    if(args.includes('--adapter')===args.includes('--metadata'))throw new TypeError('select one receipt source');
-    if(args.includes('--adapter')){
-     const {pathToFileURL}=await import('node:url');
-     const adapter=await import(pathToFileURL(option('adapter')).href);
-     return inspectReceipts(graph,await adapter.readReceiptMetadata(graph.definition.id));
+  if (args[0] === 'receipts') {
+    const { inspectReceipts } = await import('./inspection.ts');
+    const graph = await graphAt(option('contract'));
+    if (args.includes('--adapter') === args.includes('--metadata')) throw new TypeError('select one receipt source');
+    if (args.includes('--adapter')) {
+      const { pathToFileURL } = await import('node:url');
+      const adapter = await import(pathToFileURL(option('adapter')).href);
+      return inspectReceipts(graph, await adapter.readReceiptMetadata(graph.definition.id));
     }
-    const data=await load(option('metadata'));
-    if(!Array.isArray(data))throw new TypeError('expected receipt metadata array');
-    return inspectReceipts(graph,data as unknown as import('./inspection.ts').ReceiptMetadata[]);
+    const data = await load(option('metadata'));
+    if (!Array.isArray(data)) throw new TypeError('expected receipt metadata array');
+    return inspectReceipts(graph, data as unknown as import('./inspection.ts').ReceiptMetadata[]);
   }
   if (args[0] === 'generate') {
     const projection = projectV2(await graphAt(option('contract')));
     const bytes = JSON.stringify(projection, null, 2) + '\n';
     const path = option('to');
     if (args.includes('--check')) {
-      if (await readFile(path, 'utf8') !== bytes) throw new Error('stale contract projection');
+      if ((await readFile(path, 'utf8')) !== bytes) throw new Error('stale contract projection');
     } else await writeFile(path, bytes, { flag: 'wx' });
-    return { contract: projection.contract, actions: projection.actions.map(a => a.url) };
+    return { contract: projection.contract, actions: projection.actions.map((a) => a.url) };
   }
   if (args[0] === 'migrate') {
     const modes = ['check', 'plan', 'write', 'verify'].filter((m) => args.includes('--' + m));
@@ -122,7 +122,9 @@ export async function run(args: string[]) {
       [process.version, process.versions.bun ?? 'node', process.platform, process.arch, option('environment')].join(
         '/',
       ),
-      previous as unknown as Record<string, import('./verify.ts').Checkpoint>,{}, {concurrency:args.includes('--jobs')?Number(option('jobs')):1},
+      previous as unknown as Record<string, import('./verify.ts').Checkpoint>,
+      {},
+      { concurrency: args.includes('--jobs') ? Number(option('jobs')) : 1 },
     );
     if (args.includes('--checkpoint'))
       await writeFile(option('checkpoint'), JSON.stringify(report.checkpoints) + '\n', { flag: 'wx' });
@@ -131,34 +133,53 @@ export async function run(args: string[]) {
   }
   if (args[0] === 'verify') {
     const { release } = await import('./release.ts');
-    const baseline=await graphAt(option('baseline')),candidate=await graphAt(option('candidate'));
-    const deployment=args.includes('--deployment')?await load(option('deployment')) as unknown as import('./deployment.ts').Deployment:undefined;
-    let observations:unknown = args.includes('--evidence') ? await load(option('evidence')) : [];
-    if(args.includes('--probe')){
-     if(!deployment||args.includes('--evidence'))throw new TypeError('probe requires deployment and no evidence input');
-     const {pathToFileURL}=await import('node:url');
-     const adapter=await import(pathToFileURL(option('probe')).href);
-     observations=await (await import('./deployment.ts')).collectObservations(baseline,candidate,deployment,adapter.fixture);
-     if(args.includes('--save'))await writeFile(option('save'),JSON.stringify(observations,null,2),{flag:'wx'});
+    const baseline = await graphAt(option('baseline')),
+      candidate = await graphAt(option('candidate'));
+    const deployment = args.includes('--deployment')
+      ? ((await load(option('deployment'))) as unknown as import('./deployment.ts').Deployment)
+      : undefined;
+    let observations: unknown = args.includes('--evidence') ? await load(option('evidence')) : [];
+    if (args.includes('--save') && !args.includes('--probe')) throw new TypeError('--save requires --probe');
+    if (args.includes('--probe')) {
+      if (!deployment || args.includes('--evidence'))
+        throw new TypeError('probe requires deployment and no evidence input');
+      const { pathToFileURL } = await import('node:url');
+      const adapter = await import(pathToFileURL(option('probe')).href);
+      observations = await (
+        await import('./deployment.ts')
+      ).collectObservations(baseline, candidate, deployment, adapter.fixture);
+      if (args.includes('--save'))
+        await writeFile(option('save'), JSON.stringify(observations, null, 2), { flag: 'wx' });
     }
     if (!Array.isArray(observations)) throw new TypeError('expected observations');
     const report = release(
-      baseline,candidate,
-      observations as unknown as import('./release.ts').Observation[],deployment,
+      baseline,
+      candidate,
+      observations as unknown as import('./release.ts').Observation[],
+      deployment,
     );
     if (args.includes('--enforce') && report.decision !== 'ready')
       process.exitCode = report.decision === 'insufficient-evidence' ? 3 : 2;
-    if(args.includes('--format')&&option('format')!=='json')return (await import('./deployment.ts')).formatRelease(report,option('format') as 'text'|'html');
+    if (args.includes('--format') && option('format') !== 'json')
+      return (await import('./deployment.ts')).formatRelease(report, option('format') as 'text' | 'html');
     return report;
   }
   if (args[0] === 'contract') {
-    const { impact,directionalImpact } = await import('./impact.ts');
+    const { impact, directionalImpact } = await import('./impact.ts');
     const consumers = args.includes('--consumers') ? await load(option('consumers')) : [];
     if (!Array.isArray(consumers)) throw new TypeError('expected consumers');
-    const before=await graphAt(option('from'));
-    const after=await graphAt(option('to'));
-    const auto=args.includes('--workspace')?(await import('./workspace.ts')).discoverConsumers(await load(option('workspace')) as unknown as import('./workspace.ts').Workspace,before.definition.id):[];
-    return (args.includes('--directional')?directionalImpact:impact)(before,after,[...consumers as unknown as import('./impact.ts').Consumer[],...auto]);
+    const before = await graphAt(option('from'));
+    const after = await graphAt(option('to'));
+    const auto = args.includes('--workspace')
+      ? (await import('./workspace.ts')).discoverConsumers(
+          (await load(option('workspace'))) as unknown as import('./workspace.ts').Workspace,
+          before.definition.id,
+        )
+      : [];
+    return (args.includes('--directional') ? directionalImpact : impact)(before, after, [
+      ...(consumers as unknown as import('./impact.ts').Consumer[]),
+      ...auto,
+    ]);
   }
   const evidence = await inspectHtml(await graphAt(option('contract')), await readFile(option('html'), 'utf8'));
   if (evidence.problems.length) process.exitCode = 2;

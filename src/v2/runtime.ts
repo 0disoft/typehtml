@@ -1,14 +1,13 @@
 import {
   createBoundaryRequestHandler,
   FormHttpError,
-
   type BoundaryGuards,
   type BoundaryCsrf,
 } from '../form/boundary.ts';
 import { assertFetchCsrfToken } from '../runtime/fetch-crypto.ts';
 import { WireError } from '../runtime/wire.ts';
 import { assertMultipartTransport } from '../form/multipart-limits.ts';
-import {prepareTransport} from './transport.ts';
+import { prepareTransport } from './transport.ts';
 import type { TemporaryUploadStore } from '../form/upload-capability.ts';
 import { validateOutputObject } from '../runtime/output.ts';
 import { isValidRequestKey } from '../form/request-key.ts';
@@ -16,14 +15,13 @@ import { type StandardSchemaV1 } from '../form/standard-schema.ts';
 import { type Issue } from './decode.ts';
 import type { Graph, Plan } from './graph.ts';
 
-
 import { compileRules, type Rule } from './rules.ts';
 import { applyPatch, parsePatch, type Change, type Snapshot } from './patch.ts';
 import { allowsStep } from './native.ts';
 import { recorded, type Receipts } from './receipt.ts';
 
 import { respond } from './response.ts';
-import {validateRequest} from './validation.ts';
+import { validateRequest } from './validation.ts';
 export interface Context<P> {
   readonly principal: Readonly<P>;
   readonly plan: Plan;
@@ -59,7 +57,7 @@ export function createRouter<P extends object>(graph: Graph, hooks: Hooks<P>) {
     const validator = action.binding ? hooks.validators?.[action.binding] : undefined;
     if (action.binding && !validator) throw new TypeError('missing runtime binding');
     const evaluate = compileRules(plan, hooks.rules);
-    const {read,policy}=prepareTransport(plan,store);
+    const { read, policy } = prepareTransport(plan, store);
     routes.set(
       url,
       createBoundaryRequestHandler<P>(
@@ -70,7 +68,7 @@ export function createRouter<P extends object>(graph: Graph, hooks: Hooks<P>) {
         },
         hooks,
         async ({ request, principal, registerCleanup, reportError, url: target }) => {
-          const {body,entries}=await read(request,reportError,registerCleanup);
+          const { body, entries } = await read(request, reportError, registerCleanup);
           const token = (key: string) => entries.find((e) => e.key === key)?.value;
           const csrf = token('_bc_csrf') ?? '';
           const expected = await hooks.csrfToken({ request, principal });
@@ -99,9 +97,17 @@ export function createRouter<P extends object>(graph: Graph, hooks: Hooks<P>) {
               throw new WireError(400, 'INVALID_PATCH');
             }
           }
-          const {input,issues}=await validateRequest(plan,business,body?.files,request,validator,evaluate,validated?changes:undefined);
-          const reply=respond(graph,plan,request,revision,target);
-          if(issues.length) return reply.invalid(issues,hooks.invalid);
+          const { input, issues } = await validateRequest(
+            plan,
+            business,
+            body?.files,
+            request,
+            validator,
+            evaluate,
+            validated ? changes : undefined,
+          );
+          const reply = respond(graph, plan, request, revision, target);
+          if (issues.length) return reply.invalid(issues, hooks.invalid);
           const ctx = Object.freeze({ request, principal, input, requestKey, plan, revision, changes });
           if ((await hooks.authorize(ctx)) !== true) throw new FormHttpError(404, 'NOT_FOUND');
           request.signal.throwIfAborted();

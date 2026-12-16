@@ -1,8 +1,11 @@
 import { impact } from './impact.ts';
 import type { Graph } from './graph.ts';
-import {checkDeployment,type Deployment} from './deployment.ts';
+import { checkDeployment, type Deployment } from './deployment.ts';
 export interface Observation {
-  readonly clientBuild?:string;readonly serverBuild?:string;readonly environment?:string;readonly scenario?:string;
+  readonly clientBuild?: string;
+  readonly serverBuild?: string;
+  readonly environment?: string;
+  readonly scenario?: string;
   readonly client: string;
   readonly server: string;
   readonly action: string;
@@ -11,8 +14,13 @@ export interface Observation {
   readonly source: string;
   readonly receipts?: 'verified' | 'conflict';
 }
-export function release(baseline: Graph, candidate: Graph, evidence: readonly Observation[] = [], deployment?:Deployment) {
-  if(deployment!==undefined)checkDeployment(deployment,[baseline,candidate]);
+export function release(
+  baseline: Graph,
+  candidate: Graph,
+  evidence: readonly Observation[] = [],
+  deployment?: Deployment,
+) {
+  if (deployment !== undefined) checkDeployment(deployment, [baseline, candidate]);
   if (
     !Array.isArray(evidence) ||
     evidence.some(
@@ -29,12 +37,15 @@ export function release(baseline: Graph, candidate: Graph, evidence: readonly Ob
   )
     throw new TypeError('invalid release evidence');
   const diff = impact(baseline, candidate);
-  function compare(client: Graph, server: Graph,from:'baseline'|'candidate',to:'baseline'|'candidate') {
+  function compare(client: Graph, server: Graph, from: 'baseline' | 'candidate', to: 'baseline' | 'candidate') {
     const actions = Object.values(client.plans).map((plan) => {
       const target = server.plans[plan.id];
       const observations = evidence.filter(
         (e) =>
-          (!deployment || (e.clientBuild===deployment[from].build && e.serverBuild===deployment[to].build && e.environment===deployment.environment)) &&
+          (!deployment ||
+            (e.clientBuild === deployment[from].build &&
+              e.serverBuild === deployment[to].build &&
+              e.environment === deployment.environment)) &&
           e.client === client.digest &&
           e.server === server.digest &&
           e.action === plan.id &&
@@ -42,16 +53,32 @@ export function release(baseline: Graph, candidate: Graph, evidence: readonly Ob
           typeof e.source === 'string' &&
           e.source.trim().length > 0,
       );
-      const result = (status: 'block' | 'pass' | 'unknown', reason: string) => ({ action: plan.id, status, reason,
-        remediation:status==='pass'?'':reason==='route-not-served'?'retain '+plan.url:reason==='replay-failed'?'investigate failed fixture before rollout':reason==='missing-receipt-check'?'verify keyed replay':'collect required scenario evidence' });
-      if (deployment?!deployment[to].routes.includes(plan.url):!target || target.url !== plan.url) return result('block', 'route-not-served');
+      const result = (status: 'block' | 'pass' | 'unknown', reason: string) => ({
+        action: plan.id,
+        status,
+        reason,
+        remediation:
+          status === 'pass'
+            ? ''
+            : reason === 'route-not-served'
+              ? 'retain ' + plan.url
+              : reason === 'replay-failed'
+                ? 'investigate failed fixture before rollout'
+                : reason === 'missing-receipt-check'
+                  ? 'verify keyed replay'
+                  : 'collect required scenario evidence',
+      });
+      if (deployment ? !deployment[to].routes.includes(plan.url) : !target || target.url !== plan.url)
+        return result('block', 'route-not-served');
       if (observations.some((e) => e.status === 'fail' || e.receipts === 'conflict'))
         return result('block', 'replay-failed');
-      if(deployment)for(const name of deployment.scenarios[plan.id]!){
-       const matching=observations.filter(e=>e.scenario===name&&e.status==='pass');
-       if(!matching.length)return result('unknown','missing-replay '+name);
-       if(plan.action.requestKey&&!matching.some(e=>e.receipts==='verified'))return result('unknown','missing-receipt-check');
-      }
+      if (deployment)
+        for (const name of deployment.scenarios[plan.id]!) {
+          const matching = observations.filter((e) => e.scenario === name && e.status === 'pass');
+          if (!matching.length) return result('unknown', 'missing-replay ' + name);
+          if (plan.action.requestKey && !matching.some((e) => e.receipts === 'verified'))
+            return result('unknown', 'missing-receipt-check');
+        }
       if (!observations.some((e) => e.status === 'pass')) return result('unknown', 'missing-replay');
       if (plan.action.requestKey && !observations.some((e) => e.status === 'pass' && e.receipts === 'verified'))
         return result('unknown', 'missing-receipt-check');
@@ -65,10 +92,10 @@ export function release(baseline: Graph, candidate: Graph, evidence: readonly Ob
     return { client: client.digest, server: server.digest, status, actions };
   }
   const matrix = {
-    baseline: compare(baseline, baseline,'baseline','baseline'),
-    forward: compare(baseline, candidate,'baseline','candidate'),
-    rollback: compare(candidate, baseline,'candidate','baseline'),
-    candidate: compare(candidate, candidate,'candidate','candidate'),
+    baseline: compare(baseline, baseline, 'baseline', 'baseline'),
+    forward: compare(baseline, candidate, 'baseline', 'candidate'),
+    rollback: compare(candidate, baseline, 'candidate', 'baseline'),
+    candidate: compare(candidate, candidate, 'candidate', 'candidate'),
   };
   const decision =
     matrix.candidate.status === 'block'
@@ -83,11 +110,12 @@ export function release(baseline: Graph, candidate: Graph, evidence: readonly Ob
               ? 'insufficient-evidence'
               : 'ready';
   return {
-    decision,...(deployment&&{deployment}),
+    decision,
+    ...(deployment && { deployment }),
     matrix,
     diff,
     rollback: matrix.rollback.status,
     scope: 'declared routes and supplied observations',
   };
 }
-export {observe} from './observation.ts';
+export { observe } from './observation.ts';

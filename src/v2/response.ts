@@ -1,40 +1,41 @@
-import type {Graph,Plan} from './graph.ts';
-import type {Issue} from './decode.ts';
-import {MEDIA} from './browser.ts';
-import {successLocation} from '../form/location.ts';
-export function respond(graph:Graph,plan:Plan,request:Request,revision:string,target:URL){
-          const envelope = {
-            format: 'typehtml-submission-result/3',
-            formId: graph.definition.id,
-            actionId: plan.id,
-            contractDigest: plan.digest,
-            revision,
-          };
-          const json = request.headers
-            .get('accept')
-            ?.split(',')
-            .some((v) => v.trim() === MEDIA);
-          const headers = { 'Content-Type': MEDIA, 'Cache-Control': 'no-store', Vary: 'Accept' };
+import type { Graph, Plan } from './graph.ts';
+import type { Issue } from './decode.ts';
+import { MEDIA } from './browser.ts';
+import { successLocation } from '../form/location.ts';
+export function respond(graph: Graph, plan: Plan, request: Request, revision: string, target: URL) {
+  const envelope = {
+    format: 'typehtml-submission-result/3',
+    formId: graph.definition.id,
+    actionId: plan.id,
+    contractDigest: plan.digest,
+    revision,
+  };
+  const json = request.headers
+    .get('accept')
+    ?.split(',')
+    .some((v) => v.trim() === MEDIA);
+  const headers = { 'Content-Type': MEDIA, 'Cache-Control': 'no-store', Vary: 'Accept' };
 
-return {invalid(issues:readonly Issue[],render?: (issues:readonly Issue[],plan:Plan)=>string){
-            return json
-              ? Response.json({ ...envelope, status: 'invalid', issues }, { status: 422, headers })
-              : new Response(render?.(issues, plan) ?? 'Invalid form', {
-                  status: 422,
-                  headers: { ...headers, 'Content-Type': 'text/html; charset=utf-8' },
-                });
-
-},success(success:{location:string;revision?:string}){
-          const location = successLocation(success, target.origin);
-          return json
-            ? Response.json(
-                { ...envelope, revision: success.revision ?? revision, status: 'success', location },
-                { headers },
-              )
-            : new Response(null, {
-                status: 303,
-                headers: { Location: location, Vary: 'Accept', 'Cache-Control': 'no-store' },
-              });
-
-}};
+  return {
+    invalid(issues: readonly Issue[], render?: (issues: readonly Issue[], plan: Plan) => string) {
+      return json
+        ? Response.json({ ...envelope, status: 'invalid', issues }, { status: 422, headers })
+        : new Response(render?.(issues, plan) ?? 'Invalid form', {
+            status: 422,
+            headers: { ...headers, 'Content-Type': 'text/html; charset=utf-8' },
+          });
+    },
+    success(success: { location: string; revision?: string }) {
+      const location = successLocation(success, target.origin);
+      return json
+        ? Response.json(
+            { ...envelope, revision: success.revision ?? revision, status: 'success', location },
+            { headers },
+          )
+        : new Response(null, {
+            status: 303,
+            headers: { Location: location, Vary: 'Accept', 'Cache-Control': 'no-store' },
+          });
+    },
+  };
 }

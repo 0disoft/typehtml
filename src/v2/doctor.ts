@@ -1,11 +1,16 @@
 import { parseHtmlDocument, findSubmitters, resolveEffectiveTarget } from '../doctor/html.ts';
 import { hash, type Graph } from './graph.ts';
-import {nativeIntegerLimits,readNativeIntegerConstraints,selectNativeIntegerControl,acceptsNativeInteger} from '../doctor/constraints.ts';
-import {prefixes} from './entry-list.ts';
+import {
+  nativeIntegerLimits,
+  readNativeIntegerConstraints,
+  selectNativeIntegerControl,
+  acceptsNativeInteger,
+} from '../doctor/constraints.ts';
+import { prefixes } from './entry-list.ts';
 import { resolveField } from './decode.ts';
 
 export async function inspectHtml(graph: Graph, html: string) {
-  const findings:{code:string;line:number;column:number}[]=[];
+  const findings: { code: string; line: number; column: number }[] = [];
   const problems: string[] = [];
   const actions = new Set<string>();
   const document = parseHtmlDocument(html, 'https://form.invalid/');
@@ -26,8 +31,8 @@ export async function inspectHtml(graph: Graph, html: string) {
         continue;
       }
       actions.add(plan.digest);
-      const identities=new Set<string>();
-      const counts=new Map<string,number>();
+      const identities = new Set<string>();
+      const counts = new Map<string, number>();
       const supplied = new Set<string>();
       for (const c of form.controls) {
         if (c.disabled || !c.name || (['submit', 'image'].includes(c.type) && c !== submitter)) continue;
@@ -42,32 +47,45 @@ export async function inspectHtml(graph: Graph, html: string) {
         )
           continue;
         const resolved = resolveField(plan.fields, c.name);
-        const warn=(code:string)=>findings.push({code:code+':'+c.name,line:c.location.line,column:c.location.column});
-        if(resolved){
-          const node=resolved.node;
-          if(plan.action.patch)warn('PATCH_BUSINESS_FIELD');
-          if(node.type==='integer'){
-            const selected=selectNativeIntegerControl(node,c,target.skipValidation);
-            if(selected){
-             const constraints=readNativeIntegerConstraints(selected);
-             for(const limit of nativeIntegerLimits(node,constraints)) if(limit.candidate!==undefined&&acceptsNativeInteger(limit.candidate,constraints))warn('INTEGER_'+limit.kind.toUpperCase());
+        const warn = (code: string) =>
+          findings.push({ code: code + ':' + c.name, line: c.location.line, column: c.location.column });
+        if (resolved) {
+          const node = resolved.node;
+          if (plan.action.patch) warn('PATCH_BUSINESS_FIELD');
+          if (node.type === 'integer') {
+            const selected = selectNativeIntegerControl(node, c, target.skipValidation);
+            if (selected) {
+              const constraints = readNativeIntegerConstraints(selected);
+              for (const limit of nativeIntegerLimits(node, constraints))
+                if (limit.candidate !== undefined && acceptsNativeInteger(limit.candidate, constraints))
+                  warn('INTEGER_' + limit.kind.toUpperCase());
             }
           }
-          if(node.type==='file'&&node.required&&!c.required&&!target.skipValidation)warn('FILE_REQUIRED');
-          if(node.type==='file'&&c.multiple&&!node.multiple)warn('FILE_MULTIPLE');
-          if(node.type==='array'&&node.maxItems!==undefined && c.tagName==='input'&&!['checkbox','radio','file','submit','image','reset','button'].includes(c.type)){
-            const count=(counts.get(c.name)??0)+1;counts.set(c.name,count);if(count>node.maxItems)warn('TOO_MANY_VALUES');
+          if (node.type === 'file' && node.required && !c.required && !target.skipValidation) warn('FILE_REQUIRED');
+          if (node.type === 'file' && c.multiple && !node.multiple) warn('FILE_MULTIPLE');
+          if (
+            node.type === 'array' &&
+            node.maxItems !== undefined &&
+            c.tagName === 'input' &&
+            !['checkbox', 'radio', 'file', 'submit', 'image', 'reset', 'button'].includes(c.type)
+          ) {
+            const count = (counts.get(c.name) ?? 0) + 1;
+            counts.set(c.name, count);
+            if (count > node.maxItems) warn('TOO_MANY_VALUES');
           }
-          let fields=plan.fields;
-          for(const prefix of prefixes(c.name)){
-            const group=fields[prefix.slice(0,-1).split('.').at(-1)!.split('{')[0]!]!;
-            if(group.type!=='collection')break;
-            identities.add(prefix+group.key);fields=group.fields;
+          let fields = plan.fields;
+          for (const prefix of prefixes(c.name)) {
+            const group = fields[prefix.slice(0, -1).split('.').at(-1)!.split('{')[0]!]!;
+            if (group.type !== 'collection') break;
+            identities.add(prefix + group.key);
+            fields = group.fields;
           }
         }
         if (!resolved || (resolved.node.type === 'file') !== (c.type === 'file')) problems.push('CONTROL:' + c.name);
       }
-      for(const name of identities)if(!supplied.has(name))findings.push({code:'ROW_KEY:'+name,line:form.location.line,column:form.location.column});
+      for (const name of identities)
+        if (!supplied.has(name))
+          findings.push({ code: 'ROW_KEY:' + name, line: form.location.line, column: form.location.column });
       for (const name of [
         '_bc_csrf',
         ...(plan.action.patch ? ['_bc_patch', '_bc_revision'] : []),
@@ -85,7 +103,8 @@ export async function inspectHtml(graph: Graph, html: string) {
     contract: graph.digest,
     actions: [...actions],
     source: await hash(html),
-    problems,findings,
+    problems,
+    findings,
     coverage: 'native-controls-only',
   };
 }
@@ -96,7 +115,13 @@ export function projectV2(graph: Graph) {
     contract: graph.digest,
     formId: graph.definition.id,
     actions: Object.values(graph.plans).map(({ id, url, action, fields, digest, limits, multipart }) => ({
-      id, url, digest, transport: 'typehtml-transport/2', fields, limits, action,
+      id,
+      url,
+      digest,
+      transport: 'typehtml-transport/2',
+      fields,
+      limits,
+      action,
       ...(multipart && { multipart }),
       runtime: action.binding || action.rules ? 'not-statically-analyzed' : 'wire-only',
     })),

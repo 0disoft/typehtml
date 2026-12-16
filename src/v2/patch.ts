@@ -5,7 +5,7 @@ import { resolveField } from './decode.ts';
 import { keys, freeze, type Plan } from './graph.ts';
 import { encodeRowKey, decodeRowKey } from '../form/row-address.ts';
 
-import {EntryList,prefixes} from './entry-list.ts';
+import { EntryList, prefixes } from './entry-list.ts';
 export interface Snapshot {
   readonly validatedDigest?: string;
   readonly revision: string;
@@ -61,7 +61,7 @@ export function applyPatch(plan: Plan, base: Snapshot, revision: string, changes
     if (op === 'set' || op === 'unset') {
       keys(change, op === 'set' ? ['op', 'name', 'values'] : ['op', 'name']);
       if (!resolveField(plan.fields, name)) invalid();
-      entries.replace(name,op==='set'?values(name,change.values):[]);
+      entries.replace(name, op === 'set' ? values(name, change.values) : []);
     } else {
       if (op !== 'insert' && op !== 'move' && op !== 'remove') invalid();
       keys(change, [
@@ -74,7 +74,7 @@ export function applyPatch(plan: Plan, base: Snapshot, revision: string, changes
       const group = collection(plan, name);
       if (!group) invalid();
       const prefix = name + '{' + encodeRowKey(change.row) + '}.';
-      let selected:FormEntry[];
+      let selected: FormEntry[];
       if (op === 'insert') {
         if (entries.has(prefix)) conflict();
         selected = [{ key: prefix + group.key, value: change.row }];
@@ -83,14 +83,14 @@ export function applyPatch(plan: Plan, base: Snapshot, revision: string, changes
           selected.push(...values(prefix + k, change.values[k]!));
         }
       } else {
-        selected=entries.remove(prefix);
+        selected = entries.remove(prefix);
         if (!selected.length) conflict();
       }
       if (op !== 'remove') {
         const before = change.before === undefined ? undefined : name + '{' + encodeRowKey(change.before) + '}.';
-        const anchor=before===undefined?undefined:entries.head(before);
-        if(before!==undefined && !anchor) conflict();
-        entries.insert(selected,anchor);
+        const anchor = before === undefined ? undefined : entries.head(before);
+        if (before !== undefined && !anchor) conflict();
+        entries.insert(selected, anchor);
       }
     }
     if (entries.length > plan.limits.maxEntries) invalid();
@@ -119,20 +119,25 @@ export function mergeEdits(submitted: Snapshot, current: Snapshot, server: Snaps
   const entries: FormEntry[] = [];
   const same = (x: unknown, y: unknown) => JSON.stringify(x) === JSON.stringify(y);
   // A remote row deletion must not strand locally edited members without their identity.
-  const rows=(values:Map<string,string[]>)=>{const set=new Set<string>();for(const key of values.keys())for(const p of prefixes(key))set.add(p);return set;};
-  const originalRows=rows(a),serverRows=rows(c);
+  const rows = (values: Map<string, string[]>) => {
+    const set = new Set<string>();
+    for (const key of values.keys()) for (const p of prefixes(key)) set.add(p);
+    return set;
+  };
+  const originalRows = rows(a),
+    serverRows = rows(c);
   const preserved = new Set<string>();
   for (const [name, values] of b) {
     if (same(values, a.get(name))) continue;
     for (const prefix of prefixes(name)) {
-      if (originalRows.has(prefix) && !serverRows.has(prefix))
-        preserved.add(prefix);
+      if (originalRows.has(prefix) && !serverRows.has(prefix)) preserved.add(prefix);
     }
   }
   for (const prefix of preserved) conflicts.push(prefix.slice(0, -1));
   const order = same([...a.keys()], [...b.keys()]) ? [...c.keys(), ...b.keys()] : [...b.keys(), ...c.keys()];
   for (const key of new Set(order)) {
-    const edited = !same(a.get(key), b.get(key)) || preserved.size>0 && prefixes(key).some(prefix=>preserved.has(prefix));
+    const edited =
+      !same(a.get(key), b.get(key)) || (preserved.size > 0 && prefixes(key).some((prefix) => preserved.has(prefix)));
     if (edited && !same(a.get(key), c.get(key)) && !same(b.get(key), c.get(key))) conflicts.push(key);
     for (const value of (edited ? b : c).get(key) ?? []) entries.push({ key, value });
   }
