@@ -140,6 +140,27 @@ test('field replacement at the entry limit releases capacity before adding entri
   });
 });
 
+test('patch preview rejects incomplete surrogate pairs just like the router JSON parser', async () => {
+  const graph = await defineForm({
+    ...base,
+    fields: { note: { type: 'string' } },
+    actions: { save: { ...base.actions.save, patch: true } },
+  });
+  const snapshot = { revision: '1', entries: [] };
+  const emoji = '😀';
+  for (const value of [emoji, emoji.slice(0, 1), emoji.slice(1)]) {
+    const edited = { revision: '1', entries: [{ key: 'note', value }] };
+    const result = diffSnapshots(graph.plans.save!, snapshot, edited);
+    expect(result.kind).toBe(value === emoji ? 'patch' : 'invalid');
+    const report = await runScenario(graph, {
+      action: 'save', revision: '1', snapshot,
+      changes: [{ op: 'set', name: 'note', values: [value] }],
+      expect: { status: value === emoji ? 200 : 400, executions: value === emoji ? 1 : 0 },
+    });
+    expect(report.status).toBe('passed');
+  }
+});
+
 test('mandatory patch entries fit the router entry count and UTF-8 key and value limits', async () => {
   for (const [requestKey, maxEntries, maxKeyBytes, revision, status] of [
     [false, 3, 12, '한'.repeat(20), 200],

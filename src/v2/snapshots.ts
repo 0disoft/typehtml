@@ -1,4 +1,4 @@
-import { applyPatch, type Change, type Snapshot } from './patch.ts';
+import { applyPatch, parsePatch, type Change, type Snapshot } from './patch.ts';
 import { resolveField } from './decode.ts';
 import { encodeRowKey } from '../form/row-address.ts';
 import type { Fields, Plan } from './graph.ts';
@@ -122,11 +122,10 @@ export function diffSnapshots(plan: Plan, base: Snapshot, edited: Snapshot) {
     // applyPatch enforces the limit after each operation. Keep insert anchors in their original order.
     if (size > plan.limits.maxEntries) return { kind: 'invalid' } as const;
     if (overflow) changes.sort((a, b) => Number(shrinking.has(b)) - Number(shrinking.has(a)));
-    const entries = applyPatch(plan, base, base.revision, changes);
+    const patch = JSON.stringify(changes);
+    const entries = applyPatch(plan, base, base.revision, parsePatch(patch));
     if (!same(flatten(plan.fields, tree(plan, { entries, revision: base.revision })), target))
       return { kind: 'unsupported' } as const;
-    // The transport reads the entire JSON array as one _bc_patch field.
-    const patch = JSON.stringify(changes);
     // Host tokens are unknown here. Count only their minimum encoded lengths.
     const minimumBody = new URLSearchParams({ _bc_csrf: 'x', _bc_revision: base.revision, _bc_patch: patch });
     if (plan.action.requestKey) minimumBody.append('_bc_request', 'x'.repeat(16));
