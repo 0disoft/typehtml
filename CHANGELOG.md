@@ -1,5 +1,7 @@
 # Changelog
 
+## 2.21.0 — Bound response reads and expose typed submission outcomes
+
 ## 2.20.0 — Scope replay readiness and explain cache decisions
 
 ## 2.19.0 — v2 application and rollout tooling

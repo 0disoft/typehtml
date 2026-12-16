@@ -2,7 +2,8 @@ import type { Graph } from './graph.ts';
 import type { Address, Issue } from './decode.ts';
 import { successLocation } from '../form/location.ts';
 import { encodeRowKey } from '../form/row-address.ts';
-import { decodeStrictJson } from '../contract/strict-json-data.ts';
+import { SubmissionHttpError, SubmissionTransportError } from '../form/submission-failure.ts';
+import { DEFAULT_MAX_BYTES, decodeStrictJson } from '../contract/strict-json-data.ts';
 
 export const MEDIA = 'application/vnd.typehtml.submission-v3+json';
 export interface Target {
@@ -36,10 +37,37 @@ export function controlName(address: Address) {
 export type Result =
   | { status: 'success'; location: string; revision: string }
   | { status: 'invalid'; issues: readonly Issue[]; revision: string };
+async function bounded(response: Response) {
+  const reader = response.body?.getReader();
+  if (!reader) throw new TypeError('missing response');
+  let bytes = new Uint8Array(4096),
+    size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read().catch((cause) => {
+        throw new SubmissionTransportError(cause);
+      });
+      if (done) return bytes.subarray(0, size);
+      if (size + value.length > DEFAULT_MAX_BYTES) {
+        void reader.cancel().catch(() => {});
+        throw new TypeError('response too large');
+      }
+      if (size + value.length > bytes.length) {
+        const next = new Uint8Array(Math.min(DEFAULT_MAX_BYTES, Math.max(bytes.length * 2, size + value.length)));
+        next.set(bytes);
+        bytes = next;
+      }
+      bytes.set(value, size);
+      size += value.length;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
 export async function readResult(response: Response, target: Target, origin: string): Promise<Result> {
   if (response.headers.get('content-type')?.split(';')[0] !== MEDIA)
     throw new TypeError('unexpected response ' + response.status);
-  const value = decodeStrictJson(new Uint8Array(await response.arrayBuffer()), { integerOnly: true });
+  const value = decodeStrictJson(await bounded(response), { integerOnly: true });
   if (
     !value ||
     typeof value !== 'object' ||
@@ -71,7 +99,56 @@ export async function readResult(response: Response, target: Target, origin: str
   });
   return { status: 'invalid', revision, issues };
 }
-export async function submit(
+export async function submit(...args: Parameters<typeof prepare>) {
+  const { request, origin } = prepare(...args);
+  return readResult(await (args[2]?.send ?? fetch)(request), args[0], origin);
+}
+export async function submitDetailed(...args: Parameters<typeof prepare>) {
+  const opts = args[2];
+  let phase: 'prepare' | 'send' | 'read' = 'prepare';
+  try {
+    const { request, origin } = prepare(...args);
+    request.signal.throwIfAborted();
+    phase = 'send';
+    const response = await (opts?.send ?? fetch)(request);
+    phase = 'read';
+    request.signal.throwIfAborted();
+    const status = response.status;
+    if (status !== 200 && status !== 422) {
+      void response.body?.cancel().catch(() => {});
+      if (status === 429)
+        return {
+          kind: 'rate-limited',
+          retryAfter: new SubmissionHttpError(status, response.headers.get('Retry-After')).retryAfter,
+        } as const;
+      if (status === 409) {
+        const code = response.headers.get('TypeHTML-Conflict');
+        return {
+          kind: 'conflict',
+          reason:
+            code === 'REVISION_CONFLICT' ||
+            code === 'STEP_CONFLICT' ||
+            code === 'RECEIPT_REVIEW_REQUIRED' ||
+            code === 'RECEIPT_MIGRATION_REQUIRED'
+              ? code
+              : 'unknown',
+        } as const;
+      }
+      return { kind: 'http-error', status } as const;
+    }
+    const result = await readResult(response, args[0], origin);
+    request.signal.throwIfAborted();
+    return result.status === 'invalid'
+      ? ({ kind: 'invalid', ...result } as const)
+      : ({ kind: 'success', ...result } as const);
+  } catch (error) {
+    if (opts?.signal?.aborted) return { kind: 'cancelled' } as const;
+    return phase === 'send' || error instanceof SubmissionTransportError
+      ? ({ kind: 'transport-error' } as const)
+      : ({ kind: 'protocol-error' } as const);
+  }
+}
+function prepare(
   target: Target,
   body: FormData | URLSearchParams,
   options: {
@@ -92,5 +169,5 @@ export async function submit(
     redirect: 'error',
     mode: 'same-origin',
   });
-  return readResult(await (options.send ?? fetch)(request), target, origin);
+  return { request, origin };
 }

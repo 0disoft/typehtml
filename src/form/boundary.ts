@@ -97,6 +97,14 @@ function structuredResponse(status: 200 | 422, payload: object, mediaType: strin
   return new Response(JSON.stringify(payload), { status, headers: responseHeaders(mediaType) });
 }
 function failure(status: number, code: string, extra?: HeadersInit): Response {
+  if (
+    status === 409 &&
+    ['REVISION_CONFLICT', 'STEP_CONFLICT', 'RECEIPT_REVIEW_REQUIRED', 'RECEIPT_MIGRATION_REQUIRED'].includes(code)
+  ) {
+    const headers = new Headers(extra);
+    headers.set('TypeHTML-Conflict', code);
+    extra = headers;
+  }
   return html(status, renderFailure(status, code), extra);
 }
 function invoke<Args extends unknown[], Value>(hook: (...args: Args) => Value, receiver: unknown, args: Args): Value {
