@@ -136,15 +136,16 @@ function makeControl(element: P5Element, order: number, path: string, legends: M
     throw new Error('unsupported form control');
   }
   const name = attribute(element, 'name');
+  const type = normalizedControlType(element);
   return {
     element,
     tagName: tag,
-    type: normalizedControlType(element),
+    type,
     name: name === null || name === '' ? null : name,
     disabled: hasAttribute(element, 'disabled') || isDisabledByFieldset(element, legends),
     readonly: hasAttribute(element, 'readonly'),
     required: hasAttribute(element, 'required'),
-    multiple: tag === 'select' && hasAttribute(element, 'multiple'),
+    multiple: (tag === 'select' || type === 'file') && hasAttribute(element, 'multiple'),
     order,
     location: locationOf(element, path),
   };

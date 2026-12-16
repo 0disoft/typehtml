@@ -351,6 +351,23 @@ test('browser rejects an unrelated response and translates stable issue addresse
   ).rejects.toThrow('stale');
 });
 import { inspectWorkspace, type Workspace } from '../../src/v2/workspace.ts';
+test('Doctor flags multiple file selection only for single-file contracts', async () => {
+  for (const multiple of [false, true]) {
+    const graph = await defineForm({
+      ...base,
+      fields: { doc: { type: 'file', multiple } },
+      actions: { save: { ...base.actions.save, multipart: {} } },
+    });
+    for (const attr of ['', 'multiple']) {
+      const html = '<form method=post enctype=multipart/form-data action="' + graph.plans.save!.url +
+        '"><input name=_bc_csrf><input type=FILE name=doc ' + attr + '></form>';
+      const report = await inspectHtml(graph, html);
+      expect(report.problems).toEqual([]);
+      expect(report.findings.map((item) => item.code)).toEqual(attr && !multiple ? ['FILE_MULTIPLE:doc'] : []);
+    }
+  }
+});
+
 test('direction entries use their own contract field and respect disabled controls', async () => {
   const definition = { ...base, fields: { ...base.fields, memo: { type: 'string' as const } } };
   const graph = await defineForm(definition);
