@@ -35,3 +35,13 @@ test('action handlers infer projected inputs and typed outputs',async()=>{
  const response=await handler(post(graph.plans.save!.url,new URLSearchParams('_bc_csrf=token&qty=3')));
  expect(response.headers.get('Location')).toBe('/ok/6');
 });
+
+import {feedback} from '../../src/v2/index.ts';
+test('feedback keeps repeated choices in order and protects newer edits',()=>{
+ const a=new FormData(),b=new FormData();
+ for(const v of ['a','b'])a.append('tags',v);
+ for(const v of ['b','a'])b.append('tags',v);
+ const issues=[{code:'x',address:[{field:'tags'}]},{code:'form',address:[]}];
+ expect(feedback(a,b,issues)).toEqual([issues[1]!]);
+ expect(feedback(a,a,issues)).toEqual(issues);
+});

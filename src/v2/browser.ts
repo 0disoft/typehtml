@@ -94,3 +94,5 @@ export async function submit(
   });
   return readResult(await (options.send ?? fetch)(request), target, origin);
 }
+
+export { enhanceForm, feedback, type Enhancement } from './enhance.ts';
