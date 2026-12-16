@@ -28,7 +28,8 @@ export async function validateRequest(
       if (!issues.length) issues.push({ address: [], code: 'INVALID_INPUT' });
     } else input = result.value;
   }
-  if (!issues.length) issues.push(...(await evaluate(input, request.signal, !validator ? changes : undefined)));
+  if (!issues.length)
+    issues.push(...(await evaluate(input, request.signal, !validator || plan.action.ruleReuse ? changes : undefined)));
 
   return { input, issues };
 }

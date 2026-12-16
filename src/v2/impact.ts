@@ -65,9 +65,13 @@ export function impact(before: Graph, after: Graph, consumers: readonly Consumer
       else if (!equal(shape(left), shape(right)))
         report(name, 'constraints', !mandatory(left) && mandatory(right) ? 'breaking' : 'conditional');
     }
-    for (const key of ['path', 'patch', 'requestKey', 'from', 'binding', 'rules', 'output'] as const)
+    for (const key of ['path', 'patch', 'requestKey', 'from', 'binding', 'rules', 'ruleReuse', 'output'] as const)
       if (!equal(old.action[key], next.action[key]))
-        report('@' + key, 'policy', key === 'binding' || key === 'rules' || key === 'output' ? 'unknown' : 'breaking');
+        report(
+          '@' + key,
+          'policy',
+          key === 'ruleReuse' || key === 'binding' || key === 'rules' || key === 'output' ? 'unknown' : 'breaking',
+        );
     if (!equal(old.limits, next.limits)) report('@limits', 'bounds', 'conditional');
     if (!equal(old.multipart, next.multipart))
       report('@multipart', 'transport', old.multipart && next.multipart ? 'conditional' : 'breaking');

@@ -1,3 +1,4 @@
+import { acceptsDependency } from './dependencies.ts';
 import { canonicalJson } from '../contract/canonical-json.ts';
 import { decodeStrictJson } from '../contract/strict-json-data.ts';
 import { validateObjectSchema } from '../contract/schema-validation.ts';
@@ -24,6 +25,7 @@ export type Collection = {
 };
 export type Node = FormField | Collection | ({ readonly type: 'file' } & UploadField);
 export interface Action {
+  readonly ruleReuse?: { readonly version: string; readonly preserved: readonly string[] };
   readonly rules?: Readonly<Record<string, readonly string[]>>;
   readonly label?: string;
   readonly formNoValidate?: boolean;
@@ -164,6 +166,7 @@ async function compile<const D extends Definition>(source: D, intern: (fields: F
       'label',
       'formNoValidate',
       'rules',
+      'ruleReuse',
       'patch',
       'input',
       'from',
@@ -211,10 +214,24 @@ async function compile<const D extends Definition>(source: D, intern: (fields: F
       : action.input
         ? intern(Object.fromEntries(action.input.map((k) => [k, shared[k]!])))
         : shared;
+    if (action.ruleReuse !== undefined) {
+      const spec = action.ruleReuse;
+      keys(spec, ['version', 'preserved']);
+      if (
+        !action.binding ||
+        !action.patch ||
+        typeof spec.version !== 'string' ||
+        !spec.version.trim() ||
+        !Array.isArray(spec.preserved) ||
+        !spec.preserved.length ||
+        spec.preserved.some((path) => !acceptsDependency(fields, path))
+      )
+        throw new TypeError('invalid validation reuse policy');
+    }
     if (action.rules !== undefined)
       for (const rule of keys(action.rules)) {
         const deps = action.rules[rule];
-        if (!rule || !Array.isArray(deps) || deps.some((k) => typeof k !== 'string' || !Object.hasOwn(fields, k)))
+        if (!rule || !Array.isArray(deps) || deps.some((k) => !acceptsDependency(fields, k)))
           throw new TypeError('invalid rule dependencies');
       }
     const limits = prepareFormLimits({ maxKeyBytes: 1024, maxEntries: 256, ...action.limits });

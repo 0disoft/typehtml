@@ -1,3 +1,4 @@
+import { affected } from './dependencies.ts';
 import { fieldName, type Address, type Issue } from './decode.ts';
 import type { Fields, Plan } from './graph.ts';
 import type { Change } from './patch.ts';
@@ -25,7 +26,11 @@ export function compileRules(plan: Plan, bindings: Readonly<Record<string, Rule>
   const index = new Map<string, Set<number>>();
   const always = new Set<number>();
   all.forEach(({ dependencies }, i) => {
-    if (!dependencies.length) always.add(i);
+    if (
+      !dependencies.length ||
+      (plan.action.binding && !dependencies.every((d) => plan.action.ruleReuse?.preserved.includes(d)))
+    )
+      always.add(i);
     for (const key of dependencies) {
       if (!index.has(key)) index.set(key, new Set());
       index.get(key)!.add(i);
@@ -35,8 +40,7 @@ export function compileRules(plan: Plan, bindings: Readonly<Record<string, Rule>
     const selected = new Set(always);
     if (changes)
       for (const change of changes) {
-        const key = change.name.split(/[.{]/, 1)[0]!;
-        for (const i of index.get(key) ?? []) selected.add(i);
+        for (const [dep, rules] of index) if (affected(dep, change)) for (const i of rules) selected.add(i);
       }
     const issues: Issue[] = [];
     for (const [i, { run }] of all.entries()) {

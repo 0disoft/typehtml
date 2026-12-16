@@ -1,5 +1,7 @@
 # Changelog
 
+## 2.34.0 — Select nested rules and attest validator-preserved dependencies
+
 ## 2.33.0 — Add bounded editing history and conflict-aware submission sessions
 
 ## 2.32.0 — Reuse decoded fields and row tokens within each reconciliation
