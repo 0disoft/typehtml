@@ -18,7 +18,8 @@ export function indexControls(graph: Graph, html: string) {
       if (!loc || !c.name) return [];
       const attr = html.slice(loc.startOffset, loc.endOffset);
       const prefix = /^name\s*=\s*["']?/i.exec(attr)?.[0];
-      if (!prefix || attr.includes('\n') || attr.slice(prefix.length).replace(/["']$/, '') !== c.name) return [];
+      if (!prefix || attr.includes('\n')) return [];
+      const literal = attr.slice(prefix.length).replace(/["']$/, '');
       const line = loc.startLine - 1,
         character = loc.startCol - 1 + prefix.length;
       return [
@@ -26,7 +27,7 @@ export function indexControls(graph: Graph, html: string) {
           raw: c.name,
           key: c.name.replace(/\{[^}]+\}/g, '[]'),
           plans: c.type === 'submit' || c.type === 'image' ? plans(c) : all,
-          range: { start: { line, character }, end: { line, character: character + c.name.length } },
+          range: { start: { line, character }, end: { line, character: character + literal.length } },
         },
       ];
     });

@@ -36,3 +36,19 @@ test('rename updates relative action and formaction digests with the document ba
   }
   expect(html).toBe(form(next.plans.save!.url, 'amount'));
 });
+
+test('rename replaces the entire encoded name in another document', async () => {
+  const graph = await defineForm(base);
+  const next = await defineForm({ ...base, fields: { amount: base.fields.qty } });
+  const index = new HtmlIndex(graph);
+  const form = (url: string, key: string) =>
+    '<form method=post action="' + url + '"><input name="' + key + '" required></form>';
+  index.set('plain', form(graph.plans.save!.url, 'qty'));
+  let html = form(graph.plans.save!.url, 'q&#116;y');
+  index.set('encoded', html);
+  const result = await renameField(graph, JSON.stringify(base), 'contract', index, index.controls('plain')[0]!, 'amount');
+  for (const edit of result!.changes.encoded!.sort((a, b) => b.range.start.character - a.range.start.character)) {
+    html = html.slice(0, edit.range.start.character) + edit.newText + html.slice(edit.range.end.character);
+  }
+  expect(html).toBe(form(next.plans.save!.url, 'amount'));
+});
