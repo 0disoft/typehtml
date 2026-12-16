@@ -1,13 +1,22 @@
 import { createSubmissionTask, type SubmissionTaskOptions } from '../form/submission.ts';
-import { submit, controlName, type Target, type Result } from './client.ts';
+import { submitDetailed, submit, controlName, type Target, type Result } from './client.ts';
 import type { Issue } from './decode.ts';
 
+type Detailed = Awaited<ReturnType<typeof submitDetailed>>;
+class DetailedFailure extends Error {
+  constructor(readonly result: Detailed) {
+    super(result.kind);
+  }
+}
 export interface Enhancement extends SubmissionTaskOptions<Result> {
   errors?: { container: HTMLElement; message: (issue: Issue) => string; focus?: 'summary' | 'first' | 'none' };
   actions: readonly Target[];
   send?: (request: Request) => Promise<Response>;
   onInvalid?: (issues: readonly Issue[], result: Extract<Result, { status: 'invalid' }>) => void;
   onSuccess?: (result: Extract<Result, { status: 'success' }>) => void;
+  onConflict?: (result: Extract<Detailed, { kind: 'conflict' }>) => void;
+  onRateLimited?: (result: Extract<Detailed, { kind: 'rate-limited' }>) => void;
+  onTransportError?: (result: Extract<Detailed, { kind: 'transport-error' }>) => void;
   onError?: (error: unknown) => void;
 }
 function rowCount(data: FormData, name: string) {
@@ -107,7 +116,9 @@ export function enhanceForm(form: HTMLFormElement, options: Enhancement) {
     const option = (k: string) => button?.getAttribute('form' + k) ?? attr(k);
     if (
       option('method')?.toLowerCase() !== 'post' ||
-      !['', '_self'].includes(option('target') || document.querySelector('base[target]')?.getAttribute('target') || '') ||
+      !['', '_self'].includes(
+        option('target') || document.querySelector('base[target]')?.getAttribute('target') || '',
+      ) ||
       (button instanceof HTMLInputElement && button.type === 'image')
     )
       return;
@@ -136,7 +147,14 @@ export function enhanceForm(form: HTMLFormElement, options: Enhancement) {
     event.preventDefault();
     clear();
     const names = new Set(controls().map((el) => el.getAttribute('name')));
-    const submission = task.run(({ signal }) => submit(target, target.multipart ? data : text, { signal, send: options.send }));
+    const submission = task.run(async ({ signal }) => {
+      const body = target.multipart ? data : text,
+        opts = { signal, send: options.send };
+      if (!options.onConflict && !options.onRateLimited && !options.onTransportError) return submit(target, body, opts);
+      const result = await submitDetailed(target, body, opts);
+      if (result.kind === 'success' || result.kind === 'invalid') return result;
+      throw new DetailedFailure(result);
+    });
     const sequence = task.getSnapshot().sequence;
     void submission
       .then((result) => {
@@ -190,6 +208,12 @@ export function enhanceForm(form: HTMLFormElement, options: Enhancement) {
       .catch((error) => {
         const state = task.getSnapshot();
         if (!disposed && state.sequence === sequence && state.status !== 'cancelled') {
+          if (error instanceof DetailedFailure) {
+            const r = error.result;
+            if (r.kind === 'conflict' && options.onConflict) return options.onConflict(r);
+            if (r.kind === 'rate-limited' && options.onRateLimited) return options.onRateLimited(r);
+            if (r.kind === 'transport-error' && options.onTransportError) return options.onTransportError(r);
+          }
           if (options.onError) options.onError(error);
           else EventTarget.prototype.dispatchEvent.call(form, new CustomEvent('typehtml:error', { detail: error }));
         }

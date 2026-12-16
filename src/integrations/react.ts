@@ -85,3 +85,12 @@ export function createTypeHtmlHook(hooks: ReactStateHooks) {
   };
 }
 export * as v2 from '../v2/browser.ts';
+
+import { selectEdit, type EditSession, type EditState } from '../v2/browser.ts';
+
+export function createEditHook(useSyncExternalStore: <T>(subscribe: (notify: () => void) => () => void, read: () => T, server: () => T) => T) {
+  return function useEdit<T>(session: EditSession, select: (state: EditState) => T) {
+    const view = selectEdit(session, select);
+    return useSyncExternalStore(view.subscribe, view.getSnapshot, view.getSnapshot);
+  };
+}

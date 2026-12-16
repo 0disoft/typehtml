@@ -157,6 +157,28 @@ for (const engine of [chromium, firefox, webkit]) {
     await p.click('button');
     await p.waitForFunction(() => window.ok);
     await p.evaluate(() => window.ctrl.dispose());
+    const outcomes = await p.evaluate(async action => {
+      const { enhanceForm } = await import('/client.js');
+      const form = document.querySelector('form');
+      const result = [];
+      for (const status of [409, 429, 0]) {
+        const ctrl = enhanceForm(form, {
+          actions: [action],
+          send: async () => {
+            if (!status) throw Error('offline');
+            return new Response(null, { status });
+          },
+          onConflict: r => result.push(r.kind),
+          onRateLimited: r => result.push(r.kind),
+          onTransportError: r => result.push(r.kind),
+        });
+        form.requestSubmit();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        ctrl.dispose();
+      }
+      return result;
+    }, target);
+    assert.deepEqual(outcomes, ['conflict', 'rate-limited', 'transport-error']);
     const errors = await p.evaluate(async (action) => {
       const { enhanceForm } = await import('/client.js');
       const form = document.querySelector('form');

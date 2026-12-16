@@ -41,3 +41,13 @@ export function typeHtml(form: HTMLFormElement, options: Enhancement) {
   };
 }
 export * as v2 from '../v2/browser.ts';
+
+import { selectEdit, type EditSession, type EditState } from '../v2/browser.ts';
+
+export function editStore<T>(session: EditSession, select: (state: EditState) => T) {
+  const view = selectEdit(session, select);
+  return { subscribe(run: (value: T) => void) {
+    run(view.getSnapshot());
+    return view.subscribe(() => run(view.getSnapshot()));
+  } };
+}

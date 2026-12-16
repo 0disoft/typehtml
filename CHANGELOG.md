@@ -1,5 +1,7 @@
 # Changelog
 
+## 2.35.0 — Bind localized errors and selected edit state with detailed submit callbacks
+
 ## 2.34.0 — Select nested rules and attest validator-preserved dependencies
 
 ## 2.33.0 — Add bounded editing history and conflict-aware submission sessions
