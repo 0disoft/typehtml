@@ -15,15 +15,22 @@ try {
   run('bun', [
     'add',
     '--ignore-scripts',
-    resolve('artifacts/0disoft-typehtml-' + JSON.parse(await readFile('package.json', 'utf8')).version + '.tgz'),
+    resolve(
+      process.env.TYPEHTML_SMOKE_ARCHIVE ??
+        'artifacts/0disoft-typehtml-' + JSON.parse(await readFile('package.json', 'utf8')).version + '.tgz',
+    ),
   ]);
   const cli = (...args) => run('node', ['node_modules/@0disoft/typehtml/dist/cli.js', ...args]);
   await write(
     'test.ts',
-    `import {defineForm,defineActions,type StandardSchemaV1} from '@0disoft/typehtml';
+    `import {bindFields,defineForm,defineActions,type StandardSchemaV1} from '@0disoft/typehtml';
 const g=await defineForm({format:'typehtml-form/3',id:'p',fields:{qty:{type:'integer',required:true},name:{type:'string',required:true}},actions:{
 save:{path:'/save',input:['qty'],output:{type:'object',additionalProperties:false,properties:{total:{type:'integer'}},required:['total']}},
 draft:{path:'/draft',output:'opaque',binding:'trim'}}});
+const bound=bindFields(g,'save')
+bound.qty.props()
+// @ts-expect-error name is absent from projected controls
+bound.name.props()
 declare const trim:StandardSchemaV1<unknown,{normalized:string}>;
 defineActions(g,{validators:{trim},allowedOrigins:['https://x.test'],authenticate:()=>({id:1}),csrfToken:()=>'token'},{
 save:{authorize:ctx=>ctx.principal.id===1,execute:ctx=>{
@@ -109,6 +116,36 @@ export function fixture({server}){const origin='https://demo.test';const h=creat
   assert.equal(JSON.parse(await readFile(join(cwd, 'evidence.json'))).length, 4);
   for (const format of ['html', 'text'])
     assert.match(cli(...check, '--evidence', 'evidence.json', '--format', format), /decision ready/);
+  const journal = ['--journal', '--fixture-digest', 'a'.repeat(64), '--ttl-ms', '60000'];
+  cli(...check, ...journal, '--probe', 'probe.mjs', '--save', 'first.jsonl');
+  cli(...check, ...journal, '--probe', 'probe.mjs', '--resume', 'first.jsonl', '--save', 'second.jsonl');
+  assert.equal(await readFile(join(cwd, 'first.jsonl'), 'utf8'), await readFile(join(cwd, 'second.jsonl'), 'utf8'));
+  await write('fleet.json', {
+    complete: true,
+    environment: 'e',
+    builds: ['a', 'b'].map((build) => ({ build, graph: 'form.json', routes: actions })),
+    clients: ['a', 'b'],
+    servers: ['b'],
+    rollback: ['a'],
+    scenarios: { save: ['submit'] },
+  });
+  assert.equal(
+    JSON.parse(
+      cli(
+        'verify',
+        'release',
+        '--matrix',
+        'fleet.json',
+        ...journal,
+        '--journal-input',
+        'second.jsonl',
+        '--workspace',
+        'ws.json',
+        '--enforce',
+      ),
+    ).decision,
+    'READY',
+  );
   console.log('isolated CLI jobs, inspection, directional impact, rollout probe and reports passed');
   if (process.argv.includes('--browser')) {
     run('bun', ['add', '--ignore-scripts', 'playwright@1.66.0']);

@@ -255,3 +255,93 @@ evidence must be freshly checked for every required build pair. The CLI
 does not discover deployed routes, contact a production service by itself,
 or execute a deployment. Advisory JSON is the default. Text and HTML
 include remediation for restricted or missing observations.
+
+## v2.20–2.29 application workflow
+
+All additions are opt-in. Existing submission, checkpoint and form protocols still work.
+Workspace request checks run the selected action. Inspect each project's
+`missingBindings` separately for whole-router readiness. `diagnostics` describes
+failed requests without printing entry values. `cache` reports why a check ran.
+
+### Controls and submission
+
+```ts
+import { bindFields, browserTarget, submitDetailed } from '@0disoft/typehtml'
+const fields = bindFields(graph, 'save')
+const quantity = fields.items.row('sku-1').qty.props()
+const identity = fields.items.identity('sku-1')
+const outcome = await submitDetailed(browserTarget(graph, 'save'), body)
+if (outcome.kind === 'rate-limited') showWait(outcome.retryAfter)
+if (outcome.kind === 'conflict') showConflict(outcome.reason)
+```
+
+Render the hidden identity with its row. Supply the existing CSRF and request-key
+controls. A transport error or cancellation can occur after a write. Never
+automatically repeat a POST. Responses are capped at 2 MiB.
+Pass `errors: {container, message: issue => translate(issue.code), focus: 'first'}`
+to enhanceForm for a linked error list. Focus defaults to the summary.
+The editor resolves HTML name attributes against effective submit targets,
+searches open documents and declines ambiguous fixes.
+
+Use `createTypeHtmlHook(React)` from `@0disoft/typehtml/adapters/react` outside
+the component, call the resulting hook with stable enhancement options, and
+attach its ref to the native form. It also returns state and cancel. For Svelte
+import `typeHtml` from the Svelte adapter and attach `use:typeHtml={options}`.
+Keep native method, action and encoding attributes in server markup.
+
+### Editing and persistence
+
+`diffSnapshots(plan, original, edited)` compares field values, repeated values and
+row order. Unrelated control order is immaterial. Both snapshots need the same
+revision. Only for kind `patch`, submit JSON.stringify(result.changes) in
+`_bc_patch` with result.revision in `_bc_revision`. Do not split batches above
+256 operations. Handle unchanged, unsupported, stale, invalid and too-many-changes
+locally. For a stale server version use
+`reconcileSnapshots(plan, original, edited, latest, choices)`. A conflict returns
+a preview and unresolved paths. Choose local or remote per path and rerun.
+A resolved preview still requires checking the returned patch kind.
+
+Bun users can supply `receipts: sqliteReceipts({store, principalScope, authorize,
+revision, execute})` from `@0disoft/typehtml/sqlite/idempotency`. For keyed
+actions this replaces the normal execute hook. Non-keyed actions use the router's
+execute hook. Locked callbacks receive (context, db) and must be synchronous.
+Read the current revision in the locked revision callback for patches. The router
+still validates the supplied snapshot before receipt lookup, so a stale snapshot
+may produce 409 before replay. Only writes using that SQLite transaction are
+atomic. Remote services and success redirects are outside the transaction.
+
+### Trusted evidence and rolling upgrades
+
+Use a digest covering the trusted probe and its fixture inputs. Keep journals
+under the same trust boundary as the release job. A digest identifies inputs,
+it does not authenticate a journal. Use a new output path per run.
+
+```sh
+typehtml verify release --baseline old.json --candidate new.json --deployment deploy.json --probe ./fixture.mjs --journal --fixture-digest "$DIGEST" --ttl-ms 3600000 --save first.jsonl
+typehtml verify release --baseline old.json --candidate new.json --deployment deploy.json --probe ./fixture.mjs --journal --fixture-digest "$DIGEST" --ttl-ms 3600000 --resume first.jsonl --save second.jsonl
+typehtml verify release --matrix fleet.json --journal --fixture-digest "$DIGEST" --ttl-ms 3600000 --journal-input second.jsonl --enforce
+```
+
+Resume explicitly only on isolated, safe-to-repeat fixtures. It reuses fresh
+completed passes and failed assertions, and executes incomplete or stale probes.
+The journal stores metadata and verdicts without response bodies. Combine
+complete JSONL lines for additional build pairs. Contract paths resolve from
+the command's working directory.
+
+```json
+{
+  "environment": "staging", "complete": true,
+  "builds": [
+    {"build":"a","graph":"old.json","routes":["/old-route"]},
+    {"build":"b","graph":"new.json","routes":["/old-route","/new-route"]}
+  ],
+  "clients":["a","b"], "servers":["b"], "rollback":["a"],
+  "scenarios":{"save":["submit"]}
+}
+```
+
+Use actual compiled URLs in routes. Mark complete only when all live clients
+(including cached tabs), servers and rollback builds are accounted for.
+An optional receipts array per build accepts redacted receipt metadata.
+The sample blocks rollback if a new client requires /new-route. With --enforce,
+READY exits 0, BLOCKED exits 2 and INCOMPLETE exits 3.
