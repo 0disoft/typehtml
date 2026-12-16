@@ -117,6 +117,25 @@ for (const engine of [chromium, firefox, webkit]) {
     await p.click('button');
     await p.waitForFunction(() => window.ok);
     await p.evaluate(() => window.ctrl.dispose());
+    const errors = await p.evaluate(async (action) => {
+      const { enhanceForm } = await import('/client.js');
+      const form = document.querySelector('form');
+      const seen = [];
+      const ctrl = enhanceForm(form, {
+        actions: [action],
+        onState(state) {
+          if (state.status === 'cancelled' && state.sequence === 1) queueMicrotask(() => form.requestSubmit());
+        },
+        send: async () => { throw new Error('second submission'); },
+        onError: error => seen.push(error.message),
+      });
+      form.requestSubmit();
+      ctrl.cancel();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      ctrl.dispose();
+      return seen;
+    }, target);
+    assert.deepEqual(errors, ['second submission']);
     await p.evaluate(async (upload) => {
       const { enhanceForm } = await import('/client.js');
       const form = document.createElement('form');

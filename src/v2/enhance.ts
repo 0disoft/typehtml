@@ -136,10 +136,11 @@ export function enhanceForm(form: HTMLFormElement, options: Enhancement) {
     event.preventDefault();
     clear();
     const names = new Set(controls().map((el) => el.getAttribute('name')));
-    void task
-      .run(({ signal }) => submit(target, target.multipart ? data : text, { signal, send: options.send }))
+    const submission = task.run(({ signal }) => submit(target, target.multipart ? data : text, { signal, send: options.send }));
+    const sequence = task.getSnapshot().sequence;
+    void submission
       .then((result) => {
-        if (disposed) return;
+        if (disposed || task.getSnapshot().sequence !== sequence) return;
         if (result.status === 'success') {
           if (options.onSuccess) options.onSuccess(result);
           else location.assign(result.location);
@@ -187,7 +188,8 @@ export function enhanceForm(form: HTMLFormElement, options: Enhancement) {
         options.onInvalid?.(issues, result);
       })
       .catch((error) => {
-        if (!disposed && task.getSnapshot().status !== 'cancelled') {
+        const state = task.getSnapshot();
+        if (!disposed && state.sequence === sequence && state.status !== 'cancelled') {
           if (options.onError) options.onError(error);
           else EventTarget.prototype.dispatchEvent.call(form, new CustomEvent('typehtml:error', { detail: error }));
         }
