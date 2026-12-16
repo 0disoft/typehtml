@@ -351,6 +351,19 @@ test('browser rejects an unrelated response and translates stable issue addresse
   ).rejects.toThrow('stale');
 });
 import { inspectWorkspace, type Workspace } from '../../src/v2/workspace.ts';
+test('image submitters supply coordinates only for the active submitter', async () => {
+  const graph = await defineForm({ ...base, fields: { ...base.fields, memo: { type: 'string' } } });
+  const inspect = (attrs: string) => inspectHtml(graph,
+    '<form method=post action="' + graph.plans.save!.url + '"><input name=_bc_csrf><input name=qty>' +
+    '<input type=image ' + attrs + '><button>save</button></form>');
+  expect((await inspect('name=memo')).problems).toEqual(['CONTROL:memo.x', 'CONTROL:memo.y']);
+  expect((await inspect('')).problems).toEqual(['CONTROL:x', 'CONTROL:y']);
+  expect((await inspect('name=memo disabled')).problems).toEqual([]);
+  const coords = await defineForm({ ...base, fields: { x: { type: 'integer' }, y: { type: 'integer' } } });
+  const html = '<form method=post action="' + coords.plans.save!.url + '"><input name=_bc_csrf><input type=image></form>';
+  expect((await inspectHtml(coords, html)).problems).toEqual([]);
+});
+
 test('reset and ordinary buttons neither satisfy required fields nor supply unknown inputs', async () => {
   const graph = await defineForm(base);
   const form = (controls: string) =>

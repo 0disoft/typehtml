@@ -1,4 +1,4 @@
-import { parseHtmlDocument, findSubmitters, resolveEffectiveTarget } from '../doctor/html.ts';
+import { parseHtmlDocument, findSubmitters, resolveEffectiveTarget, type ControlFact } from '../doctor/html.ts';
 import { hash, type Graph } from './graph.ts';
 import {
   nativeIntegerLimits,
@@ -8,6 +8,20 @@ import {
 } from '../doctor/constraints.ts';
 import { prefixes } from './entry-list.ts';
 import { resolveField } from './decode.ts';
+
+function* submittedControls(controls: readonly ControlFact[], submitter: ControlFact | null) {
+  for (const control of controls) {
+    if (control.disabled || control.type === 'button' || control.type === 'reset') continue;
+    if (['submit', 'image'].includes(control.type) && control !== submitter) continue;
+    if (control.type === 'image') {
+      const prefix = control.name ? control.name + '.' : '';
+      yield { ...control, name: prefix + 'x' };
+      yield { ...control, name: prefix + 'y' };
+    } else if (control.name) {
+      yield { ...control, name: control.name };
+    }
+  }
+}
 
 export async function inspectHtml(graph: Graph, html: string) {
   const findings: { code: string; line: number; column: number }[] = [];
@@ -34,9 +48,7 @@ export async function inspectHtml(graph: Graph, html: string) {
       const identities = new Set<string>();
       const counts = new Map<string, number>();
       const supplied = new Set<string>();
-      for (const c of form.controls) {
-        if (c.disabled || !c.name || c.type === 'button' || c.type === 'reset') continue;
-        if (['submit', 'image'].includes(c.type) && c !== submitter) continue;
+      for (const c of submittedControls(form.controls, submitter)) {
         supplied.add(c.name);
         if (
           [
