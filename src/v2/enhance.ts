@@ -1,5 +1,5 @@
 import {createSubmissionTask,type SubmissionTaskOptions} from '../form/submission.ts';
-import {submit,controlName,type Target,type Result} from './browser.ts';
+import {submit,controlName,type Target,type Result} from './client.ts';
 import type {Issue} from './decode.ts';
 
 export interface Enhancement extends SubmissionTaskOptions<Result>{

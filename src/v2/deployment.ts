@@ -1,6 +1,7 @@
 import {escapeHtml} from '../render/html-escape.ts';
 import type {Graph} from './graph.ts';
-import {observe,type Observation,type release} from './release.ts';
+import type {Observation,release} from './release.ts';
+import {observe} from './observation.ts';
 import type {Target,Result} from './browser.ts';
 export interface Deployment {
  environment:string;

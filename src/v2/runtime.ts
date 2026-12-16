@@ -6,17 +6,17 @@ import {
   type BoundaryCsrf,
 } from '../form/boundary.ts';
 import { assertFetchCsrfToken } from '../runtime/fetch-crypto.ts';
-import { readUrlEncodedEntries, WireError, type FormEntryPolicy } from '../runtime/wire.ts';
+import { WireError } from '../runtime/wire.ts';
 import { assertMultipartTransport } from '../form/multipart-limits.ts';
-import { readMultipartForm } from '../form/multipart-core.ts';
+import {prepareTransport} from './transport.ts';
 import type { TemporaryUploadStore } from '../form/upload-capability.ts';
 import { validateOutputObject } from '../runtime/output.ts';
 import { isValidRequestKey } from '../form/request-key.ts';
 import { type StandardSchemaV1 } from '../form/standard-schema.ts';
-import { resolveField, type Issue } from './decode.ts';
+import { type Issue } from './decode.ts';
 import type { Graph, Plan } from './graph.ts';
 
-import { filePolicy } from './uploads.ts';
+
 import { compileRules, type Rule } from './rules.ts';
 import { applyPatch, parsePatch, type Change, type Snapshot } from './patch.ts';
 import { allowsStep } from './native.ts';
@@ -49,7 +49,7 @@ export interface Hooks<P extends object> extends BoundaryGuards<P>, BoundaryCsrf
 export function createRouter<P extends object>(graph: Graph, hooks: Hooks<P>) {
   const routes = new Map<string, (request: Request) => Promise<Response>>();
   for (const plan of Object.values(graph.plans)) {
-    const { limits, url, multipart, action, fields } = plan;
+    const { limits, url, multipart, action } = plan;
     if (action.requestKey && (!hooks.receipts || (multipart && !hooks.receipts.identify)))
       throw new TypeError('request key requires receipts and explicit file identity for multipart');
     if (action.patch && !hooks.snapshot) throw new TypeError('patch requires snapshot');
@@ -59,23 +59,7 @@ export function createRouter<P extends object>(graph: Graph, hooks: Hooks<P>) {
     const validator = action.binding ? hooks.validators?.[action.binding] : undefined;
     if (action.binding && !validator) throw new TypeError('missing runtime binding');
     const evaluate = compileRules(plan, hooks.rules);
-    const policy: FormEntryPolicy = {
-      names: [
-        '_bc_csrf',
-        '_bc_revision',
-        ...(action.patch ? ['_bc_patch'] : []),
-        ...(action.requestKey ? ['_bc_request'] : []),
-      ],
-      dynamic(name) {
-        const field = resolveField(fields, name);
-        if (field) return field.node.type === 'array' ? 'repeated' : 'scalar';
-      },
-    };
-    const uploads = Object.fromEntries(
-      Object.entries(fields)
-        .filter(([, n]) => n.type === 'file')
-        .map(([k]) => [k, {}]),
-    );
+    const {read,policy}=prepareTransport(plan,store);
     routes.set(
       url,
       createBoundaryRequestHandler<P>(
@@ -86,21 +70,7 @@ export function createRouter<P extends object>(graph: Graph, hooks: Hooks<P>) {
         },
         hooks,
         async ({ request, principal, registerCleanup, reportError, url: target }) => {
-          const body =
-            multipart && store
-              ? await readMultipartForm(
-                  request,
-                  multipart,
-                  limits,
-                  policy,
-                  uploads,
-                  store,
-                  reportError,
-                  filePolicy(fields),
-                )
-              : undefined;
-          registerCleanup(body?.dispose);
-          const entries = body?.entries ?? (await readUrlEncodedEntries(request, limits, {}, policy));
+          const {body,entries}=await read(request,reportError,registerCleanup);
           const token = (key: string) => entries.find((e) => e.key === key)?.value;
           const csrf = token('_bc_csrf') ?? '';
           const expected = await hooks.csrfToken({ request, principal });
