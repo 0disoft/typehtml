@@ -1,6 +1,6 @@
 import { test, expect } from 'bun:test';
-import { runScenario, mergeEdits, decode, defineForm, diffSnapshots, reconcileSnapshots, applyPatch, rowProps } from '../../src/public.ts';
-import { base } from './core.test.ts';
+import { createRouter, runScenario, mergeEdits, decode, defineForm, diffSnapshots, reconcileSnapshots, applyPatch, rowProps } from '../../src/public.ts';
+import { base, hooks, post } from './core.test.ts';
 export const rowsPlan = async () =>
   (
     await defineForm({
@@ -138,6 +138,27 @@ test('field replacement at the entry limit releases capacity before adding entri
   expect(diffSnapshots(plan, state('bce'), state('abc'))).toMatchObject({
     changes: [{ op: 'set', name: 'a', values: ['a'] }, { op: 'unset', name: 'e' }],
   });
+});
+
+test('URL-encoded patch bodies respect the exact request byte limit', async () => {
+  const snapshot = { revision: '1', entries: [] };
+  const value = '한'.repeat(30);
+  const changes = [{ op: 'set' as const, name: 'note', values: [value] }];
+  const body = new URLSearchParams({ _bc_csrf: 'x', _bc_revision: '1', _bc_patch: JSON.stringify(changes) });
+  const size = body.toString().length;
+  for (const maxBytes of [size, size - 1]) {
+    const graph = await defineForm({
+      ...base,
+      fields: { note: { type: 'string' } },
+      actions: { save: { ...base.actions.save, patch: true, limits: { maxBytes } } },
+    });
+    const plan = graph.plans.save!;
+    const result = diffSnapshots(plan, snapshot, { revision: '1', entries: [{ key: 'note', value }] });
+    if (maxBytes === size) expect(result).toEqual({ kind: 'patch', revision: '1', changes });
+    else expect(result.kind).toBe('invalid');
+    const handler = createRouter(graph, { ...hooks, csrfToken: () => 'x', snapshot: () => snapshot });
+    expect((await handler(post(plan.url, body))).status).toBe(maxBytes === size ? 200 : 413);
+  }
 });
 
 test('the serialized patch must fit one UTF-8 form value, including JSON escaping', async () => {
