@@ -69,3 +69,16 @@ test('router fixtures verify cleanup, patch issues and transformed bindings with
  expect((await runScenario(patch,s,{rules})).status).toBe('passed');
  expect((await runScenario(patch,{...s,expect:{...s.expect,issues:[]}},{rules})).status).toBe('failed');
 });
+
+import {verify} from '../../src/v2/index.ts';
+test('bounded workers keep declaration order and versioned deterministic checks invalidate',async()=>{
+ const graph=await defineForm({...base,actions:{save:{...base.actions.save,binding:'input'}}});
+ const checks=['a','b','c'].map(id=>({id,source:'fixture',action:'save',kind:'scenario' as const}));
+ let release!:()=>void;
+ const first=new Promise<void>(done=>release=done);
+ const opts={concurrency:2,deterministic:{input:'v1'}};
+ const a=await verify(graph,checks,'env',async c=>{if(c.id==='a')await first;else release();return true;},undefined,opts);
+ expect(a.executed).toEqual(['a','b','c']);
+ expect((await verify(graph,checks,'env',async()=>false,a.checkpoint,opts)).reused).toEqual(a.executed);
+ expect((await verify(graph,checks,'env',async()=>false,a.checkpoint,{deterministic:{input:'v2'}})).failed).toEqual(a.executed);
+});

@@ -22,6 +22,7 @@ export async function inspectWorkspace(
   environment: string,
   previous: Readonly<Record<string, Checkpoint>> = {},
   bindings: FixtureBindings = {},
+  options:import('./verify.ts').VerifyOptions={},
 ) {
   keys(workspace, ['format', 'projects']);
   if (workspace.format !== 'typehtml-verify/6' || !Array.isArray(workspace.projects) || !workspace.projects.length)
@@ -84,7 +85,7 @@ export async function inspectWorkspace(
             throw new TypeError('unknown check');
         }
       },
-      previous[project.id],
+      previous[project.id],options,
     );
     checkpoints[project.id] = checkpoint;
     projects.push({ id: project.id, ...result });

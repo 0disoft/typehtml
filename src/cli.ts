@@ -20,7 +20,7 @@ Usage:
   typehtml generate --form <file> --out-dir <directory> [--root <directory>] [--with-fetch] [--check]
   typehtml generate --contract <file> --out-dir <directory> [--root <directory>] [--with-fetch] [--check]
   typehtml migrate v2 --from <file> [--typescript] (--check|--plan|--write|--verify) [--to <file>]
-  typehtml verify v2 --config <file> --environment <id> [--previous <file>] [--checkpoint <new-file>]
+  typehtml verify v2 --config <file> --environment <id> [--jobs <1..32>] [--previous <file>] [--checkpoint <new-file>]
   typehtml verify release --baseline <file> --candidate <file> [--evidence <file>] [--enforce]
   typehtml contract impact --from <file> --to <file> [--consumers <file>]
   typehtml generate v2 --contract <file> --to <file> [--check]

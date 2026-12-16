@@ -109,7 +109,7 @@ export async function run(args: string[]) {
       [process.version, process.versions.bun ?? 'node', process.platform, process.arch, option('environment')].join(
         '/',
       ),
-      previous as unknown as Record<string, import('./verify.ts').Checkpoint>,
+      previous as unknown as Record<string, import('./verify.ts').Checkpoint>,{}, {concurrency:args.includes('--jobs')?Number(option('jobs')):1},
     );
     if (args.includes('--checkpoint'))
       await writeFile(option('checkpoint'), JSON.stringify(report.checkpoints) + '\n', { flag: 'wx' });
