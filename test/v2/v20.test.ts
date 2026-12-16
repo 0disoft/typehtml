@@ -1,6 +1,41 @@
 import { test, expect } from 'bun:test';
 import { inspectWorkspace, type Workspace } from '../../src/v2/workspace.ts';
 import { base } from './core.test.ts';
+import { defineForm, hash, verify } from '../../src/v2/index.ts';
+
+test('request replay distinguishes null from omitted output even with an old passing checkpoint', async () => {
+  const definition = {
+    ...base,
+    actions: {
+      save: {
+        ...base.actions.save,
+        output: { type: 'object', properties: { qty: { type: 'integer' } }, required: [], additionalProperties: false },
+      },
+    },
+  } as const;
+  const graph = await defineForm(definition);
+  const omitted = {
+    id: 'omitted', action: 'save', kind: 'request' as const,
+    entries: [{ key: 'qty', value: '1' }], expect: { status: 200 },
+  };
+  const explicit = { ...omitted, id: 'nil', output: null };
+  const workspace: Workspace = {
+    format: 'typehtml-verify/6',
+    projects: [{ id: 'p', definition, checks: [explicit, omitted] }],
+  };
+  const old = await verify(graph, [
+    { id: explicit.id, action: 'save', kind: 'scenario', source: await hash(explicit) },
+  ], 'local', async () => true);
+  expect(old.checkpoint.passed.nil).toBeDefined();
+  for (const previous of [undefined, { p: old.checkpoint }]) {
+    const result = await inspectWorkspace(workspace, 'local', previous);
+    expect(result.passed).toBe(false);
+    expect(result.projects[0]?.statuses).toEqual({ nil: 'error', omitted: 'passed' });
+    expect(result.projects[0]?.diagnostics.nil?.actual).toBe(500);
+    expect(result.checkpoints.p?.passed.nil).toBeUndefined();
+  }
+});
+
 test('warm and cold replay agree despite unrelated bindings', async () => {
   const config = (extra: boolean): Workspace => ({
     format: 'typehtml-verify/6',

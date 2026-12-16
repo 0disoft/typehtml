@@ -48,7 +48,9 @@ export async function inspectWorkspace(
         source:
           f.kind === 'request' && missingBindings(graph, bindings, f.action).length
             ? ''
-            : await hash(f.kind === 'template' ? ['native-controls/2', f] : f),
+            : f.kind === 'request' && f.output === null
+              ? await hash(['explicit-null-output/1', f])
+              : await hash(f.kind === 'template' ? ['native-controls/2', f] : f),
         ...(f.kind === 'evidence' && { nodes: [f.node], local: true }),
       })),
     );

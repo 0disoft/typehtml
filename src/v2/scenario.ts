@@ -92,7 +92,7 @@ export async function runScenario(
         },
         execute: () => {
           executions++;
-          return s.output ?? {};
+          return s.output === undefined ? {} : s.output;
         },
         success: () => ({ location: '/success' }),
         onError: () => {
