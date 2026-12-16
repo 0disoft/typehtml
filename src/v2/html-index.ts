@@ -108,7 +108,8 @@ export async function renameField(
         const raw = text.slice(loc.startOffset, loc.endOffset);
         for (const p of Object.values(graph.plans)) {
           const url = next.plans[p.id]!.url;
-          if (p.url === url || !raw.includes(p.url)) continue;
+          const literal = raw.replace(/^[^=]+=\s*["']?/, '').replace(/["']$/, '');
+          if (p.url === url || literal !== p.url) continue;
           const start = loc.startCol - 1 + raw.indexOf(p.url);
           const line = loc.startLine - 1;
           file.push({

@@ -122,7 +122,7 @@ export async function runV2Editor(
     } else if (method === 'workspace/didChangeWatchedFiles') {
       try {
         const next = await readFile(path, 'utf8');
-        graph = await editorGraph(next);
+        if (next !== source) graph = await editorGraph(next);
         source = next;
       } catch {
         await send({
