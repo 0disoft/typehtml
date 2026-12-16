@@ -1,8 +1,9 @@
 import { applyPatch, parsePatch, type Change, type Snapshot } from './patch.ts';
+import { isValidRequestKey } from '../form/request-key.ts';
 import { decode, resolveField } from './decode.ts';
 import { encodeRowKey } from '../form/row-address.ts';
 import type { Fields, Plan } from './graph.ts';
-import type { FormEntry } from '../runtime/wire.ts';
+import { WireError, entrySizeFailure, type FormEntry } from '../runtime/wire.ts';
 
 class Group {
   values = new Map<string, string[]>();
@@ -67,6 +68,36 @@ function stableRows(left: Map<string, Group>, right: Map<string, Group>) {
 }
 /** Compare field values, repeated value order and collection order, ignoring unrelated HTML control order. */
 export function diffSnapshots(plan: Plan, base: Snapshot, edited: Snapshot) {
+  return analyze(plan, base, edited, {}, {});
+}
+export interface PatchTokens {
+  csrfToken?: string;
+  requestKey?: string;
+}
+interface Diagnostic {
+  reason?: string;
+  actual?: number;
+  limit?: number;
+  field?: string;
+  bytes?: number;
+  exact?: boolean;
+}
+export function inspectPatch(plan: Plan, base: Snapshot, edited: Snapshot, tokens: PatchTokens = {}) {
+  const report: Diagnostic = {};
+  const result = analyze(plan, base, edited, tokens, report);
+  if (result.kind === 'patch' || result.kind === 'unchanged') return { ...report, ...result, ok: true } as const;
+  return {
+    ...report,
+    ...result,
+    ok: false,
+    reason: report.reason ?? result.kind.toUpperCase().replaceAll('-', '_'),
+  } as const;
+}
+function analyze(plan: Plan, base: Snapshot, edited: Snapshot, tokens: PatchTokens, report: Diagnostic) {
+  function fail(reason: string, actual?: number, limit?: number, field?: string) {
+    Object.assign(report, { reason, actual, limit, field });
+    return { kind: 'invalid' } as const;
+  }
   if (!plan.action.patch || plan.multipart) return { kind: 'unsupported' } as const;
   if (!base.revision || base.revision !== edited.revision) return { kind: 'stale' } as const;
   const changes: Change[] = [];
@@ -86,8 +117,10 @@ export function diffSnapshots(plan: Plan, base: Snapshot, edited: Snapshot) {
         const values = b.values.get(key);
         const previous = a.values.get(key);
         if (!same(previous, values))
-          append(values ? { op: 'set', name, values } : { op: 'unset', name },
-            (values?.length ?? 0) - (previous?.length ?? 0));
+          append(
+            values ? { op: 'set', name, values } : { op: 'unset', name },
+            (values?.length ?? 0) - (previous?.length ?? 0),
+          );
         continue;
       }
       const left = a.rows.get(key) ?? new Map<string, Group>(),
@@ -117,10 +150,13 @@ export function diffSnapshots(plan: Plan, base: Snapshot, edited: Snapshot) {
     flatten(plan.fields, a);
     const target = flatten(plan.fields, b);
     visit(plan.fields, a, b, '');
-    if (changes.length > 256) return { kind: 'too-many-changes', count: changes.length } as const;
+    if (changes.length > 256) {
+      Object.assign(report, { actual: changes.length, limit: 256 });
+      return { kind: 'too-many-changes', count: changes.length } as const;
+    }
     if (!changes.length) return { kind: 'unchanged' } as const;
     // applyPatch enforces the limit after each operation. Keep insert anchors in their original order.
-    if (size > plan.limits.maxEntries) return { kind: 'invalid' } as const;
+    if (size > plan.limits.maxEntries) return fail('TOO_MANY_ENTRIES', size, plan.limits.maxEntries);
     if (overflow) changes.sort((a, b) => Number(shrinking.has(b)) - Number(shrinking.has(a)));
     const patch = JSON.stringify(changes);
     const entries = applyPatch(plan, base, base.revision, parsePatch(patch));
@@ -128,20 +164,33 @@ export function diffSnapshots(plan: Plan, base: Snapshot, edited: Snapshot) {
     decode(plan, entries);
     if (!same(flatten(plan.fields, tree(plan, { entries, revision: base.revision })), target))
       return { kind: 'unsupported' } as const;
-    // Host tokens are unknown here. Count only their minimum encoded lengths.
-    if (base.revision.includes('\0') || !base.revision.isWellFormed()) return { kind: 'invalid' } as const;
-    const minimumBody = new URLSearchParams({ _bc_csrf: 'x', _bc_revision: base.revision, _bc_patch: patch });
-    if (plan.action.requestKey) minimumBody.append('_bc_request', 'x'.repeat(16));
-    if (minimumBody.size > plan.limits.maxEntries) return { kind: 'invalid' } as const;
-    const encoder = new TextEncoder();
-    for (const [key, value] of minimumBody) {
-      if (encoder.encode(key).length > plan.limits.maxKeyBytes || encoder.encode(value).length > plan.limits.maxValueBytes)
-        return { kind: 'invalid' } as const;
+    if (base.revision.includes('\0') || !base.revision.isWellFormed()) return fail('INVALID_REVISION');
+    const csrf = tokens.csrfToken ?? 'x';
+    if (!csrf || csrf.includes('\0') || !csrf.isWellFormed()) return fail('INVALID_CSRF');
+    const body = new URLSearchParams({ _bc_csrf: csrf, _bc_revision: base.revision, _bc_patch: patch });
+    if (plan.action.requestKey) {
+      const key = tokens.requestKey ?? 'x'.repeat(16);
+      if (!isValidRequestKey(key)) return fail('INVALID_REQUEST_KEY');
+      body.append('_bc_request', key);
     }
-    if (minimumBody.toString().length > plan.limits.maxBytes) return { kind: 'invalid' } as const;
+    report.exact = tokens.csrfToken !== undefined && (!plan.action.requestKey || tokens.requestKey !== undefined);
+    report.bytes = body.toString().length;
+    const limits = plan.limits;
+    if (body.size > limits.maxEntries) return fail('TOO_MANY_ENTRIES', body.size, limits.maxEntries);
+    const encoder = new TextEncoder();
+    for (const [key, value] of body) {
+      const k = encoder.encode(key).length,
+        n = encoder.encode(value).length;
+      const reason = entrySizeFailure(k, n, limits);
+      if (reason)
+        return reason === 'KEY_TOO_LARGE'
+          ? fail(reason, k, limits.maxKeyBytes, key)
+          : fail(reason, n, limits.maxValueBytes, key);
+    }
+    if (report.bytes > limits.maxBytes) return fail('BODY_TOO_LARGE', report.bytes, limits.maxBytes);
     return { kind: 'patch', revision: base.revision, changes } as const;
-  } catch {
-    return { kind: 'invalid' } as const;
+  } catch (error) {
+    return fail(error instanceof WireError ? error.code : 'INVALID_PATCH');
   }
 }
 

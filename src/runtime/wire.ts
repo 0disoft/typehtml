@@ -16,6 +16,11 @@ export class WireError extends Error {
   }
 }
 
+export function entrySizeFailure(keyBytes:number,valueBytes:number,limits:FormReadLimits){
+ if(keyBytes>limits.maxKeyBytes)return 'KEY_TOO_LARGE';
+ if(valueBytes>limits.maxValueBytes)return 'VALUE_TOO_LARGE';
+}
+
 export interface FormEntry {
   readonly key: string;
   readonly value: string;
@@ -302,12 +307,8 @@ export async function readUrlEncodedEntries(
       if (deniedKeys.has(key) || (!businessKey.test(key) && !protocolKey.test(key) && !declared.has(key) && dynamic === undefined)) {
         throw recordRejectedField(new WireError(400, 'INVALID_KEY'), key);
       }
-      if (keyBytes > options.maxKeyBytes) {
-        throw new WireError(413, 'KEY_TOO_LARGE');
-      }
-      if (valueBytes > options.maxValueBytes) {
-        throw new WireError(413, 'VALUE_TOO_LARGE');
-      }
+      const failure = entrySizeFailure(keyBytes, valueBytes, options);
+      if (failure) throw new WireError(413, failure);
       if (seen.has(key) && !repeatable.has(key) && dynamic !== 'repeated') throw new WireError(400, 'DUPLICATE_KEY');
       seen.add(key);
       entries.push(Object.freeze({ key, value }));
