@@ -551,6 +551,32 @@ test('independent local edits preserve server insertion order in each nested col
   }
 });
 
+test('concurrent inserts under the same new row key keep one complete local row for review', async () => {
+  const plan = (await defineForm({
+    ...base,
+    fields: {
+      orders: {
+        type: 'collection', key: 'id', maxItems: 1,
+        fields: { id, lines: { type: 'collection', key: 'id', maxItems: 1, fields: { id } } },
+      },
+    },
+  })).plans.save!;
+  const order = rowProps(plan.fields, [], 'orders', 'A');
+  const state = (value: string, revision: string) => ({
+    revision,
+    entries: [
+      { key: order.identity.name, value: 'A' },
+      { key: rowProps(order.fields, order.address, 'lines', value).identity.name, value },
+    ],
+  });
+  const saved = { revision: '1', entries: [] };
+  const local = state('X', '1');
+  const result = mergeEdits(saved, local, state('Y', '2'));
+  expect(result).toEqual({ revision: '2', entries: local.entries, conflicts: ['orders{QQ}'] });
+  expect(decode(plan, result.entries).issues).toEqual([]);
+  expect(mergeEdits(saved, local, state('X', '2'))).toEqual({ ...state('X', '2'), conflicts: [] });
+});
+
 test('a nested reorder conflicts with deleting its parent on either side', async () => {
   const plan = (await defineForm({ ...base, fields: nested })).plans.save!;
   const order = rowProps(plan.fields, [], 'orders', 'A');

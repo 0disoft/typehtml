@@ -128,9 +128,15 @@ export function mergeEdits(submitted: Snapshot, current: Snapshot, server: Snaps
     localRows = rows(b),
     serverRows = rows(c);
   const preserved = new Set<string>();
+  const inserted = new Set<string>();
   for (const name of new Set([...a.keys(), ...b.keys(), ...c.keys()])) {
     for (const prefix of prefixes(name)) {
-      if (!originalRows.has(prefix) || localRows.has(prefix) === serverRows.has(prefix)) continue;
+      if (!originalRows.has(prefix)) {
+        // Independently created rows have no shared field baseline.
+        if (localRows.has(prefix) && serverRows.has(prefix) && !same(b.get(name), c.get(name))) inserted.add(prefix);
+        break;
+      }
+      if (localRows.has(prefix) === serverRows.has(prefix)) continue;
       const survivor = localRows.has(prefix) ? b : c;
       if (!same(a.get(name), survivor.get(name))) preserved.add(prefix);
     }
@@ -155,9 +161,14 @@ export function mergeEdits(submitted: Snapshot, current: Snapshot, server: Snaps
       if (!same(order, survivor.get(name))) preserved.add(prefix);
     }
   }
+  for (const prefix of inserted) conflicts.push(prefix.slice(0, -1));
   for (const prefix of preserved) conflicts.push(prefix.slice(0, -1));
   const order = same([...a.keys()], [...b.keys()]) ? [...c.keys(), ...b.keys()] : [...b.keys(), ...c.keys()];
   for (const key of new Set(order)) {
+    if (inserted.size && prefixes(key).some((prefix) => inserted.has(prefix))) {
+      for (const value of b.get(key) ?? []) entries.push({ key, value });
+      continue;
+    }
     const edited =
       !same(a.get(key), b.get(key)) || (preserved.size > 0 && prefixes(key).some((prefix) => preserved.has(prefix)));
     if (edited && !same(a.get(key), c.get(key)) && !same(b.get(key), c.get(key))) conflicts.push(key);
