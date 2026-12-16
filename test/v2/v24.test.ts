@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { mergeEdits, decode, defineForm, diffSnapshots, reconcileSnapshots, applyPatch, rowProps } from '../../src/public.ts';
+import { runScenario, mergeEdits, decode, defineForm, diffSnapshots, reconcileSnapshots, applyPatch, rowProps } from '../../src/public.ts';
 import { base } from './core.test.ts';
 export const rowsPlan = async () =>
   (
@@ -138,6 +138,31 @@ test('field replacement at the entry limit releases capacity before adding entri
   expect(diffSnapshots(plan, state('bce'), state('abc'))).toMatchObject({
     changes: [{ op: 'set', name: 'a', values: ['a'] }, { op: 'unset', name: 'e' }],
   });
+});
+
+test('the serialized patch must fit one UTF-8 form value, including JSON escaping', async () => {
+  const graph = await defineForm({
+    ...base,
+    fields: { note: { type: 'string' } },
+    actions: { save: { ...base.actions.save, patch: true, limits: { maxValueBytes: 80 } } },
+  });
+  const plan = graph.plans.save!;
+  const snapshot = { revision: '1', entries: [] };
+  const changes = (value: string) => [{ op: 'set', name: 'note', values: [value] }] as const;
+  const bytes = (value: string) => new TextEncoder().encode(JSON.stringify(changes(value))).length;
+  const prefix = '한"';
+  const exact = prefix + 'x'.repeat(plan.limits.maxValueBytes - bytes(prefix));
+  for (const value of [exact, exact + 'x']) {
+    const edited = { revision: '1', entries: [{ key: 'note', value }] };
+    const fits = value === exact;
+    const result = diffSnapshots(plan, snapshot, edited);
+    expect(result.kind).toBe(fits ? 'patch' : 'invalid');
+    const report = await runScenario(graph, {
+      action: 'save', snapshot, revision: '1', changes: changes(value),
+      expect: { status: fits ? 200 : 413, executions: fits ? 1 : 0 },
+    });
+    expect(report.status).toBe('passed');
+  }
 });
 
 test('empty values, missing fields and oversized batches remain distinct', async () => {

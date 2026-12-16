@@ -125,6 +125,9 @@ export function diffSnapshots(plan: Plan, base: Snapshot, edited: Snapshot) {
     const entries = applyPatch(plan, base, base.revision, changes);
     if (!same(flatten(plan.fields, tree(plan, { entries, revision: base.revision })), target))
       return { kind: 'unsupported' } as const;
+    // The transport reads the entire JSON array as one _bc_patch field.
+    if (new TextEncoder().encode(JSON.stringify(changes)).length > plan.limits.maxValueBytes)
+      return { kind: 'invalid' } as const;
     return { kind: 'patch', revision: base.revision, changes } as const;
   } catch {
     return { kind: 'invalid' } as const;
