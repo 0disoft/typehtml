@@ -501,6 +501,30 @@ test('Standard Schema string indices locate the submitted nested row without coe
   for (const key of ['', '01', ' 1', '+1', '1.0', '1e0', '-1', '2'])
     expect(issueAddress(nested, input, ['orders', key])).toEqual([]);
 });
+test('removing an interleaved leading field on the server preserves the chosen row order', async () => {
+  const graph = await defineForm({
+    ...base,
+    fields: {
+      note: { type: 'string' },
+      items: { type: 'collection', key: 'id', maxItems: 3, fields: { id, qty: { type: 'integer' } } },
+    },
+  });
+  const a = { key: 'items{QQ}.id', value: 'A' };
+  const b = { key: 'items{Qg}.id', value: 'B' };
+  const qty = { key: 'items{QQ}.qty', value: '2' };
+  const local = { revision: '1', entries: [qty, b, a, { key: 'note', value: 'edited' }] };
+  for (const reordered of [false, true]) {
+    const saved = { revision: '1', entries: reordered ? [b, qty, a] : [qty, b, a] };
+    const remote = { revision: '2', entries: reordered ? [b, a] : [a, b] };
+    const result = mergeEdits(saved, local, remote);
+    expect(result.conflicts).toEqual([]);
+    expect(decode(graph.plans.save!, result.entries)).toEqual({
+      issues: [],
+      value: { items: [{ id: 'A' }, { id: 'B' }], note: 'edited' },
+    });
+  }
+});
+
 test('independent local edits preserve server insertion order in each nested collection', async () => {
   const graph = await defineForm({ ...base, fields: { ...nested, note: { type: 'string' } } });
   const plan = graph.plans.save!;

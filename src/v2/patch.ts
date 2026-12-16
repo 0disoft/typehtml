@@ -159,7 +159,9 @@ export function mergeEdits(submitted: Snapshot, current: Snapshot, server: Snaps
     const local = byCollection(localRows);
     const changed = new Map<string, string[]>();
     for (const [name, rows] of byCollection(serverRows)) {
-      if (same(original.get(name), local.get(name)) && !same(local.get(name), rows)) changed.set(name, rows);
+      const edited = local.get(name);
+      const target = same(original.get(name), edited) ? rows : edited;
+      if (target) changed.set(name, target);
     }
     const slots = new Map<string, number[]>();
     entries.forEach(({ key }, index) => {
@@ -180,7 +182,8 @@ export function mergeEdits(submitted: Snapshot, current: Snapshot, server: Snaps
         members.get(row)!.push(entry);
       }
       const target = changed.get(name)!;
-      if (members.size !== target.length || !target.every((row) => members.has(row))) continue;
+      if (members.size !== target.length || same([...members.keys()], target) || !target.every((row) => members.has(row)))
+        continue;
       let i = 0;
       for (const row of target) {
         for (const entry of members.get(row)!) entries[positions[i++]!] = entry;
