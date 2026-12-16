@@ -161,6 +161,24 @@ test('patch preview rejects incomplete surrogate pairs just like the router JSON
   }
 });
 
+test('patch revisions must survive URL encoding and wire decoding unchanged', async () => {
+  const graph = await defineForm({
+    ...base,
+    actions: { save: { ...base.actions.save, patch: true } },
+  });
+  for (const [revision, status] of [['a\0b', 400], ['\ud800', 409], ['😀', 200], ['\ufffd', 200]] as const) {
+    const snapshot = { revision, entries: [] };
+    const edited = { revision, entries: [{ key: 'qty', value: '2' }] };
+    expect(diffSnapshots(graph.plans.save!, snapshot, edited).kind).toBe(status === 200 ? 'patch' : 'invalid');
+    const report = await runScenario(graph, {
+      action: 'save', revision, snapshot,
+      changes: [{ op: 'set', name: 'qty', values: ['2'] }],
+      expect: { status, executions: status === 200 ? 1 : 0 },
+    });
+    expect(report.status).toBe('passed');
+  }
+});
+
 test('mandatory patch entries fit the router entry count and UTF-8 key and value limits', async () => {
   for (const [requestKey, maxEntries, maxKeyBytes, revision, status] of [
     [false, 3, 12, '한'.repeat(20), 200],

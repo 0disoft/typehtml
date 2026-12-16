@@ -127,6 +127,7 @@ export function diffSnapshots(plan: Plan, base: Snapshot, edited: Snapshot) {
     if (!same(flatten(plan.fields, tree(plan, { entries, revision: base.revision })), target))
       return { kind: 'unsupported' } as const;
     // Host tokens are unknown here. Count only their minimum encoded lengths.
+    if (base.revision.includes('\0') || !base.revision.isWellFormed()) return { kind: 'invalid' } as const;
     const minimumBody = new URLSearchParams({ _bc_csrf: 'x', _bc_revision: base.revision, _bc_patch: patch });
     if (plan.action.requestKey) minimumBody.append('_bc_request', 'x'.repeat(16));
     if (minimumBody.size > plan.limits.maxEntries) return { kind: 'invalid' } as const;
