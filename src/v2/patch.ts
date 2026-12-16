@@ -135,6 +135,26 @@ export function mergeEdits(submitted: Snapshot, current: Snapshot, server: Snaps
       if (!same(a.get(name), survivor.get(name))) preserved.add(prefix);
     }
   }
+  const byCollection = (rows: Set<string>) => {
+    const groups = new Map<string, string[]>();
+    for (const row of rows) {
+      const name = row.slice(0, row.lastIndexOf('{'));
+      if (!groups.has(name)) groups.set(name, []);
+      groups.get(name)!.push(row);
+    }
+    return groups;
+  };
+  const original = byCollection(originalRows);
+  const local = byCollection(localRows);
+  const remote = byCollection(serverRows);
+  // A reorder inside a deleted parent changes no individual field values.
+  for (const [name, order] of original) {
+    for (const prefix of prefixes(name)) {
+      if (localRows.has(prefix) === serverRows.has(prefix)) continue;
+      const survivor = localRows.has(prefix) ? local : remote;
+      if (!same(order, survivor.get(name))) preserved.add(prefix);
+    }
+  }
   for (const prefix of preserved) conflicts.push(prefix.slice(0, -1));
   const order = same([...a.keys()], [...b.keys()]) ? [...c.keys(), ...b.keys()] : [...b.keys(), ...c.keys()];
   for (const key of new Set(order)) {
@@ -145,19 +165,8 @@ export function mergeEdits(submitted: Snapshot, current: Snapshot, server: Snaps
   }
   // Compare the order of shared rows separately from insertions and deletions.
   if (!same([...a.keys()], [...b.keys()])) {
-    const byCollection = (rows: Set<string>) => {
-      const groups = new Map<string, string[]>();
-      for (const row of rows) {
-        const name = row.slice(0, row.lastIndexOf('{'));
-        if (!groups.has(name)) groups.set(name, []);
-        groups.get(name)!.push(row);
-      }
-      return groups;
-    };
-    const original = byCollection(originalRows);
-    const local = byCollection(localRows);
     const changed = new Map<string, string[]>();
-    for (const [name, rows] of byCollection(serverRows)) {
+    for (const [name, rows] of remote) {
       const edited = local.get(name) ?? [];
       const prior = (original.get(name) ?? []).filter((row) => localRows.has(row) && serverRows.has(row));
       const useServer = same(prior, edited.filter((row) => serverRows.has(row)));

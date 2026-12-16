@@ -551,6 +551,30 @@ test('independent local edits preserve server insertion order in each nested col
   }
 });
 
+test('a nested reorder conflicts with deleting its parent on either side', async () => {
+  const plan = (await defineForm({ ...base, fields: nested })).plans.save!;
+  const order = rowProps(plan.fields, [], 'orders', 'A');
+  const state = (ids: string, revision = '1') => ({
+    revision,
+    entries: ids ? [
+      { key: order.identity.name, value: 'A' },
+      ...[...ids].flatMap((value) => {
+        const line = rowProps(order.fields, order.address, 'lines', value);
+        return [{ key: line.identity.name, value }, { key: line.name('qty'), value: '1' }];
+      }),
+    ] : [],
+  });
+  const saved = state('XY');
+  for (const [left, right] of [['YX', ''], ['', 'YX']] as const) {
+    const local = state(left);
+    const result = mergeEdits(saved, local, state(right, '2'));
+    expect(result.conflicts).toContain('orders{QQ}');
+    expect(result.entries).toEqual(local.entries);
+  }
+  expect(mergeEdits(saved, saved, state('', '2'))).toEqual({ revision: '2', entries: [], conflicts: [] });
+  expect(mergeEdits(saved, state(''), state('XY', '2')).conflicts).toEqual([]);
+});
+
 test('deleting a row locally cannot leave newly added server fields without their key', async () => {
   const graph = await defineForm({
     ...base,
