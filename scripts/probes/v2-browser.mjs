@@ -8,6 +8,7 @@ const graph = await defineForm({
   format: 'typehtml-form/3',
   id: 'g',
   fields: {
+    quantity: { type: 'integer', minimum: 1 },
     items: {
       type: 'collection',
       key: 'id',
@@ -92,6 +93,23 @@ for (const engine of [chromium, firefox, webkit]) {
       window.ctrl.cancel();
     });
     await p.waitForFunction(() => window.ctrl.getSnapshot().status === 'cancelled');
+    await p.evaluate(() => {
+      window.invalid = -1;
+      const button = document.querySelector('button');
+      button.name = 'quantity';
+      button.value = '0';
+    });
+    await p.click('button');
+    await p.waitForFunction(() => window.invalid === 1);
+    assert.equal(await p.locator('button').getAttribute('aria-invalid'), 'true');
+    await p.evaluate(() => {
+      window.invalid = -1;
+      const button = document.querySelector('button');
+      button.form.requestSubmit(button);
+      button.value = '1';
+    });
+    await p.waitForFunction(() => window.invalid === 0);
+    assert.equal(await p.locator('button').getAttribute('aria-invalid'), null);
     await p.click('button');
     await p.waitForFunction(() => window.ok);
     await p.evaluate(() => window.ctrl.dispose());

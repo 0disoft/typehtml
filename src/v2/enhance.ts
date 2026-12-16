@@ -117,7 +117,11 @@ export function enhanceForm(form: HTMLFormElement, options: Enhancement) {
           else location.assign(result.location);
           return;
         }
-        const current = new FormData(form);
+        const stillSubmitter =
+          (button instanceof HTMLButtonElement || button instanceof HTMLInputElement) &&
+          button.type === 'submit' &&
+          button.form === form;
+        const current = new FormData(form, stillSubmitter ? button : null);
         const issues = feedback(data, current, result.issues);
         const invalid = new Set(issues.map((i) => controlName(i.address)).filter((name) => name && names.has(name)));
         for (const el of controls())
