@@ -89,12 +89,14 @@ export async function verify(
   for (const worker of workers) if (worker.status === 'rejected') throw worker.reason;
   const passed: Record<string, string> = Object.create(null),
     statuses: Record<string, Verdict> = Object.create(null);
+  const cache: Record<string, string> = Object.create(null);
   const executed: string[] = [],
     failed: string[] = [],
     reused: string[] = [];
   for (const result of results) {
     const { id, key, status } = result;
     statuses[id] = status;
+    cache[id] = result.reused ? 'hit' : !key ? 'not cacheable' : prior?.passed?.[id] ? 'dependencies changed' : 'cold';
     (result.reused ? reused : executed).push(id);
     if (status !== 'passed') failed.push(id);
     else if (key) passed[id] = key;
@@ -102,6 +104,7 @@ export async function verify(
   return {
     executed,
     statuses,
+    cache,
     reused,
     failed,
     checkpoint: { format: 'typehtml-verify-checkpoint/2', passed } satisfies Checkpoint,

@@ -5,7 +5,7 @@ import { decode } from './decode.ts';
 import type { FormEntry } from '../runtime/wire.ts';
 import { validateOutputObject } from '../runtime/output.ts';
 
-import { runScenario, type Scenario, type FixtureBindings } from './scenario.ts';
+import { missingBindings, runScenario, type Scenario, type FixtureBindings } from './scenario.ts';
 export type Fixture = { id: string; action: string } & (
   | ({ kind: 'request' } & Scenario)
   | { kind: 'template'; html: string }
@@ -36,12 +36,16 @@ export async function inspectWorkspace(
       throw new TypeError('invalid workspace project');
     const graph = await compile(project.definition);
     const fixtures = new Map(project.checks.map((f) => [f.id, f]));
+    const diagnostics: Record<
+      string,
+      { action: string; expected: number; actual?: number; reason?: string; missing: string[] }
+    > = Object.create(null);
     const checks = await Promise.all(
       project.checks.map(async (f) => ({
         id: f.id,
         action: f.action,
         kind: f.kind === 'request' ? ('scenario' as const) : f.kind,
-        source: await hash(f),
+        source: f.kind === 'request' && missingBindings(graph, bindings, f.action).length ? '' : await hash(f),
         ...(f.kind === 'evidence' && { nodes: [f.node], local: true }),
       })),
     );
@@ -53,8 +57,18 @@ export async function inspectWorkspace(
         const fixture = fixtures.get(check.id)!;
         const plan = graph.plans[fixture.action]!;
         switch (fixture.kind) {
-          case 'request':
-            return (await runScenario(graph, fixture, bindings)).status;
+          case 'request': {
+            const r = await runScenario(graph, fixture, bindings);
+            if (r.status !== 'passed')
+              diagnostics[check.id] = {
+                action: fixture.action,
+                expected: fixture.expect.status,
+                actual: r.actual?.status,
+                reason: r.status === 'error' ? 'runtime error' : r.reason,
+                missing: missingBindings(graph, bindings, fixture.action),
+              };
+            return r.status;
+          }
           case 'template': {
             const report = await inspectHtml(graph, fixture.html);
             return !report.problems.length && report.actions.includes(plan.digest) && report.actions.length === 1;
@@ -90,7 +104,7 @@ export async function inspectWorkspace(
       options,
     );
     checkpoints[project.id] = checkpoint;
-    projects.push({ id: project.id, ...result });
+    projects.push({ id: project.id, ...result, diagnostics, missingBindings: missingBindings(graph, bindings) });
   }
   return {
     projects,

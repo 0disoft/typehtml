@@ -1,5 +1,7 @@
 # Changelog
 
+## 2.20.0 — Scope replay readiness and explain cache decisions
+
 ## 2.19.0 — v2 application and rollout tooling
 
 - 2.10–2.12 add the native v2 starter, indexed patch processing and typed per-action handlers.

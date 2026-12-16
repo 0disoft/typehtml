@@ -25,6 +25,18 @@ export interface Scenario {
 }
 export type FixtureBindings = Pick<Hooks<{ id: string }>, 'rules' | 'validators'>;
 export type Verdict = 'passed' | 'failed' | 'incomplete' | 'unsupported' | 'error';
+export function missingBindings(graph: Graph, bindings: FixtureBindings = {}, action?: string) {
+  const missing = new Set<string>();
+  for (const plan of Object.values(graph.plans)) {
+    if (action !== undefined && plan.id !== action) continue;
+    const key = plan.action.binding;
+    if (key && !bindings.validators?.[key]?.['~standard']?.validate) missing.add('validator:' + key);
+    for (const name of Object.keys(plan.action.rules ?? {}))
+      if (!Object.hasOwn(bindings.rules ?? {}, name) || typeof bindings.rules?.[name] !== 'function')
+        missing.add('rule:' + name);
+  }
+  return [...missing];
+}
 export async function runScenario(
   graph: Graph,
   s: Scenario,
@@ -35,60 +47,59 @@ export async function runScenario(
     return { status: 'incomplete', reason: 'missing plan or expected status' };
   if (s.files?.length && !plan.multipart) return { status: 'unsupported', reason: 'not a multipart action' };
   if (plan.action.patch && !s.snapshot) return { status: 'incomplete', reason: 'missing snapshot' };
-  const missing = Object.values(graph.plans).some(
-    (p) =>
-      (p.action.binding && !bindings.validators?.[p.action.binding]) ||
-      Object.keys(p.action.rules ?? {}).some((k) => !bindings.rules?.[k]),
-  );
-  if (missing) return { status: 'incomplete', reason: 'missing runtime bindings' };
+  if (missingBindings(graph, bindings, s.action).length)
+    return { status: 'incomplete', reason: 'missing runtime bindings' };
   let opened = 0,
     disposed = 0,
     executions = 0,
     errored = false;
   const origin = 'https://fixture.invalid';
   try {
-    const handler = createRouter(graph, {
-      allowedOrigins: [origin],
-      csrfToken: () => 'fixture',
-      authenticate: () => ({ id: 'fixture' }),
-      authorize: () => true,
-      previous: () => s.previous ?? null,
-      snapshot: () => s.snapshot!,
-      rules: bindings.rules,
-      validators: bindings.validators,
-      receipts: {
-        store: new InMemoryIdempotencyStore(),
-        principalScope: () => 'fixture',
-        identify: () => s.entries ?? [],
-      },
-      uploadStore: {
-        async open(meta) {
-          opened++;
-          const chunks: Uint8Array<ArrayBuffer>[] = [];
-          return {
-            async write(bytes) {
-              chunks.push(bytes.slice());
-            },
-            async finish() {
-              const blob = new Blob(chunks);
-              return { ...meta, kind: 'typehtml-upload/1' as const, size: blob.size, stream: () => blob.stream() };
-            },
-            async dispose() {
-              chunks.length = 0;
-              disposed++;
-            },
-          };
+    const handler = createRouter(
+      { ...graph, plans: { [plan.id]: plan } },
+      {
+        allowedOrigins: [origin],
+        csrfToken: () => 'fixture',
+        authenticate: () => ({ id: 'fixture' }),
+        authorize: () => true,
+        previous: () => s.previous ?? null,
+        snapshot: () => s.snapshot!,
+        rules: bindings.rules,
+        validators: bindings.validators,
+        receipts: {
+          store: new InMemoryIdempotencyStore(),
+          principalScope: () => 'fixture',
+          identify: () => s.entries ?? [],
+        },
+        uploadStore: {
+          async open(meta) {
+            opened++;
+            const chunks: Uint8Array<ArrayBuffer>[] = [];
+            return {
+              async write(bytes) {
+                chunks.push(bytes.slice());
+              },
+              async finish() {
+                const blob = new Blob(chunks);
+                return { ...meta, kind: 'typehtml-upload/1' as const, size: blob.size, stream: () => blob.stream() };
+              },
+              async dispose() {
+                chunks.length = 0;
+                disposed++;
+              },
+            };
+          },
+        },
+        execute: () => {
+          executions++;
+          return s.output ?? {};
+        },
+        success: () => ({ location: '/success' }),
+        onError: () => {
+          errored = true;
         },
       },
-      execute: () => {
-        executions++;
-        return s.output ?? {};
-      },
-      success: () => ({ location: '/success' }),
-      onError: () => {
-        errored = true;
-      },
-    });
+    );
     const body = plan.multipart ? new FormData() : new URLSearchParams();
     body.append('_bc_csrf', 'fixture');
     if (plan.action.requestKey) body.append('_bc_request', 'fixture-request-key');
