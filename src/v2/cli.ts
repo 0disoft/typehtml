@@ -72,6 +72,17 @@ export async function run(args: string[]) {
     if (i < 0 || !args[i + 1] || args[i + 1]!.startsWith('--')) throw new Error('expected --' + key);
     return args[i + 1]!;
   };
+  if (args[0] === 'manifest') {
+    const { buildManifest, compareManifest } = await import('./manifest.ts');
+    const manifest = buildManifest(await graphAt(option('contract')), option('build'));
+    if (args.includes('--inventory')) {
+      const report = compareManifest(manifest, await load(option('inventory')));
+      if (!report.matches && args.includes('--enforce')) process.exitCode = 2;
+      return report;
+    }
+    if (args.includes('--to')) await writeFile(option('to'), JSON.stringify(manifest, null, 2) + '\n', { flag: 'wx' });
+    return manifest;
+  }
   if (args[0] === 'receipts') {
     const { inspectReceipts } = await import('./inspection.ts');
     const graph = await graphAt(option('contract'));
@@ -140,13 +151,23 @@ export async function run(args: string[]) {
     const journal = args.includes('--journal');
     if ((args.includes('--resume') || args.includes('--journal-input')) && !journal)
       throw new TypeError('journal required');
-    const readJournal = async (path: string) =>
-      (await readFile(path, 'utf8'))
-        .split(/\r?\n/)
-        .filter(Boolean)
-        .map(
-          (line) => decodeStrictJson(line, { integerOnly: true }) as unknown as import('./evidence.ts').EvidenceRecord,
-        );
+    const readJournal = async (path: string) => {
+      const { createReadStream } = await import('node:fs');
+      const { createInterface } = await import('node:readline');
+      const { compactEvidence } = await import('./evidence.ts');
+      async function* rows() {
+        const file = createReadStream(path, { encoding: 'utf8' });
+        try {
+          for await (const line of createInterface({ input: file, crlfDelay: Infinity })) {
+            if (line)
+              yield decodeStrictJson(line, { integerOnly: true }) as unknown as import('./evidence.ts').EvidenceRecord;
+          }
+        } finally {
+          file.destroy();
+        }
+      }
+      return compactEvidence(rows(), { fixtureDigest: option('fixture-digest'), ttlMs: Number(option('ttl-ms')) });
+    };
     if (args.includes('--matrix')) {
       if (
         args.includes('--probe') ||
@@ -196,6 +217,8 @@ export async function run(args: string[]) {
           const records = await collectEvidence(baseline, candidate, deployment, adapter.fixture, {
             ...opts,
             prior,
+            concurrency: args.includes('--jobs') ? Number(option('jobs')) : 1,
+            isolated: args.includes('--isolated'),
             save: async (record) => {
               await file.writeFile(JSON.stringify(record) + '\n');
               await file.sync();

@@ -1,5 +1,7 @@
 # Changelog
 
+## 2.38.0 — Stream journal aggregation and verify manifests with isolated probe batches
+
 ## 2.37.0 — Support async atomic receipts and PostgreSQL transaction callbacks
 
 ## 2.36.0 — Index workspace HTML and preview scoped LSP field renames

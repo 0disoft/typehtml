@@ -16,7 +16,8 @@ Usage:
   typehtml verify --workspace <file> [--format json|text]
   typehtml verify --workspace <file> --incremental <checkpoint> --environment <key> [--format json|text]
   typehtml verify --explain (--config <file> | --workspace <file>) [--format json|text]
-  typehtml lsp --config <file>
+  typehtml lsp --config <file> [--html-root <directory>]
+  typehtml manifest v2 --contract <file> --build <id> [--to <file> | --inventory <file> --enforce]
   typehtml generate --form <file> --out-dir <directory> [--root <directory>] [--with-fetch] [--check]
   typehtml generate --contract <file> --out-dir <directory> [--root <directory>] [--with-fetch] [--check]
   typehtml migrate v2 --from <file> [--typescript] (--check|--plan|--write|--verify) [--to <file>]
@@ -54,7 +55,7 @@ async function main(): Promise<void> {
     process.stdout.write(`${VERSION}\n`);
     return;
   }
-  if ((args[0]==='receipts' && args[1]==='inspect') || (['generate','migrate','doctor','verify'].includes(args[0]!) && args[1]==='v2') || (args[0]==='contract' && args[1]==='impact') || (args[0]==='verify' && args[1]==='release')) {
+  if ((args[0]==='receipts' && args[1]==='inspect') || (['manifest','generate','migrate','doctor','verify'].includes(args[0]!) && args[1]==='v2') || (args[0]==='contract' && args[1]==='impact') || (args[0]==='verify' && args[1]==='release')) {
     try { const result=await (await import('./v2/cli.ts')).run(args); console.log(typeof result==='string'?result:JSON.stringify(result,null,2)); }
     catch(error) { console.error(String(error)); process.exitCode=2; }
     return;

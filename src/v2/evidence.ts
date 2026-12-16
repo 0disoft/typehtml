@@ -56,10 +56,10 @@ function preferAtSameTime(candidate: EvidenceRecord, saved: EvidenceRecord, now:
   const difference = rank(candidate) - rank(saved);
   return difference > 0 || (difference === 0 && candidate.expires > saved.expires);
 }
-function current(records: readonly EvidenceRecord[], opts: EvidencePolicy) {
+function accumulator(opts: EvidencePolicy) {
   const now = time(opts);
   const latest = new Map<string, EvidenceRecord>();
-  for (const r of records) {
+  function add(r: EvidenceRecord) {
     if (
       r.format !== 'typehtml-evidence/1' ||
       !['pass', 'fail', 'incomplete'].includes(r.status) ||
@@ -74,15 +74,30 @@ function current(records: readonly EvidenceRecord[], opts: EvidencePolicy) {
       (r.receipts !== undefined && !['verified', 'conflict'].includes(r.receipts))
     )
       throw new TypeError('invalid evidence record');
-    if (r.version !== VERSION || r.fixtureDigest !== opts.fixtureDigest) continue;
+    if (r.version !== VERSION || r.fixtureDigest !== opts.fixtureDigest) return;
     const k = identity(r);
     const saved = latest.get(k);
     if (!saved || r.at > saved.at || (r.at === saved.at && preferAtSameTime(r, saved, now, opts.ttlMs)))
       latest.set(k, r);
   }
-  for (const [k, r] of latest)
-    if (!usable(r, now, opts.ttlMs)) latest.delete(k);
-  return latest;
+  function finish() {
+    for (const [k, r] of latest) if (!usable(r, now, opts.ttlMs)) latest.delete(k);
+    return latest;
+  }
+  return { add, finish };
+}
+function current(records: readonly EvidenceRecord[], opts: EvidencePolicy) {
+  const acc = accumulator(opts);
+  for (const r of records) acc.add(r);
+  return acc.finish();
+}
+export async function compactEvidence(
+  records: AsyncIterable<EvidenceRecord> | Iterable<EvidenceRecord>,
+  opts: EvidencePolicy,
+) {
+  const acc = accumulator(opts);
+  for await (const r of records) acc.add(r);
+  return [...acc.finish().values()];
 }
 export function freshObservations(records: readonly EvidenceRecord[], opts: EvidencePolicy): Observation[] {
   return [...current(records, opts).values()].flatMap((r) =>
@@ -95,11 +110,25 @@ export async function collectEvidence(
   candidate: Graph,
   deployment: Deployment,
   fixture: ProbeFactory,
-  options: EvidencePolicy & { prior?: readonly EvidenceRecord[]; save?: (record: EvidenceRecord) => Promise<void> },
+  options: EvidencePolicy & {
+    concurrency?: number;
+    isolated?: boolean;
+    prior?: readonly EvidenceRecord[];
+    save?: (record: EvidenceRecord) => Promise<void>;
+  },
 ) {
   const previous = current(options.prior ?? [], options);
   const records: EvidenceRecord[] = [];
-  for (const job of observationJobs(baseline, candidate, deployment)) {
+  const concurrency = options.concurrency ?? 1;
+  if (
+    !Number.isInteger(concurrency) ||
+    concurrency < 1 ||
+    concurrency > 32 ||
+    (concurrency > 1 && options.isolated !== true)
+  )
+    throw new TypeError('parallel probes require explicit isolation and 1..32 jobs');
+  const jobs = observationJobs(baseline, candidate, deployment);
+  async function execute(job: ReturnType<typeof jobs.next>['value'] & object) {
     const saved = previous.get(identity(job.identity));
     const at = time(options);
     let r: EvidenceRecord;
@@ -123,8 +152,20 @@ export async function collectEvidence(
         /* An interrupted POST has unknown outcome. Do not retry or persist exception text. */
       }
     }
-    await options.save?.(r);
-    records.push(r);
+    return r;
+  }
+  for (;;) {
+    const batch: Promise<EvidenceRecord>[] = [];
+    for (let i = 0; i < concurrency; i++) {
+      const next = jobs.next();
+      if (next.done) break;
+      batch.push(execute(next.value));
+    }
+    if (!batch.length) break;
+    for (const record of await Promise.all(batch)) {
+      await options.save?.(record);
+      records.push(record);
+    }
   }
   return records;
 }
