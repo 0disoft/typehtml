@@ -22,12 +22,20 @@ export function createEditSession(plan: Plan, initial: Snapshot, options: { hist
   let conflicts: readonly ConflictDetail[] = [];
   let conflict: { ancestor: Snapshot; local: Snapshot; remote: Snapshot; choices: Record<string, Side> } | undefined;
   const listeners = new Set<() => void>();
+  function isDirty() {
+    if (conflict) return true;
+    if (draft === base) return false;
+    if (draft.entries.length !== base.entries.length) return true;
+    for (const [i, entry] of draft.entries.entries()) {
+      const original = base.entries[i]!;
+      // Reconciliation emits schema order. Only row and repeated-value order carry meaning.
+      if (entry.key !== original.key) return inspectPatch(plan, base, draft).kind !== 'unchanged';
+      if (entry.value !== original.value) return true;
+    }
+    return false;
+  }
   function snapshot() {
-    const dirty =
-      !!conflict ||
-      (draft !== base &&
-        (draft.entries.length !== base.entries.length ||
-          draft.entries.some(({ key, value }, i) => base.entries[i]?.key !== key || base.entries[i]?.value !== value)));
+    const dirty = isDirty();
     return Object.freeze({
       draft,
       dirty,
