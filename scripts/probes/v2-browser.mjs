@@ -70,6 +70,29 @@ for (const engine of [chromium, firefox, webkit]) {
     p.on('pageerror', (e) => console.error(e.message));
     await p.goto(origin);
     await p.waitForFunction(() => window.ctrl);
+    const intercepted = await p.evaluate(() => {
+      const form = document.querySelector('form');
+      const button = form.querySelector('button');
+      const base = document.createElement('base');
+      base.target = 'result';
+      document.head.append(base);
+      const states = [];
+      const observe = event => {
+        states.push(event.defaultPrevented);
+        event.preventDefault();
+      };
+      form.addEventListener('submit', observe);
+      form.requestSubmit();
+      button.formTarget = '_self';
+      form.requestSubmit(button);
+      window.ctrl.cancel();
+      form.removeEventListener('submit', observe);
+      button.removeAttribute('formtarget');
+      base.remove();
+      return states;
+    });
+    assert.deepEqual(intercepted, [false, true]);
+    await p.waitForFunction(() => window.ctrl.getSnapshot().status === 'cancelled');
     const n = posts;
     await p.evaluate(() => {
       const f = document.querySelector('form');

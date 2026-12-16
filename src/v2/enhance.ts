@@ -107,7 +107,7 @@ export function enhanceForm(form: HTMLFormElement, options: Enhancement) {
     const option = (k: string) => button?.getAttribute('form' + k) ?? attr(k);
     if (
       option('method')?.toLowerCase() !== 'post' ||
-      !['', '_self'].includes(option('target') ?? '') ||
+      !['', '_self'].includes(option('target') || document.querySelector('base[target]')?.getAttribute('target') || '') ||
       button?.getAttribute('type') === 'image'
     )
       return;
