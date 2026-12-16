@@ -52,8 +52,11 @@ export class EntryList {
       this.length++;
     }
   }
-  remove(key: string) {
+  remove(key: string, preserveParent = true) {
     const links = this.ordered(key);
+    const parent = preserveParent ? prefixes(key).findLast((prefix) => prefix !== key) : undefined;
+    const keepPosition = parent && links.length && this.head(parent) === links[0];
+    const previous = links[0]?.prev;
     for (const link of links) {
       if (link.prev) link.prev.next = link.next;
       else this.first = link.next;
@@ -69,12 +72,34 @@ export class EntryList {
       }
       this.length--;
     }
+    // Decoding uses the first surviving member to determine each row's position.
+    if (parent && keepPosition) {
+      const survivor = this.head(parent);
+      const anchor = previous ? previous.next : this.first;
+      if (anchor && survivor && anchor !== survivor) {
+        const ancestors = prefixes(parent).map((prefix) => prefix.slice(0, prefix.lastIndexOf('{') + 1));
+        for (let p: Link | undefined = anchor; p && p !== survivor; p = p.next) {
+          const intervening = p.entry.key;
+          if (!ancestors.some((collection) => intervening.startsWith(collection))) continue;
+          // The survivor is already first in every index it belongs to.
+          if (survivor.prev) survivor.prev.next = survivor.next;
+          if (survivor.next) survivor.next.prev = survivor.prev;
+          else this.last = survivor.prev;
+          survivor.prev = previous;
+          survivor.next = anchor;
+          anchor.prev = survivor;
+          if (previous) previous.next = survivor;
+          else this.first = survivor;
+          break;
+        }
+      }
+    }
     return links.map((l) => l.entry);
   }
   replace(key: string, entries: FormEntry[]) {
     const first = this.index.get(key)?.values().next().value;
     const prev = first?.prev;
-    this.remove(key);
+    this.remove(key, entries.length === 0);
     this.insert(entries, first ? (prev ? prev.next : this.first) : undefined);
   }
   head(key: string) {

@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { defineForm, diffSnapshots, reconcileSnapshots, applyPatch, rowProps } from '../../src/public.ts';
+import { decode, defineForm, diffSnapshots, reconcileSnapshots, applyPatch, rowProps } from '../../src/public.ts';
 import { base } from './core.test.ts';
 export const rowsPlan = async () =>
   (
@@ -42,6 +42,33 @@ test('row deltas round trip and delete/edit conflicts require resolution', async
   const done = reconcileSnapshots(p, a, state('abc', '3'), server, { 'items{YQ}': 'remote' });
   if (done.kind !== 'resolved') throw Error(done.kind);
   expect(done.preview).toEqual(state('bc', '3', '2'));
+});
+
+test('unsetting the first interleaved member preserves row order without a move', async () => {
+  const graph = await defineForm({
+    ...base,
+    fields: {
+      items: {
+        type: 'collection', key: 'id', maxItems: 3,
+        fields: { id: { type: 'string', required: true }, note: { type: 'string' } },
+      },
+    },
+    actions: { save: { ...base.actions.save, patch: true } },
+  });
+  const plan = graph.plans.save!;
+  const a = rowProps(plan.fields, [], 'items', 'A');
+  const b = rowProps(plan.fields, [], 'items', 'B');
+  const note = { key: a.name('note'), value: 'x' };
+  const idA = { key: a.identity.name, value: 'A' };
+  const idB = { key: b.identity.name, value: 'B' };
+  const before = { revision: '1', entries: [note, idB, idA] };
+  const after = { revision: '1', entries: [idA, idB] };
+  const changes = [{ op: 'unset', name: note.key }] as const;
+  const entries = applyPatch(plan, before, '1', changes);
+  expect(decode(plan, entries).value.items).toEqual([{ id: 'A' }, { id: 'B' }]);
+  expect(diffSnapshots(plan, before, after)).toEqual({ kind: 'patch', revision: '1', changes: [...changes] });
+  const moved = applyPatch(plan, before, '1', [...changes, { op: 'move', name: 'items', row: 'A' }]);
+  expect(moved).toEqual([idB, idA]);
 });
 
 test('field replacement at the entry limit releases capacity before adding entries', async () => {
