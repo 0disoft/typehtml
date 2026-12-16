@@ -21,3 +21,4 @@ export * from './inspection.ts';
 export * from './deployment.ts';
 export * from './evidence.ts';
 export * from './matrix.ts';
+export * from './session.ts';

@@ -7,7 +7,7 @@ import type { Fields, Node, Plan } from './graph.ts';
 
 export type Address = readonly ({ field: string } | { row: string })[];
 export type Issue = { address: Address; code: string };
-export { controlName as fieldName } from './browser.ts';
+export { controlName as fieldName } from './client.ts';
 export function resolveField(fields: Fields, name: string) {
   const address: Array<Address[number]> = [];
   let node: Node | undefined;

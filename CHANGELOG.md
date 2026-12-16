@@ -1,5 +1,7 @@
 # Changelog
 
+## 2.33.0 — Add bounded editing history and conflict-aware submission sessions
+
 ## 2.32.0 — Reuse decoded fields and row tokens within each reconciliation
 
 ## 2.31.0 — Share three-way order decisions and expose conflict details

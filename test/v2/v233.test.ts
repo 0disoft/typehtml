@@ -1,0 +1,27 @@
+import { test, expect } from 'bun:test';
+import { createEditSession, defineForm } from '../../src/public.ts';
+import { base } from './core.test.ts';
+const plan = (await defineForm({ ...base, actions: { save: { ...base.actions.save, patch: true } } })).plans.save!;
+const s = (value: string, revision = '1') => ({ revision, entries: [{ key: 'qty', value }] });
+test('session preserves in-flight changes and resolves against a new revision', () => {
+  const e = createEditSession(plan, s('1'), { historyLimit: 1 });
+  e.set('qty', '2');
+  expect(e.undo()).toBe(true);
+  expect(e.dirty).toBe(false);
+  e.redo();
+  expect(e.prepare().kind).toBe('patch');
+  e.set('qty', '3');
+  e.commit(s('2', '2'));
+  expect(e.getSnapshot().draft).toEqual(s('3', '2'));
+  e.rebase(s('4', '3'));
+  expect(e.conflicts[0]?.key).toBe('qty');
+  expect(() => e.undo()).toThrow();
+  e.resolve('qty', 'local');
+  expect(e.getSnapshot().draft).toEqual(s('3', '3'));
+  e.prepare();
+  e.reject();
+  expect(e.dirty).toBe(true);
+  e.prepare();
+  e.commit(s('3', '4'));
+  expect(e.dirty).toBe(false);
+});
