@@ -58,7 +58,8 @@ export async function verify(
       if (cacheable) {
         let digest = projection === plan ? planHashes.get(plan) : undefined;
         if (!digest) {
-          digest = hash(projection);
+          const order = projection === plan ? Object.keys(plan.fields) : [];
+          digest = hash(order.length > 1 ? [order, projection] : projection);
           if (projection === plan) planHashes.set(plan, digest);
         }
         key = await hash([VERSION, environment, graph.definition.id, check, await digest, versions]);

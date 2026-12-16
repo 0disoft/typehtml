@@ -137,7 +137,8 @@ export function containsFiles(fields: Fields): boolean {
 export function createCompiler() {
   const pool = new Map<string, Fields>();
   function intern(fields: Fields) {
-    const key = canonicalJson(fields);
+    // Projected field order determines validation issue order, even for identical schemas.
+    const key = canonicalJson([Object.keys(fields), fields]);
     const cached = pool.get(key);
     if (cached) return cached;
     checkFields(fields);

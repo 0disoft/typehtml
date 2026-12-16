@@ -4,7 +4,47 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inspectWorkspace, type Workspace } from '../../src/v2/workspace.ts';
 import { base } from './core.test.ts';
-import { defineForm, hash, verify } from '../../src/v2/index.ts';
+import { createCompiler, defineForm, hash, runScenario, verify } from '../../src/v2/index.ts';
+import { VERSION } from '../../src/version.ts';
+
+test('projected issue order is independent of other projects and old unordered checkpoints', async () => {
+  const shared = { a: { type: 'integer', required: true }, z: { type: 'integer', minimum: 1 } } as const;
+  const first = { ...base, id: 'small', fields: shared };
+  const second = {
+    ...base,
+    fields: { ...shared, memo: { type: 'string' } },
+    actions: { save: { ...base.actions.save, input: ['z', 'a'] } },
+  } as const;
+  const entries = [{ key: 'z', value: '0' }];
+  const check = { id: 'check', action: 'save', kind: 'scenario' as const, entries, issues: ['MINIMUM', 'REQUIRED'] };
+  const compile = createCompiler();
+  await compile(first);
+  const graph = await compile(second);
+  const plan = graph.plans.save!;
+  expect(plan.url).toBe((await defineForm(second)).plans.save!.url);
+  const result = await runScenario(graph, { action: 'save', entries, expect: { status: 422 } });
+  expect(result.actual?.issues?.map((issue) => issue.code)).toEqual(check.issues);
+
+  const small = { id: 'a', definition: first, checks: [{ ...check, issues: ['REQUIRED', 'MINIMUM'] }] };
+  const big = { id: 'b', definition: second, checks: [check] };
+  const workspace: Workspace = { format: 'typehtml-verify/6', projects: [small, big] };
+  const cold = await inspectWorkspace(workspace, 'local');
+  expect(cold.passed).toBe(true);
+  const warm = await inspectWorkspace({ ...workspace, projects: [big, small] }, 'local', cold.checkpoints);
+  expect(warm.passed).toBe(true);
+  expect(warm.projects.map((p) => p.reused)).toEqual([['check'], ['check']]);
+
+  const wrong = { ...check, issues: ['REQUIRED', 'MINIMUM'] };
+  const priorCheck = { id: 'check', action: 'save', kind: 'scenario', source: await hash(wrong) };
+  const oldKey = await hash([VERSION, 'local', second.id, priorCheck, await hash(plan), []]);
+  const replay = await inspectWorkspace(
+    { ...workspace, projects: [{ ...big, checks: [wrong] }] },
+    'local',
+    { b: { format: 'typehtml-verify-checkpoint/2', passed: { check: oldKey } } },
+  );
+  expect(replay.projects[0]?.executed).toEqual(['check']);
+  expect(replay.passed).toBe(false);
+});
 
 test('request replay distinguishes null from omitted output even with an old passing checkpoint', async () => {
   const definition = {
