@@ -67,3 +67,52 @@ process.exit(72)
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('atomic patches compare the locked revision before writing and replay a completed key', async () => {
+  const graph = await defineForm({
+    ...base,
+    actions: { save: { ...base.actions.save, requestKey: true, patch: true } },
+  });
+  const store = new SqliteIdempotencyStore(':memory:');
+  try {
+    let revision = '2',
+      executions = 0;
+    const handler = createRouter(graph, {
+      ...hooks,
+      snapshot: () => ({ revision: '1', entries: [] }),
+      receipts: sqliteReceipts<{ id: number }>({
+        store,
+        principalScope: (p) => String(p.id),
+        authorize: () => true,
+        revision: () => revision,
+        execute() {
+          executions++;
+          return { ok: true };
+        },
+      }),
+    });
+    const attempt = () =>
+      handler(
+        post(
+          graph.plans.save!.url,
+          new URLSearchParams({
+            _bc_csrf: 'csrf',
+            _bc_revision: '1',
+            _bc_request: 'abcdefghijklmnop',
+            _bc_patch: JSON.stringify([{ op: 'set', name: 'qty', values: ['2'] }]),
+          }),
+        ),
+      );
+    const denied = await attempt();
+    expect(denied.status).toBe(409);
+    expect(denied.headers.get('TypeHTML-Conflict')).toBe('REVISION_CONFLICT');
+    expect(executions).toBe(0);
+    revision = '1';
+    expect((await attempt()).status).toBe(200);
+    revision = '2';
+    expect((await attempt()).status).toBe(200);
+    expect(executions).toBe(1);
+  } finally {
+    store.close();
+  }
+});

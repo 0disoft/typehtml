@@ -46,9 +46,9 @@ server.on(
       return new Response(
         '<form method=post action="' +
           target.url +
-          '"><input name=_bc_csrf value=token><div id="one"><input type=hidden name="items{QQ}.id" value=A><input name="items{QQ}.qty" value=0></div><div id="two"><input type=hidden name="items{Qg}.id" value=B><input name="items{Qg}.qty" value=2></div><button>Send</button></form><script type=module>import {enhanceForm} from "/client.js";window.ctrl=enhanceForm(document.querySelector("form"),{actions:[' +
+          '"><input name=_bc_csrf value=token><div id="one"><input type=hidden name="items{QQ}.id" value=A><input aria-describedby="hint" name="items{QQ}.qty" value=0></div><div id="two"><input type=hidden name="items{Qg}.id" value=B><input name="items{Qg}.qty" value=2></div><span id="hint">Quantity</span><button>Send</button></form><script type=module>import {enhanceForm} from "/client.js";window.ctrl=enhanceForm(document.querySelector("form"),{actions:[' +
           JSON.stringify(target) +
-          '],onInvalid:i=>window.invalid=i.length,onSuccess:()=>window.ok=true,onError:e=>window.err=e.message})</script>',
+          '],errors:{container:document.body,message:i=>i.code,focus:"first"},onInvalid:i=>window.invalid=i.length,onSuccess:()=>window.ok=true,onError:e=>window.err=e.message})</script>',
         { headers: { 'Content-Type': 'text/html' } },
       );
     },
@@ -74,6 +74,10 @@ for (const engine of [chromium, firefox, webkit]) {
     });
     await p.waitForFunction(() => window.invalid === 1);
     assert.equal(posts, n + 1);
+    const first=p.locator('#one input:not([type=hidden])');
+    assert.equal(await first.evaluate(el=>el===document.activeElement),true);
+    const id=await p.locator('[data-typehtml-error-summary] li').getAttribute('id');
+    assert.equal(await first.getAttribute('aria-describedby'),'hint '+id);
     assert.equal(await p.locator('#one input:not([type=hidden])').getAttribute('aria-invalid'), 'true');
     await p.evaluate(() => {
       window.invalid = -1;
@@ -81,6 +85,8 @@ for (const engine of [chromium, firefox, webkit]) {
       document.querySelector('#one input:not([type=hidden])').value = '2';
     });
     await p.waitForFunction(() => window.invalid === 0);
+    assert.equal(await first.getAttribute('aria-describedby'),'hint');
+    assert.equal(await p.locator('[data-typehtml-error-summary]').count(),0);
     await p.evaluate(() => {
       document.querySelector('form').requestSubmit();
       window.ctrl.cancel();

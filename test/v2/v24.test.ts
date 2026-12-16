@@ -43,3 +43,26 @@ test('row deltas round trip and delete/edit conflicts require resolution', async
   if (done.kind !== 'resolved') throw Error(done.kind);
   expect(done.preview).toEqual(state('bc', '3', '2'));
 });
+
+test('empty values, missing fields and oversized batches remain distinct', async () => {
+  const p = await rowsPlan();
+  const key = rowProps(p.fields, [], 'items', '1').identity.name;
+  const original = { revision: '1', entries: [{ key, value: '1' }] };
+  const edited = { ...original, entries: [...original.entries, { key: 'items{MQ}.qty', value: '' }] };
+  expect(diffSnapshots(p, original, edited)).toMatchObject({
+    kind: 'patch',
+    changes: [{ op: 'set', name: 'items{MQ}.qty', values: [''] }],
+  });
+  expect(diffSnapshots(p, edited, original)).toMatchObject({
+    kind: 'patch',
+    changes: [{ op: 'unset', name: 'items{MQ}.qty' }],
+  });
+  const entries = Array.from({ length: 257 }, (_, i) => {
+    const { name: key, value } = rowProps(p.fields, [], 'items', String(i)).identity;
+    return { key, value };
+  });
+  expect(diffSnapshots(p, { revision: '1', entries: [] }, { revision: '1', entries })).toEqual({
+    kind: 'too-many-changes',
+    count: 257,
+  });
+});
