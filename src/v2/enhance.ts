@@ -10,10 +10,22 @@ export interface Enhancement extends SubmissionTaskOptions<Result> {
   onSuccess?: (result: Extract<Result, { status: 'success' }>) => void;
   onError?: (error: unknown) => void;
 }
+function rowCount(data: FormData, name: string) {
+  const prefix = name + '{';
+  const rows = new Set<string>();
+  for (const key of data.keys()) {
+    if (!key.startsWith(prefix)) continue;
+    const end = key.indexOf('}.', prefix.length);
+    if (end > prefix.length) rows.add(key.slice(prefix.length, end));
+  }
+  return rows.size;
+}
+
 export function feedback(submitted: FormData, current: FormData, issues: readonly Issue[]) {
   return issues.filter((issue) => {
     const name = controlName(issue.address);
     if (!name) return true;
+    if (issue.code === 'MIN_ROWS' && rowCount(submitted, name) !== rowCount(current, name)) return false;
     const a = submitted.getAll(name),
       b = current.getAll(name);
     return a.length === b.length && a.every((value, i) => value === b[i]);

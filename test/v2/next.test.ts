@@ -74,7 +74,34 @@ test('action handlers infer projected inputs and typed outputs', async () => {
   expect(response.headers.get('Location')).toBe('/ok/6');
 });
 
-import { feedback } from '../../src/v2/index.ts';
+import { decode, feedback } from '../../src/v2/index.ts';
+test('minimum row feedback follows the count of distinct rows in the addressed collection', async () => {
+  const graph = await defineForm({
+    ...base,
+    fields: {
+      items: {
+        type: 'collection', key: 'id', minItems: 2, maxItems: 3,
+        fields: { id: { type: 'string', required: true }, note: { type: 'string' } },
+      },
+    },
+  });
+  const submitted = new FormData();
+  submitted.set('items{QQ}.id', 'A');
+  const current = new FormData();
+  current.set('items{QQ}.id', 'A');
+  current.set('items{QQ}.note', 'edited');
+  const issues = decode(graph.plans.save!, [{ key: 'items{QQ}.id', value: 'A' }]).issues;
+  expect(issues).toEqual([{ code: 'MIN_ROWS', address: [{ field: 'items' }] }]);
+  expect(feedback(submitted, current, issues)).toEqual(issues);
+  current.set('items{Qg}.id', 'B');
+  expect(feedback(submitted, current, issues)).toEqual([]);
+
+  const nested = { code: 'MIN_ROWS', address: [{ field: 'items' }, { row: 'A' }, { field: 'parts' }] };
+  current.set('items{Qg}.parts{WA}.id', 'X');
+  expect(feedback(submitted, current, [nested])).toEqual([nested]);
+  current.set('items{QQ}.parts{WA}.id', 'X');
+  expect(feedback(submitted, current, [nested])).toEqual([]);
+});
 test('feedback keeps repeated choices in order and protects newer edits', () => {
   const a = new FormData(),
     b = new FormData();
