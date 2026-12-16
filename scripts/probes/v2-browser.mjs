@@ -93,6 +93,23 @@ for (const engine of [chromium, firefox, webkit]) {
     });
     assert.deepEqual(intercepted, [false, true]);
     await p.waitForFunction(() => window.ctrl.getSnapshot().status === 'cancelled');
+    const imageSubmissions = await p.evaluate(() => {
+      const form = document.querySelector('form');
+      const input = document.createElement('input');
+      form.append(input);
+      const states = [];
+      for (const type of ['image', 'IMAGE', 'Image']) {
+        input.setAttribute('type', type);
+        form.addEventListener('submit', event => {
+          states.push(event.defaultPrevented);
+          event.preventDefault();
+        }, { once: true });
+        form.requestSubmit(input);
+      }
+      input.remove();
+      return states;
+    });
+    assert.deepEqual(imageSubmissions, [false, false, false]);
     const n = posts;
     await p.evaluate(() => {
       const f = document.querySelector('form');

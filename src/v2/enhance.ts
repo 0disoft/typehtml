@@ -108,7 +108,7 @@ export function enhanceForm(form: HTMLFormElement, options: Enhancement) {
     if (
       option('method')?.toLowerCase() !== 'post' ||
       !['', '_self'].includes(option('target') || document.querySelector('base[target]')?.getAttribute('target') || '') ||
-      button?.getAttribute('type') === 'image'
+      (button instanceof HTMLInputElement && button.type === 'image')
     )
       return;
     const url = new URL(option('action') || location.href, document.baseURI);
