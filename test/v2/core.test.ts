@@ -392,6 +392,24 @@ test('scalar aliases are rejected and external validation paths map back to nest
   });
   expect((await handler(post(graph.plans.save!.url, new URLSearchParams('_bc_csrf=csrf&qty=3')))).status).toBe(200);
 });
+test('deleting a row locally cannot leave newly added server fields without their key', async () => {
+  const graph = await defineForm({
+    ...base,
+    fields: { items: { type: 'collection', key: 'id', maxItems: 3, fields: { id, note: { type: 'string' } } } },
+  });
+  const original = { key: 'items{QQ}.id', value: 'A' };
+  const other = { key: 'items{Qg}.id', value: 'B' };
+  const saved = { revision: '1', entries: [original] };
+  const local = { revision: '1', entries: [] };
+  const remote = { revision: '2', entries: [original, { key: 'items{QQ}.note', value: 'new' }, other] };
+  const result = mergeEdits(saved, local, remote);
+  expect(result.conflicts).toContain('items{QQ}');
+  expect(result.entries).toEqual([other]);
+  expect(decode(graph.plans.save!, result.entries).value.items).toEqual([{ id: 'B' }]);
+  expect(mergeEdits(saved, local, saved).conflicts).toEqual([]);
+  expect(mergeEdits(local, local, remote).entries).toEqual(remote.entries);
+});
+
 test('an edited row survives a server deletion as a conflict including its key', () => {
   const entries = [
     { key: 'items{QQ}.id', value: 'A' },

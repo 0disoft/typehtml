@@ -118,19 +118,21 @@ export function mergeEdits(submitted: Snapshot, current: Snapshot, server: Snaps
   const conflicts: string[] = [];
   const entries: FormEntry[] = [];
   const same = (x: unknown, y: unknown) => JSON.stringify(x) === JSON.stringify(y);
-  // A remote row deletion must not strand locally edited members without their identity.
+  // Resolve a delete/edit collision as a whole row, keeping the local side for review.
   const rows = (values: Map<string, string[]>) => {
     const set = new Set<string>();
     for (const key of values.keys()) for (const p of prefixes(key)) set.add(p);
     return set;
   };
   const originalRows = rows(a),
+    localRows = rows(b),
     serverRows = rows(c);
   const preserved = new Set<string>();
-  for (const [name, values] of b) {
-    if (same(values, a.get(name))) continue;
+  for (const name of new Set([...a.keys(), ...b.keys(), ...c.keys()])) {
     for (const prefix of prefixes(name)) {
-      if (originalRows.has(prefix) && !serverRows.has(prefix)) preserved.add(prefix);
+      if (!originalRows.has(prefix) || localRows.has(prefix) === serverRows.has(prefix)) continue;
+      const survivor = localRows.has(prefix) ? b : c;
+      if (!same(a.get(name), survivor.get(name))) preserved.add(prefix);
     }
   }
   for (const prefix of preserved) conflicts.push(prefix.slice(0, -1));
