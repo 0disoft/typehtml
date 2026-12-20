@@ -1,4 +1,5 @@
 import { attribute, parseHtmlDocument, findSubmitters, resolveEffectiveTarget, type ControlFact } from '../doctor/html.ts';
+import { readSelectChoices } from '../doctor/control-choices.ts';
 import { hash, type Graph } from './graph.ts';
 import {
   nativeIntegerLimits,
@@ -15,6 +16,7 @@ export function* submittedControls(
 ): Generator<ControlFact & { readonly name: string }> {
   for (const control of controls) {
     if (control.disabled || control.type === 'button' || control.type === 'reset') continue;
+    if (control.tagName === 'select' && !readSelectChoices(control.element).enabled.length) continue;
     if (['submit', 'image'].includes(control.type) && control !== submitter) continue;
     if (control.type === 'image') {
       const prefix = control.name ? control.name + '.' : '';

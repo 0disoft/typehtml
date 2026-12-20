@@ -50,7 +50,7 @@ export async function inspectWorkspace(
             ? ''
             : f.kind === 'request' && f.output === null
               ? await hash(['explicit-null-output/1', f])
-              : await hash(f.kind === 'template' ? ['native-controls/7', f] : f),
+              : await hash(f.kind === 'template' ? ['native-controls/8', f] : f),
         ...(f.kind === 'evidence' && { nodes: [f.node], local: true }),
       })),
     );

@@ -1,5 +1,6 @@
 import { test, expect } from 'bun:test';
 import { compileRules, runScenario, defineForm, createRouter, MEDIA, decode, fieldName } from '../../src/v2/index.ts';
+import { collectFormEntries, parseHtmlDocument } from '../../src/doctor/html.ts';
 import { inspectHtml } from '../../src/v2/doctor.ts';
 import { migrate } from '../../src/v2/cli.ts';
 export const base = {
@@ -786,4 +787,36 @@ test('multipart protocol fields must be text entries, not uploads', async () => 
     action: 'save', entries, revision: '1', expect: { status: 200, executions: 1 },
   });
   expect(accepted.status).toBe('passed');
+});
+
+test('Doctor counts a select toward required coverage only when it has an enabled option', async () => {
+  const graph = await defineForm(base);
+  for (const [options, supplied] of [
+    ['', false],
+    ['<option disabled selected>1</option>', false],
+    ['<optgroup disabled><option>2</option></optgroup>', false],
+    ['<option disabled>1</option><option>3</option>', true],
+  ] as const) {
+    const html = '<form method=post action="' + graph.plans.save!.url + '"><input name=_bc_csrf value=fixture>' +
+      '<select name=qty>' + options + '</select></form>';
+    const form = parseHtmlDocument(html, 'https://fixture.invalid/').forms[0]!;
+    const entries = collectFormEntries(form, null).entries
+      .filter((entry) => entry.name === 'qty')
+      .map(({ name, value }) => ({ key: name, value }));
+    expect(entries).toEqual(supplied ? [{ key: 'qty', value: '3' }] : []);
+    expect((await inspectHtml(graph, html)).problems).toEqual(supplied ? [] : ['MISSING:qty']);
+    const report = await inspectWorkspace({
+      format: 'typehtml-verify/6',
+      projects: [{ id: 'app', definition: base, checks: [{ id: 't', action: 'save', kind: 'template', html }] }],
+    }, 'dev');
+    expect(report.passed).toBe(supplied);
+    const result = await runScenario(graph, {
+      action: 'save', entries,
+      expect: {
+        status: supplied ? 200 : 422,
+        issues: supplied ? [] : [{ address: [{ field: 'qty' }], code: 'REQUIRED' }],
+      },
+    });
+    expect(result.status).toBe('passed');
+  }
 });
