@@ -103,7 +103,15 @@ export async function readResult(response: Response, target: Target, origin: str
 }
 export async function submit(...args: Parameters<typeof prepare>) {
   const { request, origin } = prepare(...args);
-  return readResult(await (args[2]?.send ?? fetch)(request), args[0], origin);
+  request.signal.throwIfAborted();
+  const response = await (args[2]?.send ?? fetch)(request);
+  if (request.signal.aborted) {
+    void response.body?.cancel(request.signal.reason).catch(() => {});
+    request.signal.throwIfAborted();
+  }
+  const result = await readResult(response, args[0], origin);
+  request.signal.throwIfAborted();
+  return result;
 }
 export async function submitDetailed(...args: Parameters<typeof prepare>) {
   const opts = args[2];

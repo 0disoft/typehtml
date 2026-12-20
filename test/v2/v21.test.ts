@@ -93,3 +93,26 @@ test('submitDetailed cancels a response returned after the request was aborted',
   expect(cancellations[0]).toBe(reason);
   expect(response.body?.locked).toBe(false);
 });
+
+test('submit skips pre-aborted sends and discards responses that arrive after abort', async () => {
+  const target = { formId: 'a', actionId: 's', url: '/s', digest: 'd', multipart: false };
+  const origin = 'https://x.test';
+  const controller = new AbortController();
+  const reason = new Error('stop submission');
+  const cancellations: unknown[] = [];
+  let calls = 0;
+  const send = async () => {
+    calls++;
+    controller.abort(reason);
+    return new Response(new ReadableStream<Uint8Array>({
+      cancel(value) { cancellations.push(value); },
+    }), { headers: { 'Content-Type': MEDIA } });
+  };
+  await expect(submit(target, new URLSearchParams(), { origin, send, signal: AbortSignal.abort(reason) }))
+    .rejects.toBe(reason);
+  expect(calls).toBe(0);
+  await expect(submit(target, new URLSearchParams(), { origin, send, signal: controller.signal }))
+    .rejects.toBe(reason);
+  expect(calls).toBe(1);
+  expect(cancellations).toEqual([reason]);
+});
