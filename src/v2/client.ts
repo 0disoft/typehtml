@@ -65,8 +65,10 @@ async function bounded(response: Response) {
   }
 }
 export async function readResult(response: Response, target: Target, origin: string): Promise<Result> {
-  if (response.headers.get('content-type')?.split(';')[0] !== MEDIA)
+  if (response.headers.get('content-type')?.split(';')[0] !== MEDIA) {
+    void response.body?.cancel().catch(() => {});
     throw new TypeError('unexpected response ' + response.status);
+  }
   const value = decodeStrictJson(await bounded(response), { integerOnly: true });
   if (
     !value ||

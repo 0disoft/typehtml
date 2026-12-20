@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { submitDetailed, MEDIA } from '../../src/v2/client.ts';
+import { submit, submitDetailed, MEDIA } from '../../src/v2/client.ts';
 test('bounded, single attempt outcomes', async () => {
   const call = (send: () => Promise<Response>, signal?: AbortSignal) =>
     submitDetailed({ formId: 'a', actionId: 's', url: '/s', digest: 'd', multipart: false }, new URLSearchParams(), {
@@ -52,4 +52,19 @@ test('bounded, single attempt outcomes', async () => {
     ).kind,
   ).toBe('protocol-error');
   expect(cancelled).toBe(true);
+});
+
+test('both submission APIs cancel unread bodies with an unexpected media type', async () => {
+  const target = { formId: 'a', actionId: 's', url: '/s', digest: 'd', multipart: false };
+  let cancellations = 0;
+  const options = {
+    origin: 'https://x.test',
+    send: async () => new Response(new ReadableStream<Uint8Array>({
+      cancel() { cancellations++; },
+    }), { headers: { 'Content-Type': 'text/html' } }),
+  };
+  await expect(submit(target, new URLSearchParams(), options)).rejects.toThrow('unexpected response 200');
+  expect(cancellations).toBe(1);
+  expect(await submitDetailed(target, new URLSearchParams(), options)).toEqual({ kind: 'protocol-error' });
+  expect(cancellations).toBe(2);
 });
