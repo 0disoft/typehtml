@@ -40,6 +40,31 @@ function hasRow(data: FormData, prefix: string) {
   return false;
 }
 
+function sameValues(a: FormDataEntryValue[], b: FormDataEntryValue[]) {
+  return a.length === b.length && a.every((value, i) => value === b[i] || (emptyUpload(value) && emptyUpload(b[i])));
+}
+
+// Collection and row addresses have no direct FormData entry. Compare their
+// descendants by field, preserving repeated values and the order of rows.
+function groupValues(data: FormData, prefix: string) {
+  const values = new Map<string, FormDataEntryValue[]>();
+  const rows = new Map<string, Set<string>>();
+  for (const [key, value] of data) {
+    if (!key.startsWith(prefix)) continue;
+    let list = values.get(key);
+    if (!list) values.set(key, (list = []));
+    list.push(value);
+    for (const match of key.matchAll(/\{([^{}]+)\}\./g)) {
+      const collection = key.slice(0, match.index);
+      let order = rows.get(collection);
+      if (!order) rows.set(collection, (order = new Set()));
+      order.add(match[1]!);
+    }
+  }
+  for (const [collection, order] of rows) values.set(collection + '#order', [...order]);
+  return values;
+}
+
 export function feedback(submitted: FormData, current: FormData, issues: readonly Issue[]) {
   return issues.filter((issue) => {
     const name = controlName(issue.address);
@@ -53,7 +78,13 @@ export function feedback(submitted: FormData, current: FormData, issues: readonl
     }
     const a = submitted.getAll(name),
       b = current.getAll(name);
-    return a.length === b.length && a.every((value, i) => value === b[i] || (emptyUpload(value) && emptyUpload(b[i])));
+    if (a.length || b.length || issue.code === 'MIN_ROWS') return sameValues(a, b);
+    const prefix = name + (name.endsWith('}') ? '.' : '{');
+    const before = groupValues(submitted, prefix);
+    const after = groupValues(current, prefix);
+    if (before.size !== after.size) return false;
+    for (const [key, values] of before) if (!sameValues(values, after.get(key) ?? [])) return false;
+    return true;
   });
 }
 const attached = new WeakSet<HTMLFormElement>();

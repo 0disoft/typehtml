@@ -476,3 +476,37 @@ test('live v2 LSP returns diagnostics, completion, definition and a case-only qu
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('feedback compares row and collection issues against their submitted descendants', async () => {
+  const { issueAddress } = await import('../../src/v2/decode.ts');
+  const graph = await defineForm({
+    ...base,
+    fields: {
+      items: {
+        type: 'collection', key: 'id', maxItems: 3,
+        fields: { id: { type: 'string', required: true }, note: { type: 'string' } },
+      },
+    },
+  });
+  const plan = graph.plans.save!;
+  const submitted = new FormData();
+  submitted.set('items{QQ}.id', 'A');
+  submitted.set('items{QQ}.note', 'bad');
+  submitted.set('items{Qg}.id', 'B');
+  const { value } = decode(plan, Array.from(submitted, ([key, value]) => ({ key, value: String(value) })));
+  const issues = [['items'], ['items', 0], ['items', 1], []].map((path) => ({
+    code: 'INVALID_INPUT', address: issueAddress(plan.fields, value, path),
+  }));
+  const current = new FormData();
+  for (const [key, value] of submitted) current.append(key, value);
+  expect(feedback(submitted, current, issues)).toEqual(issues);
+  current.set('items{QQ}.note', 'fixed');
+  expect(feedback(submitted, current, issues)).toEqual(issues.slice(2));
+  current.delete('items{QQ}.note');
+  expect(feedback(submitted, current, issues)).toEqual(issues.slice(2));
+  current.set('items{QQ}.note', 'bad');
+  expect(feedback(submitted, current, issues)).toEqual(issues);
+  current.delete('items{QQ}.id');
+  current.set('items{QQ}.id', 'A');
+  expect(feedback(submitted, current, issues)).toEqual(issues.slice(1));
+});
