@@ -181,7 +181,8 @@ export function mergeEdits(submitted: Snapshot, current: Snapshot, server: Snaps
     for (const value of (edited ? b : c).get(key) ?? []) entries.push({ key, value });
   }
   // Compare the order of shared rows separately from insertions and deletions.
-  if (!same([...a.keys()], [...b.keys()])) {
+  // A value-only edit can keep a server-deleted row that needs its local anchor.
+  if (preserved.size || !same([...a.keys()], [...b.keys()])) {
     const changed = new Map<string, string[]>();
     for (const [name, rows] of remote) {
       const edited = local.get(name) ?? [];

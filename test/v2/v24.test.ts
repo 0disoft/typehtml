@@ -349,3 +349,26 @@ test('unsetting the last nested field preserves parent order for full and increm
     expect(report.status).toBe('passed');
   }
 });
+
+test('value-only edits keep the position of a row deleted on the server', async () => {
+  const plan = await rowsPlan();
+  const state = (ids: string, qty: string, revision = '1') => ({
+    revision,
+    entries: [...ids].flatMap((id) => {
+      const row = rowProps(plan.fields, [], 'items', id);
+      return [
+        { key: row.identity.name, value: id },
+        { key: row.name('qty'), value: id === 'A' ? qty : '1' },
+      ];
+    }),
+  });
+  const saved = state('BAC', '1');
+  const local = state('BAC', '2');
+  for (const [server, expected] of [['BC', 'BAC'], ['CB', 'CBA']] as const) {
+    const remote = state(server, '1', '2');
+    const merged = mergeEdits(saved, local, remote);
+    expect(merged.conflicts).toContain('items{QQ}');
+    expect(merged.entries).toEqual(state(expected, '2').entries);
+    expect(mergeEdits(saved, saved, remote)).toEqual({ ...remote, conflicts: [] });
+  }
+});
