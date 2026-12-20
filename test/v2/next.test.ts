@@ -289,7 +289,7 @@ test('disposable store conformance and read-only SQLite metadata inspection', as
 });
 
 import { directionalImpact } from '../../src/v2/index.ts';
-import { discoverConsumers } from '../../src/v2/workspace.ts';
+import { discoverConsumers, inspectWorkspace } from '../../src/v2/workspace.ts';
 test('route impact includes a removed endpoint and its restoration without touching unchanged actions', async () => {
   const original = await defineForm({
     ...base,
@@ -509,4 +509,27 @@ test('feedback compares row and collection issues against their submitted descen
   current.delete('items{QQ}.id');
   current.set('items{QQ}.id', 'A');
   expect(feedback(submitted, current, issues)).toEqual(issues.slice(1));
+});
+
+test('patch impact includes fields read from the fixture snapshot', async () => {
+  const definition = {
+    ...base,
+    fields: { ...base.fields, memo: { type: 'string' } },
+    actions: { save: { ...base.actions.save, patch: true } },
+  } as const;
+  const reduced = { ...definition, fields: { memo: definition.fields.memo } };
+  const checks = [{
+    kind: 'request', id: 'edit', action: 'save', revision: '1',
+    snapshot: { revision: '1', entries: [{ key: 'qty', value: '2' }] },
+    changes: [{ op: 'set', name: 'memo', values: ['edited'] }],
+    expect: { status: 200 },
+  }] as const;
+  const workspace = (form: typeof definition | typeof reduced) => ({
+    format: 'typehtml-verify/6', projects: [{ id: 'app', definition: form, checks }],
+  } as const);
+  expect((await inspectWorkspace(workspace(definition), 'dev')).passed).toBe(true);
+  expect((await inspectWorkspace(workspace(reduced), 'dev')).passed).toBe(false);
+  const consumers = discoverConsumers(workspace(definition), base.id);
+  const report = directionalImpact(await defineForm(definition), await defineForm(reduced), consumers);
+  expect(report.changes.find((change) => change.node === 'qty')?.affected).toEqual(['app/edit']);
 });

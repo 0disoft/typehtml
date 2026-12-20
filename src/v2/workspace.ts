@@ -156,6 +156,8 @@ export function discoverConsumers(workspace: Workspace, formId: string): Consume
           for (const e of check.entries ?? []) record(e.key);
           for (const f of check.files ?? []) record(f.field);
           for (const operation of check.changes ?? []) record(operation.name);
+          if (project.definition.actions[check.action]?.patch)
+            for (const entry of check.snapshot?.entries ?? []) record(entry.key);
           break;
       }
       consumers.push({
