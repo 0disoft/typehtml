@@ -37,16 +37,23 @@ export function controlName(address: Address) {
 export type Result =
   | { status: 'success'; location: string; revision: string }
   | { status: 'invalid'; issues: readonly Issue[]; revision: string };
-async function bounded(response: Response) {
+async function bounded(response: Response, signal?: AbortSignal) {
   const reader = response.body?.getReader();
   if (!reader) throw new TypeError('missing response');
+  const abort = () => {
+    void reader.cancel(signal?.reason).catch(() => {});
+  };
+  signal?.addEventListener('abort', abort, { once: true });
   let bytes = new Uint8Array(4096),
     size = 0;
   try {
+    if (signal?.aborted) abort();
     while (true) {
       const { done, value } = await reader.read().catch((cause) => {
+        signal?.throwIfAborted();
         throw new SubmissionTransportError(cause);
       });
+      signal?.throwIfAborted();
       if (done) return bytes.subarray(0, size);
       if (size + value.length > DEFAULT_MAX_BYTES) {
         void reader.cancel().catch(() => {});
@@ -61,15 +68,19 @@ async function bounded(response: Response) {
       size += value.length;
     }
   } finally {
+    signal?.removeEventListener('abort', abort);
     reader.releaseLock();
   }
 }
 export async function readResult(response: Response, target: Target, origin: string): Promise<Result> {
+  return parseResult(response, target, origin);
+}
+async function parseResult(response: Response, target: Target, origin: string, signal?: AbortSignal): Promise<Result> {
   if (response.headers.get('content-type')?.split(';')[0] !== MEDIA) {
     void response.body?.cancel().catch(() => {});
     throw new TypeError('unexpected response ' + response.status);
   }
-  const value = decodeStrictJson(await bounded(response), { integerOnly: true });
+  const value = decodeStrictJson(await bounded(response, signal), { integerOnly: true });
   if (
     !value ||
     typeof value !== 'object' ||
@@ -109,7 +120,7 @@ export async function submit(...args: Parameters<typeof prepare>) {
     void response.body?.cancel(request.signal.reason).catch(() => {});
     request.signal.throwIfAborted();
   }
-  const result = await readResult(response, args[0], origin);
+  const result = await parseResult(response, args[0], origin, request.signal);
   request.signal.throwIfAborted();
   return result;
 }
@@ -149,7 +160,7 @@ export async function submitDetailed(...args: Parameters<typeof prepare>) {
       }
       return { kind: 'http-error', status } as const;
     }
-    const result = await readResult(response, args[0], origin);
+    const result = await parseResult(response, args[0], origin, request.signal);
     request.signal.throwIfAborted();
     return result.status === 'invalid'
       ? ({ kind: 'invalid', ...result } as const)

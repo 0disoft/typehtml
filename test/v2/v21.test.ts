@@ -116,3 +116,29 @@ test('submit skips pre-aborted sends and discards responses that arrive after ab
   expect(calls).toBe(1);
   expect(cancellations).toEqual([reason]);
 });
+
+test('aborting a pending body read releases the reader in both submission APIs', async () => {
+  const target = { formId: 'a', actionId: 's', url: '/s', digest: 'd', multipart: false };
+  for (const api of [submit, submitDetailed]) {
+    const controller = new AbortController();
+    const reason = new Error('stop reading');
+    const started = Promise.withResolvers<void>();
+    const cancellations: unknown[] = [];
+    const response = new Response(new ReadableStream<Uint8Array>({
+      pull() { started.resolve(); },
+      cancel(value) { cancellations.push(value); },
+    }, { highWaterMark: 0 }), { headers: { 'Content-Type': MEDIA } });
+    const pending = api(target, new URLSearchParams(), {
+      origin: 'https://x.test',
+      signal: controller.signal,
+      send: async () => response,
+    });
+    await started.promise;
+    expect(response.body?.locked).toBe(true);
+    controller.abort(reason);
+    if (api === submit) await expect(pending).rejects.toBe(reason);
+    else expect(await pending).toEqual({ kind: 'cancelled' });
+    expect(cancellations).toEqual([reason]);
+    expect(response.body?.locked).toBe(false);
+  }
+});
