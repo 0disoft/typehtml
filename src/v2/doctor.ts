@@ -111,9 +111,11 @@ export async function inspectHtml(graph: Graph, html: string) {
         ...(plan.action.requestKey ? ['_bc_request'] : []),
       ])
         if (!supplied.has(name)) problems.push('MISSING:' + name);
-      for (const [name, node] of Object.entries(plan.fields))
-        if (!plan.action.patch && node.type !== 'collection' && node.required && !supplied.has(name))
+      for (const [name, node] of Object.entries(plan.fields)) {
+        if (plan.action.patch || node.type === 'collection' || supplied.has(name)) continue;
+        if (node.required || (node.type === 'array' && node.minItems) || (node.type === 'file' && node.minFiles))
           problems.push('MISSING:' + name);
+      }
     }
   }
   if (!actions.size) problems.push('NO_ACTION');

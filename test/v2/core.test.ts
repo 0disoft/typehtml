@@ -684,3 +684,40 @@ test('action projections include native targets and distinguish runtime bindings
     digest: graph.plans.send!.digest, url: graph.plans.send!.url, runtime: 'not-statically-analyzed',
   });
 });
+
+test('template coverage requires controls for positive array and file minima', async () => {
+  for (const file of [false, true]) {
+    for (const min of [0, 1]) {
+      const definition = {
+        ...base,
+        fields: {
+          data: file
+            ? { type: 'file' as const, minFiles: min }
+            : { type: 'array' as const, items: { type: 'string' as const }, minItems: min },
+        },
+        actions: { save: { ...base.actions.save, ...(file && { multipart: {} }) } },
+      };
+      const graph = await defineForm(definition);
+      const form = (control: string) =>
+        '<form method=post action="' + graph.plans.save!.url + '"' + (file ? ' enctype=multipart/form-data' : '') +
+        '><input name=_bc_csrf>' + control + '</form>';
+      const html = form('');
+      const check = { kind: 'template', action: 'save', id: 't', html } as const;
+      const workspace = {
+        format: 'typehtml-verify/6', projects: [{ id: 'app', definition, checks: [check] }],
+      } as const;
+      expect((await inspectHtml(graph, html)).problems).toEqual(min ? ['MISSING:data'] : []);
+      expect((await inspectWorkspace(workspace, 'dev')).passed).toBe(min === 0);
+      const present = form(file ? '<input type=file name=data required>' : '<input name=data>');
+      expect((await inspectHtml(graph, present)).problems).toEqual([]);
+      const result = await runScenario(graph, {
+        action: 'save',
+        expect: {
+          status: min ? 422 : 200,
+          issues: min ? [{ address: [{ field: 'data' }], code: file ? 'MIN_FILES' : 'MIN_ITEMS' }] : [],
+        },
+      });
+      expect(result.status).toBe('passed');
+    }
+  }
+});
