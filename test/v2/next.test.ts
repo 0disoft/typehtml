@@ -562,3 +562,20 @@ test('template impact includes direction and image coordinate fields supplied by
   for (const name of ['dir', 'x', 'y', 'memo'])
     expect(report.changes.find((change) => change.node === name)?.affected).toEqual(['app/form']);
 });
+
+test('directional impact intersects const and enum just like input decoding', async () => {
+  for (const [field, excluded, raw] of [
+    [{ type: 'integer', const: 0, enum: [0] }, { type: 'integer', const: 0, enum: [1] }, '0'],
+    [{ type: 'string', const: '', enum: [''] }, { type: 'string', const: '', enum: ['x'] }, ''],
+  ] as const) {
+    const before = await defineForm({ ...base, fields: { code: { ...field, required: true } } });
+    const after = await defineForm({ ...base, fields: { code: { ...excluded, required: true } } });
+    const entries = [{ key: 'code', value: raw }];
+    expect(decode(before.plans.save!, entries).issues).toEqual([]);
+    expect(decode(after.plans.save!, entries).issues).toEqual([{ address: [{ field: 'code' }], code: 'ENUM' }]);
+    expect(directionalImpact(before, after).directions).toEqual([
+      { action: 'save', node: 'code', forward: 'conditional', rollback: 'compatible' },
+    ]);
+    expect(directionalImpact(after, before).directions[0]?.rollback).toBe('conditional');
+  }
+});

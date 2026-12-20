@@ -1,4 +1,5 @@
 import { canonicalJson } from '../contract/canonical-json.ts';
+import type { FieldSchema } from '../contract/types.ts';
 import type { Graph, Fields, Node } from './graph.ts';
 
 type Risk = 'compatible' | 'conditional' | 'breaking' | 'unknown';
@@ -88,6 +89,12 @@ export function impact(before: Graph, after: Graph, consumers: readonly Consumer
   };
 }
 
+function literalValues(field: FieldSchema) {
+  if (field.const === undefined) return field.enum;
+  if (field.enum && !field.enum.some((value) => value === field.const)) return [];
+  return [field.const];
+}
+
 /** Compatibility of an individual node, independent of route availability. */
 function direction(source: Node | undefined, target: Node | undefined): Risk {
   if (!source) return target && mandatory(target) ? 'breaking' : 'compatible';
@@ -101,8 +108,8 @@ function direction(source: Node | undefined, target: Node | undefined): Risk {
     (source.type === 'string' && target.type === 'string')
   ) {
     if (source.type === 'string' && target.type === 'string' && source.pattern !== target.pattern) return 'unknown';
-    const left = source.const !== undefined ? [source.const] : source.enum;
-    const right = target.const !== undefined ? [target.const] : target.enum;
+    const left = literalValues(source);
+    const right = literalValues(target);
     if (right && (!left || !left.every((v) => right.some((w) => w === v)))) return 'conditional';
     if (source.type === 'integer' && target.type === 'integer') {
       if (
