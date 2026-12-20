@@ -85,3 +85,29 @@ test('missing scenarios cannot mask known blockers for another action', async ()
     actions: expect.arrayContaining([expect.objectContaining({ action: 'save', reason: 'route-not-served' })]),
   });
 });
+
+test('unknown routes do not mask failed replays or receipt conflicts', async () => {
+  const graph = await defineForm({
+    ...base, actions: { save: { ...base.actions.save, requestKey: true } },
+  });
+  const build = { build: 'current', graph };
+  const known = { ...build, routes: [graph.plans.save!.url] };
+  const fleet = {
+    environment: 'test', complete: true, builds: [build],
+    clients: ['current'], servers: ['current'], rollback: ['current'],
+    scenarios: { save: ['submit'] },
+  };
+  const opts = { fixtureDigest: 'a'.repeat(64), ttlMs: 100, now: () => 50 };
+  const run = (ok: boolean) => collectEvidence(graph, graph, { ...fleet, baseline: known, candidate: known },
+    async (ctx) => ({ ...(await probe(ctx)), check: () => ok, receipts: async () => true }), opts);
+  const failed = await run(false);
+  const blocked = await releaseMatrix(fleet, failed, opts);
+  expect(blocked.decision).toBe('BLOCKED');
+  expect(blocked.rollout.rows[0]).toMatchObject({ actions: [{ reason: 'replay-failed' }] });
+  expect((await releaseMatrix(fleet, await run(true), opts)).decision).toBe('INCOMPLETE');
+  expect((await releaseMatrix({ ...fleet, environment: 'other' }, failed, opts)).decision).toBe('INCOMPLETE');
+  expect((await releaseMatrix({ ...fleet, builds: [{ ...build, routes: [] }] }, [], opts)).decision).toBe('BLOCKED');
+  const receipts = [{ formId: base.id, action: 'save', state: 'complete', conflict: true, expiresAt: 90 }] as const;
+  const reviewed = await releaseMatrix({ ...fleet, builds: [{ ...build, receipts }] }, [], opts);
+  expect(reviewed.rollback.rows[0]).toMatchObject({ status: 'block', reason: 'review stored receipts' });
+});

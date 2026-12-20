@@ -50,24 +50,27 @@ export async function releaseMatrix(
         const client = builds.get(from),
           server = builds.get(to);
         const pair = { clientBuild: from, serverBuild: to };
-        if (!client || !server || !Array.isArray(server.routes)) {
-          rows.push({ ...pair, status: 'unknown', reason: 'missing build or route inventory' });
+        const receipts = inventory.get(to);
+        const unknown = { ...pair, status: 'unknown', reason: 'missing build or route inventory' };
+        if (!client || !server) {
+          rows.push(receipts?.review ? { ...pair, receipts, status: 'block', reason: 'review stored receipts' } : unknown);
           continue;
         }
         const key = client.graph.digest + '/' + server.graph.digest;
         if (!diffs.has(key)) diffs.set(key, directionalImpact(client.graph, server.graph, consumers));
         const impact = diffs.get(key)!;
-        const receipts = inventory.get(to);
         const missingScenarios = [...Object.keys(client.graph.plans), ...Object.keys(server.graph.plans)].some(
           (id) => !fleet.scenarios?.[id]?.length,
         );
+        const routes = server.routes;
+        const routesKnown = Array.isArray(routes);
         const deployment = {
           environment: fleet.environment,
           baseline: { build: from, routes: client.routes ?? [] },
-          candidate: { build: to, routes: server.routes },
+          candidate: { build: to, routes: routesKnown ? routes : [] },
           scenarios: fleet.scenarios,
         };
-        if (!missingScenarios) checkDeployment(deployment, [client.graph, server.graph]);
+        if (routesKnown && !missingScenarios) checkDeployment(deployment, [client.graph, server.graph]);
         const match = comparePair(
           client.graph,
           server.graph,
@@ -75,9 +78,10 @@ export async function releaseMatrix(
           'candidate',
           byPair.get(JSON.stringify([from, to])) ?? [],
           deployment,
+          routesKnown,
         );
-        if (missingScenarios && match.status !== 'block' && !receipts?.review) {
-          rows.push({ ...pair, status: 'unknown', reason: 'missing required scenarios', impact });
+        if ((!routesKnown || missingScenarios) && match.status !== 'block' && !receipts?.review) {
+          rows.push(routesKnown ? { ...pair, status: 'unknown', reason: 'missing required scenarios', impact } : unknown);
           continue;
         }
         rows.push({

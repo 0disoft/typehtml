@@ -21,6 +21,7 @@ export function comparePair(
   to: 'baseline' | 'candidate',
   evidence: readonly Observation[],
   deployment?: Deployment,
+  routesKnown = true,
 ) {
   const actions = Object.values(client.plans).map((plan) => {
     const target = server.plans[plan.id];
@@ -52,10 +53,11 @@ export function comparePair(
                 ? 'verify keyed replay'
                 : 'collect required scenario evidence',
     });
-    if (deployment ? !deployment[to].routes.includes(plan.url) : !target || target.url !== plan.url)
+    if (routesKnown && (deployment ? !deployment[to].routes.includes(plan.url) : !target || target.url !== plan.url))
       return result('block', 'route-not-served');
     if (observations.some((e) => e.status === 'fail' || e.receipts === 'conflict'))
       return result('block', 'replay-failed');
+    if (!routesKnown) return result('unknown', 'missing build or route inventory');
     if (deployment && !deployment.scenarios?.[plan.id]?.length)
       return result('unknown', 'missing required scenarios');
     if (deployment)
