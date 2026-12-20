@@ -68,3 +68,28 @@ test('both submission APIs cancel unread bodies with an unexpected media type', 
   expect(await submitDetailed(target, new URLSearchParams(), options)).toEqual({ kind: 'protocol-error' });
   expect(cancellations).toBe(2);
 });
+
+test('submitDetailed cancels a response returned after the request was aborted', async () => {
+  const controller = new AbortController();
+  const reason = new Error('cancelled during send');
+  const cancellations: unknown[] = [];
+  const response = new Response(new ReadableStream<Uint8Array>({
+    cancel(value) { cancellations.push(value); },
+  }), { headers: { 'Content-Type': MEDIA } });
+  const result = await submitDetailed(
+    { formId: 'a', actionId: 's', url: '/s', digest: 'd', multipart: false },
+    new URLSearchParams(),
+    {
+      origin: 'https://x.test',
+      signal: controller.signal,
+      send: async () => {
+        controller.abort(reason);
+        return response;
+      },
+    },
+  );
+  expect(result).toEqual({ kind: 'cancelled' });
+  expect(cancellations).toHaveLength(1);
+  expect(cancellations[0]).toBe(reason);
+  expect(response.body?.locked).toBe(false);
+});

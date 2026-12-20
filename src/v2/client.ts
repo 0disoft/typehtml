@@ -114,7 +114,10 @@ export async function submitDetailed(...args: Parameters<typeof prepare>) {
     phase = 'send';
     const response = await (opts?.send ?? fetch)(request);
     phase = 'read';
-    request.signal.throwIfAborted();
+    if (request.signal.aborted) {
+      void response.body?.cancel(request.signal.reason).catch(() => {});
+      return { kind: 'cancelled' } as const;
+    }
     const status = response.status;
     if (status !== 200 && status !== 422) {
       void response.body?.cancel().catch(() => {});
