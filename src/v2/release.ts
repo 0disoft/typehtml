@@ -56,6 +56,8 @@ export function comparePair(
       return result('block', 'route-not-served');
     if (observations.some((e) => e.status === 'fail' || e.receipts === 'conflict'))
       return result('block', 'replay-failed');
+    if (deployment && !deployment.scenarios?.[plan.id]?.length)
+      return result('unknown', 'missing required scenarios');
     if (deployment)
       for (const name of deployment.scenarios[plan.id]!) {
         const matching = observations.filter((e) => e.scenario === name && e.status === 'pass');

@@ -57,3 +57,31 @@ test('three live builds, canary and rollback require fresh inventory', async () 
   expect(blocked.rollout.decision).toBe('READY');
   expect(blocked.rollback.decision).toBe('BLOCKED');
 });
+
+test('missing scenarios cannot mask known blockers for another action', async () => {
+  const graph = await defineForm({
+    ...base,
+    actions: { ...base.actions, edit: { ...base.actions.save, path: '/edit' } },
+  });
+  const build = { build: 'current', graph, routes: [graph.plans.save!.url, graph.plans.edit!.url] };
+  const fleet = {
+    environment: 'test', complete: true, builds: [build],
+    clients: ['current'], servers: ['current'], rollback: ['current'],
+    scenarios: { save: ['submit'] },
+  };
+  const opts = { fixtureDigest: 'a'.repeat(64), ttlMs: 100, now: () => 50 };
+  const records = await collectEvidence(graph, graph, {
+    ...fleet, baseline: build, candidate: build, scenarios: { ...fleet.scenarios, edit: ['submit'] },
+  }, async (ctx) => ({ ...(await probe(ctx)), check: () => ctx.action !== 'save' }), opts);
+  expect((await releaseMatrix(fleet, [], opts)).decision).toBe('INCOMPLETE');
+  const failed = await releaseMatrix(fleet, records, opts);
+  expect(failed.decision).toBe('BLOCKED');
+  expect(failed.rollout.rows[0]).toMatchObject({
+    status: 'block', actions: expect.arrayContaining([expect.objectContaining({ action: 'save', reason: 'replay-failed' })]),
+  });
+  const missing = await releaseMatrix({ ...fleet, builds: [{ ...build, routes: [graph.plans.edit!.url] }] }, [], opts);
+  expect(missing.rollback.decision).toBe('BLOCKED');
+  expect(missing.rollback.rows[0]).toMatchObject({
+    actions: expect.arrayContaining([expect.objectContaining({ action: 'save', reason: 'route-not-served' })]),
+  });
+});

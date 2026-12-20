@@ -58,21 +58,16 @@ export async function releaseMatrix(
         if (!diffs.has(key)) diffs.set(key, directionalImpact(client.graph, server.graph, consumers));
         const impact = diffs.get(key)!;
         const receipts = inventory.get(to);
-        if (
-          [...Object.keys(client.graph.plans), ...Object.keys(server.graph.plans)].some(
-            (id) => !fleet.scenarios?.[id]?.length,
-          )
-        ) {
-          rows.push({ ...pair, status: 'unknown', reason: 'missing required scenarios', impact });
-          continue;
-        }
+        const missingScenarios = [...Object.keys(client.graph.plans), ...Object.keys(server.graph.plans)].some(
+          (id) => !fleet.scenarios?.[id]?.length,
+        );
         const deployment = {
           environment: fleet.environment,
           baseline: { build: from, routes: client.routes ?? [] },
           candidate: { build: to, routes: server.routes },
           scenarios: fleet.scenarios,
         };
-        checkDeployment(deployment, [client.graph, server.graph]);
+        if (!missingScenarios) checkDeployment(deployment, [client.graph, server.graph]);
         const match = comparePair(
           client.graph,
           server.graph,
@@ -81,6 +76,10 @@ export async function releaseMatrix(
           byPair.get(JSON.stringify([from, to])) ?? [],
           deployment,
         );
+        if (missingScenarios && match.status !== 'block' && !receipts?.review) {
+          rows.push({ ...pair, status: 'unknown', reason: 'missing required scenarios', impact });
+          continue;
+        }
         rows.push({
           ...pair,
           ...match,
