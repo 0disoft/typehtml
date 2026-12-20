@@ -71,7 +71,10 @@ export async function inspectHtml(graph: Graph, html: string) {
           if (scalars.has(c.name)) problems.push('DUPLICATE_KEY:' + c.name);
           scalars.add(c.name);
         }
-        if (protocol) continue;
+        if (protocol) {
+          if (plan.multipart && c.type === 'file') problems.push('CONTROL:' + c.name);
+          continue;
+        }
         const warn = (code: string) =>
           findings.push({ code: code + ':' + c.name, line: c.location.line, column: c.location.column });
         if (resolved) {

@@ -757,3 +757,33 @@ test('Doctor rejects simultaneous duplicate text scalars but allows arrays and a
     }
   }
 });
+
+test('multipart protocol fields must be text entries, not uploads', async () => {
+  const definition = {
+    ...base,
+    actions: { save: { ...base.actions.save, multipart: {} } },
+  };
+  const graph = await defineForm(definition);
+  const form = (control: string) =>
+    '<form method=post enctype=multipart/form-data action="' + graph.plans.save!.url +
+    '"><input name=_bc_csrf value=fixture><input name=qty value=1>' + control + '</form>';
+  const html = form('<input type=file name=_bc_revision>');
+  expect((await inspectHtml(graph, html)).problems).toEqual(['CONTROL:_bc_revision']);
+  const report = await inspectWorkspace({
+    format: 'typehtml-verify/6',
+    projects: [{ id: 'app', definition, checks: [{ id: 't', action: 'save', kind: 'template', html }] }],
+  }, 'dev');
+  expect(report.passed).toBe(false);
+  const entries = [{ key: 'qty', value: '1' }];
+  const rejected = await runScenario(graph, {
+    action: 'save', entries, files: [{ field: '_bc_revision', name: 'rev.txt', text: '1' }],
+    expect: { status: 400, executions: 0 },
+  });
+  expect(rejected.status).toBe('passed');
+  const valid = form('<input type=hidden name=_bc_revision value=1>');
+  expect((await inspectHtml(graph, valid)).problems).toEqual([]);
+  const accepted = await runScenario(graph, {
+    action: 'save', entries, revision: '1', expect: { status: 200, executions: 1 },
+  });
+  expect(accepted.status).toBe('passed');
+});
