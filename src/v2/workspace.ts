@@ -1,6 +1,6 @@
 import { createCompiler, hash, keys, type Definition } from './graph.ts';
 import { verify, type Checkpoint } from './verify.ts';
-import { inspectHtml } from './doctor.ts';
+import { inspectHtml, submittedControls } from './doctor.ts';
 import { decode } from './decode.ts';
 import { WireError, type FormEntry } from '../runtime/wire.ts';
 import { validateOutputObject } from '../runtime/output.ts';
@@ -144,7 +144,10 @@ export function discoverConsumers(workspace: Workspace, formId: string): Consume
       };
       switch (check.kind) {
         case 'template':
-          for (const c of parseHtmlDocument(check.html, 'https://fixture.invalid').controls) if (c.name) record(c.name);
+          for (const c of parseHtmlDocument(check.html, 'https://fixture.invalid').controls) {
+            if (c.name) record(c.name);
+            for (const entry of submittedControls([c], c)) record(entry.name);
+          }
           break;
         case 'evidence':
           record(check.node);

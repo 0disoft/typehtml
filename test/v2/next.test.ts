@@ -533,3 +533,32 @@ test('patch impact includes fields read from the fixture snapshot', async () => 
   const report = directionalImpact(await defineForm(definition), await defineForm(reduced), consumers);
   expect(report.changes.find((change) => change.node === 'qty')?.affected).toEqual(['app/edit']);
 });
+
+test('template impact includes direction and image coordinate fields supplied by native controls', async () => {
+  const definition = {
+    ...base,
+    fields: {
+      ...base.fields, memo: { type: 'string' }, dir: { type: 'string' },
+      x: { type: 'integer' }, y: { type: 'integer' },
+    },
+  } as const;
+  const graph = await defineForm(definition);
+  const workspace = {
+    format: 'typehtml-verify/6',
+    projects: [{
+      id: 'app', definition,
+      checks: [{
+        kind: 'template', action: 'save', id: 'form',
+        html: '<form method=post action="' + graph.plans.save!.url + '"><input name=_bc_csrf><input name=qty>' +
+          '<textarea name=memo dirname=dir></textarea><input type=image>' +
+          '<input name=memo dirname=ignored disabled></form>',
+      }],
+    }],
+  } as const;
+  expect((await inspectWorkspace(workspace, 'dev')).passed).toBe(true);
+  const consumers = discoverConsumers(workspace, base.id);
+  expect(consumers[0]?.nodes).not.toContain('ignored');
+  const report = directionalImpact(graph, await defineForm(base), consumers);
+  for (const name of ['dir', 'x', 'y', 'memo'])
+    expect(report.changes.find((change) => change.node === name)?.affected).toEqual(['app/form']);
+});

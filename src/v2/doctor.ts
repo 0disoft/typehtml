@@ -9,7 +9,10 @@ import {
 import { prefixes } from './entry-list.ts';
 import { resolveField } from './decode.ts';
 
-function* submittedControls(controls: readonly ControlFact[], submitter: ControlFact | null) {
+export function* submittedControls(
+  controls: readonly ControlFact[],
+  submitter: ControlFact | null,
+): Generator<ControlFact & { readonly name: string }> {
   for (const control of controls) {
     if (control.disabled || control.type === 'button' || control.type === 'reset') continue;
     if (['submit', 'image'].includes(control.type) && control !== submitter) continue;
