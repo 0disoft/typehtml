@@ -721,3 +721,39 @@ test('template coverage requires controls for positive array and file minima', a
     }
   }
 });
+
+test('Doctor rejects simultaneous duplicate text scalars but allows arrays and alternative controls', async () => {
+  for (const multipart of [false, true]) {
+    for (const mode of ['scalar', 'protocol', 'array']) {
+      const definition = {
+        ...base,
+        fields: { data: mode === 'array'
+          ? { type: 'array' as const, items: { type: 'string' as const } }
+          : { type: 'string' as const } },
+        actions: { save: { ...base.actions.save, ...(multipart && { multipart: {} }) } },
+      };
+      const graph = await defineForm(definition);
+      const key = mode === 'protocol' ? '_bc_csrf' : 'data';
+      const form = (controls: string) => '<form method=post action="' + graph.plans.save!.url + '"' +
+        (multipart ? ' enctype=multipart/form-data' : '') + '><input name=_bc_csrf value=fixture>' + controls + '</form>';
+      const html = form('<input name=data value=a><textarea name=' + key + '>b</textarea>');
+      const repeated = mode === 'array';
+      expect((await inspectHtml(graph, html)).problems).toEqual(repeated ? [] : ['DUPLICATE_KEY:' + key]);
+      const report = await inspectWorkspace({
+        format: 'typehtml-verify/6',
+        projects: [{ id: 'app', definition, checks: [{ id: 't', action: 'save', kind: 'template', html }] }],
+      }, 'dev');
+      expect(report.passed).toBe(repeated);
+      const result = await runScenario(graph, {
+        action: 'save', entries: [{ key: 'data', value: 'a' }, { key, value: 'b' }],
+        expect: { status: repeated ? 200 : 400, executions: repeated ? 1 : 0 },
+      });
+      expect(result.status).toBe('passed');
+      for (const controls of [
+        '<input name=data><input disabled name=data>',
+        '<input type=radio name=data><input type=radio name=data>',
+        '<button name=data>A</button><button name=data>B</button>',
+      ]) expect((await inspectHtml(graph, form(controls))).problems).toEqual([]);
+    }
+  }
+});

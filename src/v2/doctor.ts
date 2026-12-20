@@ -54,18 +54,24 @@ export async function inspectHtml(graph: Graph, html: string) {
       const identities = new Set<string>();
       const counts = new Map<string, number>();
       const supplied = new Set<string>();
+      const scalars = new Set<string>();
       for (const c of submittedControls(form.controls, submitter)) {
         supplied.add(c.name);
+        const protocol = [
+          '_bc_csrf',
+          '_bc_revision',
+          ...(plan.action.patch ? ['_bc_patch'] : []),
+          ...(plan.action.requestKey ? ['_bc_request'] : []),
+        ].includes(c.name);
+        const resolved = protocol ? undefined : resolveField(plan.fields, c.name);
         if (
-          [
-            '_bc_csrf',
-            '_bc_revision',
-            ...(plan.action.patch ? ['_bc_patch'] : []),
-            ...(plan.action.requestKey ? ['_bc_request'] : []),
-          ].includes(c.name)
-        )
-          continue;
-        const resolved = resolveField(plan.fields, c.name);
+          (protocol || (resolved && resolved.node.type !== 'array' && resolved.node.type !== 'file')) &&
+          !['checkbox', 'radio', 'select', 'file'].includes(c.type)
+        ) {
+          if (scalars.has(c.name)) problems.push('DUPLICATE_KEY:' + c.name);
+          scalars.add(c.name);
+        }
+        if (protocol) continue;
         const warn = (code: string) =>
           findings.push({ code: code + ':' + c.name, line: c.location.line, column: c.location.column });
         if (resolved) {
