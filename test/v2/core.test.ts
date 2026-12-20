@@ -820,3 +820,40 @@ test('Doctor counts a select toward required coverage only when it has an enable
     expect(result.status).toBe('passed');
   }
 });
+
+test('a single-select dropdown contributes an unconditional entry to scalar duplicate checks', async () => {
+  for (const multipart of [false, true]) {
+    for (const array of [false, true]) {
+      const definition = {
+        ...base,
+        fields: { data: array
+          ? { type: 'array' as const, items: { type: 'string' as const } }
+          : { type: 'string' as const } },
+        actions: { save: { ...base.actions.save, ...(multipart && { multipart: {} }) } },
+      };
+      const graph = await defineForm(definition);
+      const form = (attrs: string, extra = '') =>
+        '<form method=post action="' + graph.plans.save!.url + '"' + (multipart ? ' enctype=multipart/form-data' : '') +
+        '><input name=_bc_csrf value=fixture><input name=data value=a><select name=data ' + attrs + '>' +
+        extra + '<option>b</option></select></form>';
+      const html = form('');
+      const native = parseHtmlDocument(html, 'https://fixture.invalid/').forms[0]!;
+      const entries = collectFormEntries(native, null).entries
+        .filter((entry) => entry.name === 'data')
+        .map(({ name, value }) => ({ key: name, value }));
+      expect(entries.map((entry) => entry.value)).toEqual(['a', 'b']);
+      const result = await runScenario(graph, {
+        action: 'save', entries, expect: { status: array ? 200 : 400, executions: array ? 1 : 0 },
+      });
+      expect(result.status).toBe('passed');
+      const report = await inspectWorkspace({
+        format: 'typehtml-verify/6',
+        projects: [{ id: 'app', definition, checks: [{ id: 't', action: 'save', kind: 'template', html }] }],
+      }, 'dev');
+      expect(report.passed).toBe(array);
+      expect((await inspectHtml(graph, form('size=1'))).problems).toEqual(array ? [] : ['DUPLICATE_KEY:data']);
+      for (const conditional of [form('multiple'), form('size=2'), form('', '<option disabled selected>a</option>')])
+        expect((await inspectHtml(graph, conditional)).problems).toEqual([]);
+    }
+  }
+});

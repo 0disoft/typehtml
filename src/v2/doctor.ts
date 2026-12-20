@@ -31,6 +31,12 @@ export function* submittedControls(
   }
 }
 
+function alwaysSubmitsText(control: ControlFact) {
+  if (control.tagName !== 'select') return !['checkbox', 'radio', 'file'].includes(control.type);
+  const size = attribute(control.element, 'size') ?? '1';
+  return !control.multiple && /^0*[01]$/.test(size.trim()) && !readSelectChoices(control.element).disabledSelected;
+}
+
 export async function inspectHtml(graph: Graph, html: string) {
   const findings: { code: string; line: number; column: number }[] = [];
   const problems: string[] = [];
@@ -68,7 +74,7 @@ export async function inspectHtml(graph: Graph, html: string) {
         const resolved = protocol ? undefined : resolveField(plan.fields, c.name);
         if (
           (protocol || (resolved && resolved.node.type !== 'array' && resolved.node.type !== 'file')) &&
-          !['checkbox', 'radio', 'select', 'file'].includes(c.type)
+          alwaysSubmitsText(c)
         ) {
           if (scalars.has(c.name)) problems.push('DUPLICATE_KEY:' + c.name);
           scalars.add(c.name);
