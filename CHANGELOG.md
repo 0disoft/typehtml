@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.38.1 — Fix submission cancellation, row feedback and release checks
+
+- Stop cancelled submissions, release response streams and discard stale row and collection errors.
+- Keep edited rows in position when merging server deletions.
+- Correct workspace impact reports, contract comparisons and rollout decisions with incomplete inventories.
+- Detect missing, duplicate and mismatched native form controls in Doctor.
+
 ## 2.38.0 — Stream journal aggregation and verify manifests with isolated probe batches
 
 ## 2.37.0 — Support async atomic receipts and PostgreSQL transaction callbacks
