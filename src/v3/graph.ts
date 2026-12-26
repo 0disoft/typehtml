@@ -5,117 +5,161 @@ import { decodeStrictJson } from '../contract/strict-json-data.ts';
 import { directionalImpact } from '../v2/impact.ts';
 
 export type Fields = Readonly<Record<string, Node>>;
-export type Node = {readonly name:string} & (Exclude<wire.Node,wire.Collection> |
-  (Omit<wire.Collection,'fields'> & {readonly fields: Fields}));
-export type Action = Omit<wire.Action,'fields'> & {
-  readonly fields?:Fields;
-  readonly executionVersion:string;
-  readonly validationVersion?:string;
+export type Node = { readonly name: string } & (
+  | Exclude<wire.Node, wire.Collection>
+  | (Omit<wire.Collection, 'fields'> & { readonly fields: Fields })
+);
+export type Action = Omit<wire.Action, 'fields'> & {
+  readonly fields?: Fields;
+  readonly executionVersion: string;
+  readonly validationVersion?: string;
 };
 export interface Definition {
-  readonly format:'typehtml-form/4';
-  readonly id:string;
-  readonly fields:Fields;
-  readonly actions:Readonly<Record<string,Action>>;
-  readonly retired:readonly string[];
+  readonly format: 'typehtml-form/4';
+  readonly id: string;
+  readonly fields: Fields;
+  readonly actions: Readonly<Record<string, Action>>;
+  readonly retired: readonly string[];
 }
-type Project<F extends Fields,A> = A extends {fields:infer T extends Fields} ? T :
-  A extends {input:readonly (infer K)[]} ? Pick<F,Extract<K,keyof F>> : F;
-export type Selected<D extends Definition,K extends keyof D['actions']> = Project<D['fields'],D['actions'][K]>;
+type Project<F extends Fields, A> = A extends { fields: infer T extends Fields }
+  ? T
+  : A extends { input: readonly (infer K)[] }
+    ? Pick<F, Extract<K, keyof F>>
+    : F;
+export type Selected<D extends Definition, K extends keyof D['actions']> = Project<D['fields'], D['actions'][K]>;
 export type Input<F extends Fields> = {
-  readonly [K in keyof F as F[K]['name']]: F[K] extends {fields:infer T extends Fields}
-    ? readonly Input<T>[] : F[K] extends wire.Node ? wire.Input<{item:F[K]}>['item'] : never
+  readonly [K in keyof F as F[K]['name']]: F[K] extends { fields: infer T extends Fields }
+    ? readonly Input<T>[]
+    : F[K] extends wire.Node
+      ? wire.Input<{ item: F[K] }>['item']
+      : never;
 };
-export type ActionInput<D extends Definition,K extends keyof D['actions']> =
-  D['actions'][K] extends {binding:string} ? unknown : Input<Selected<D,K>>;
-export interface Plan extends wire.Plan {
-  readonly protocol:'typehtml-transport/3';
-  readonly formId:string;
-  readonly schema:Fields;
-  readonly validationDigest:string;
-  readonly executionVersion:string;
+export type ActionInput<D extends Definition, K extends keyof D['actions']> = D['actions'][K] extends {
+  binding: string;
 }
-export interface Graph<D extends Definition=Definition> {
-  readonly format:'typehtml-compiled-form/2';
-  readonly definition:D;
-  readonly digest:string;
-  readonly plans:Readonly<Record<string,Plan>>;
-  readonly wire:wire.Graph;
-  readonly owners:Readonly<Record<string,string>>;
+  ? unknown
+  : Input<Selected<D, K>>;
+export interface Plan extends wire.Plan {
+  readonly protocol: 'typehtml-transport/3';
+  readonly formId: string;
+  readonly schema: Fields;
+  readonly validationDigest: string;
+  readonly executionVersion: string;
+}
+export interface Graph<D extends Definition = Definition> {
+  readonly format: 'typehtml-compiled-form/2';
+  readonly definition: D;
+  readonly digest: string;
+  readonly plans: Readonly<Record<string, Plan>>;
+  readonly wire: wire.Graph;
+  readonly owners: Readonly<Record<string, string>>;
 }
 function version(v: unknown) {
-  if(typeof v!=='string'||!v.trim()) throw new TypeError('explicit version required');
+  if (typeof v !== 'string' || !v.trim()) throw new TypeError('explicit version required');
 }
-function identifier(id:string) {
-  if(typeof id!=='string'||fieldPath(id).length!==1) throw new TypeError('invalid field identifier');
+function identifier(id: string) {
+  if (typeof id !== 'string' || fieldPath(id).length !== 1) throw new TypeError('invalid field identifier');
 }
-export async function defineForm<const D extends Definition>(source:D, previous?:Graph):Promise<Graph<D>> {
-  const d=decodeStrictJson(canonicalJson(source),{integerOnly:true}) as unknown as D;
-  wire.keys(d,['format','id','fields','actions','retired']);
-  if(d.format!=='typehtml-form/4'||!Array.isArray(d.retired)) throw new TypeError('expected typehtml-form/4 with retired IDs');
-  const retired=new Set(d.retired);
-  if(retired.size!==d.retired.length) throw new TypeError('duplicate retired ID');
-  for(const id of retired) identifier(id);
-  const owners:Record<string,string>=Object.create(null);
-  function project(fields:Fields,parent:string):wire.Fields {
+export async function defineForm<const D extends Definition>(source: D, previous?: Graph): Promise<Graph<D>> {
+  const d = decodeStrictJson(canonicalJson(source), { integerOnly: true }) as unknown as D;
+  wire.keys(d, ['format', 'id', 'fields', 'actions', 'retired']);
+  if (d.format !== 'typehtml-form/4' || !Array.isArray(d.retired))
+    throw new TypeError('expected typehtml-form/4 with retired IDs');
+  const retired = new Set(d.retired);
+  if (retired.size !== d.retired.length) throw new TypeError('duplicate retired ID');
+  for (const id of retired) identifier(id);
+  const owners: Record<string, string> = Object.create(null);
+  function project(fields: Fields, parent: string): wire.Fields {
     wire.keys(fields);
-    const names=new Set<string>();
-    return Object.fromEntries(Object.entries(fields).map(([id,node])=>{
-      identifier(id);
-      wire.keys(node);
-      identifier(node.name);
-      if(retired.has(id)||Object.hasOwn(owners,id)||names.has(node.name)) throw new TypeError('duplicate or retired field: '+id);
-      owners[id]=parent;
-      names.add(node.name);
-      const {name,...shape}=node;
-      return [id,shape.type==='collection'?{...shape,fields:project(shape.fields,parent+'/'+id)}:shape];
-    }));
+    const names = new Set<string>();
+    return Object.fromEntries(
+      Object.entries(fields).map(([id, node]) => {
+        identifier(id);
+        wire.keys(node);
+        identifier(node.name);
+        if (retired.has(id) || Object.hasOwn(owners, id) || names.has(node.name))
+          throw new TypeError('duplicate or retired field: ' + id);
+        owners[id] = parent;
+        names.add(node.name);
+        const { name, ...shape } = node;
+        return [
+          id,
+          shape.type === 'collection' ? { ...shape, fields: project(shape.fields, parent + '/' + id) } : shape,
+        ];
+      }),
+    );
   }
-  const fields=project(d.fields,'shared');
-  const actions=Object.fromEntries(wire.keys(d.actions).map(id=>{
-    const {executionVersion,validationVersion,fields:local,...action}=d.actions[id]!;
-    version(executionVersion);
-    if(action.binding||action.rules||validationVersion!==undefined) version(validationVersion);
-    return [id,local===undefined?action:{...action,fields:project(local,'action:'+id)}];
-  }));
-  if(previous) {
-    if(previous.definition.id!==d.id) throw new TypeError('different form');
-    for(const id of previous.definition.retired) if(!retired.has(id)) throw new TypeError('lost retired ID: '+id);
-    for(const [id,parent] of Object.entries(previous.owners))
-      if(owners[id]!==parent&&!retired.has(id)) throw new TypeError('changed owner or missing tombstone: '+id);
+  const fields = project(d.fields, 'shared');
+  const actions = Object.fromEntries(
+    wire.keys(d.actions).map((id) => {
+      const { executionVersion, validationVersion, fields: local, ...action } = d.actions[id]!;
+      version(executionVersion);
+      if (action.binding || action.rules || validationVersion !== undefined) version(validationVersion);
+      return [id, local === undefined ? action : { ...action, fields: project(local, 'action:' + id) }];
+    }),
+  );
+  if (previous) {
+    if (previous.definition.id !== d.id) throw new TypeError('different form');
+    for (const id of previous.definition.retired) if (!retired.has(id)) throw new TypeError('lost retired ID: ' + id);
+    for (const [id, parent] of Object.entries(previous.owners))
+      if (owners[id] !== parent && !retired.has(id)) throw new TypeError('changed owner or missing tombstone: ' + id);
   }
-  const compiled=await wire.defineForm({format:'typehtml-form/3',id:d.id,fields,actions});
-  const plans:Record<string,Plan>=Object.create(null);
-  for(const plan of Object.values(compiled.plans)){
-    const a=d.actions[plan.id]!;
-    const schema=Object.fromEntries(Object.keys(plan.fields).map(id=>[id,(a.fields??d.fields)[id]!]));
-    const validationDigest=await wire.hash(['typehtml-validation/1',d.id,plan.id,plan.fields,a.rules??null,a.binding??null,a.ruleReuse??null,a.validationVersion??null]);
-    const digest=await wire.hash(['typehtml-transport/3',plan.digest,validationDigest,a.executionVersion]);
-    const url=plan.action.path.replace(/\/$/,'')+'/_th/v3/'+plan.id+'/'+digest;
-    plans[plan.id]={...plan,protocol:'typehtml-transport/3',schema,formId:d.id,executionVersion:a.executionVersion,validationDigest,digest,url};
+  const compiled = await wire.defineForm({ format: 'typehtml-form/3', id: d.id, fields, actions });
+  const plans: Record<string, Plan> = Object.create(null);
+  for (const plan of Object.values(compiled.plans)) {
+    const a = d.actions[plan.id]!;
+    const schema = Object.fromEntries(Object.keys(plan.fields).map((id) => [id, (a.fields ?? d.fields)[id]!]));
+    const validationDigest = await wire.hash([
+      'typehtml-validation/1',
+      d.id,
+      plan.id,
+      plan.fields,
+      a.rules ?? null,
+      a.binding ?? null,
+      a.ruleReuse ?? null,
+      a.validationVersion ?? null,
+    ]);
+    const digest = await wire.hash(['typehtml-transport/3', plan.digest, validationDigest, a.executionVersion]);
+    const url = plan.action.path.replace(/\/$/, '') + '/_th/v3/' + plan.id + '/' + digest;
+    plans[plan.id] = {
+      ...plan,
+      protocol: 'typehtml-transport/3',
+      schema,
+      formId: d.id,
+      executionVersion: a.executionVersion,
+      validationDigest,
+      digest,
+      url,
+    };
   }
-  const digest=await wire.hash(d);
-  return wire.freeze({format:'typehtml-compiled-form/2',definition:d,digest,plans,owners,wire:{...compiled,digest,plans}});
+  const digest = await wire.hash(d);
+  return wire.freeze({
+    format: 'typehtml-compiled-form/2',
+    definition: d,
+    digest,
+    plans,
+    owners,
+    wire: { ...compiled, digest, plans },
+  });
 }
-export function compareForms(before:Graph,after:Graph) {
-  const report=directionalImpact(before.wire,after.wire);
-  const renamed=[];
-  for(const [action,plan] of Object.entries(before.plans)){
-    const next=after.plans[action];
-    if(!next) continue;
-    function names(fields:Fields, prefix='', out=new Map<string,string>()){
-      for(const [id,node] of Object.entries(fields)){
-        out.set(prefix+id,node.name);
-        if(node.type==='collection') names(node.fields,prefix+id+'[].',out);
+export function compareForms(before: Graph, after: Graph) {
+  const report = directionalImpact(before.wire, after.wire);
+  const renamed = [];
+  for (const [action, plan] of Object.entries(before.plans)) {
+    const next = after.plans[action];
+    if (!next) continue;
+    function names(fields: Fields, prefix = '', out = new Map<string, string>()) {
+      for (const [id, node] of Object.entries(fields)) {
+        out.set(prefix + id, node.name);
+        if (node.type === 'collection') names(node.fields, prefix + id + '[].', out);
       }
       return out;
     }
-    const prior=names(plan.schema);
-    for(const [path,node] of names(next.schema)){
-      const old=prior.get(path);
-      if(old && old!==node)
-        renamed.push({action,path,from:old,to:node});
+    const prior = names(plan.schema);
+    for (const [path, node] of names(next.schema)) {
+      const old = prior.get(path);
+      if (old && old !== node) renamed.push({ action, path, from: old, to: node });
     }
   }
-  return {...report,renamed};
+  return { ...report, renamed };
 }

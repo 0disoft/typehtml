@@ -1,40 +1,41 @@
-import {readFile,writeFile} from 'node:fs/promises';
-import {load,graphAt} from '../v2/cli.ts';
-import {defineForm,compareForms,type Definition} from './graph.ts';
-import {migrateV2} from './migration.ts';
-import {buildManifest,compareManifest} from './release.ts';
-import {inspectHtml} from '../v2/doctor.ts';
-export async function run(args:string[]){
-  function option(name:string){
-    const index=args.indexOf('--'+name);
-    const value=args[index+1];
-    if(index<0||!value||value.startsWith('--'))throw new TypeError('expected --'+name);
+import { readFile, writeFile } from 'node:fs/promises';
+import { load, graphAt } from '../v2/cli.ts';
+import { defineForm, compareForms, type Definition } from './graph.ts';
+import { migrateV2 } from './migration.ts';
+import { buildManifest, compareManifest } from './release.ts';
+import { inspectHtml } from '../v2/doctor.ts';
+export async function run(args: string[]) {
+  function option(name: string) {
+    const index = args.indexOf('--' + name);
+    const value = args[index + 1];
+    if (index < 0 || !value || value.startsWith('--')) throw new TypeError('expected --' + name);
     return value;
   }
-  const graph=async (path:string)=>defineForm(await load(path) as unknown as Definition);
-  if(args[0]==='migrate'){
-    const old=await graphAt(option('from'));
-    const result=await migrateV2(old,option('execution-version'),option('validation-version'));
-    if(args.includes('--to'))await writeFile(option('to'),JSON.stringify(result.definition,null,2)+'\n',{flag:'wx'});
+  const graph = async (path: string) => defineForm((await load(path)) as unknown as Definition);
+  if (args[0] === 'migrate') {
+    const old = await graphAt(option('from'));
+    const result = await migrateV2(old, option('execution-version'), option('validation-version'));
+    if (args.includes('--to'))
+      await writeFile(option('to'), JSON.stringify(result.definition, null, 2) + '\n', { flag: 'wx' });
     return result;
   }
-  if(args[0]==='impact'){
-    const before=await graph(option('from'));
-    const after=await defineForm(await load(option('to')) as unknown as Definition,before);
-    return compareForms(before,after);
+  if (args[0] === 'impact') {
+    const before = await graph(option('from'));
+    const after = await defineForm((await load(option('to'))) as unknown as Definition, before);
+    return compareForms(before, after);
   }
-  const current=await graph(option('contract'));
-  if(args[0]==='doctor'){
-    const report=await inspectHtml(current.wire,await readFile(option('html'),'utf8'));
-    if(report.problems.length)process.exitCode=2;
-    return {...report,format:'typehtml-html-check/4'};
+  const current = await graph(option('contract'));
+  if (args[0] === 'doctor') {
+    const report = await inspectHtml(current.wire, await readFile(option('html'), 'utf8'));
+    if (report.problems.length) process.exitCode = 2;
+    return { ...report, format: 'typehtml-html-check/4' };
   }
-  const manifest=buildManifest(current,option('build'));
-  if(args.includes('--inventory')){
-    const report=compareManifest(manifest,await load(option('inventory')));
-    if(!report.matches&&args.includes('--enforce'))process.exitCode=2;
+  const manifest = buildManifest(current, option('build'));
+  if (args.includes('--inventory')) {
+    const report = compareManifest(manifest, await load(option('inventory')));
+    if (!report.matches && args.includes('--enforce')) process.exitCode = 2;
     return report;
   }
-  if(args.includes('--to'))await writeFile(option('to'),JSON.stringify(manifest,null,2)+'\n',{flag:'wx'});
+  if (args.includes('--to')) await writeFile(option('to'), JSON.stringify(manifest, null, 2) + '\n', { flag: 'wx' });
   return manifest;
 }
