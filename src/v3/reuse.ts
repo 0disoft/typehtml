@@ -26,6 +26,9 @@ class Cache {
   private comparisons = 0;
   private generation = 0;
   constructor(private readonly limit: number) {}
+  get epoch() {
+    return this.generation;
+  }
   stats() {
     return { size: this.entries.size, hits: this.hits, comparisons: this.comparisons, disabled: [...this.blocked] };
   }
@@ -37,10 +40,9 @@ class Cache {
     this.blocked.add(rule);
     this.clear();
   }
-  async check(rule: string, mode: Policy['mode'], key: string, run: Check, signal: AbortSignal) {
+  async check(epoch: number, rule: string, mode: Policy['mode'], key: string, run: Check, signal: AbortSignal) {
     signal.throwIfAborted();
-    if (this.blocked.has(rule)) return run();
-    const epoch = this.generation;
+    if (epoch !== this.generation || this.blocked.has(rule)) return run();
     const prior = this.entries.get(key);
     if (prior === true && mode === 'reuse') {
       this.hits++;
@@ -52,15 +54,16 @@ class Cache {
     try {
       issues = await run();
     } catch (error) {
-      if (!signal.aborted && prior !== undefined) this.mismatch(rule);
+      if (epoch === this.generation && !signal.aborted && prior !== undefined) this.mismatch(rule);
       throw error;
     }
     signal.throwIfAborted();
+    if (epoch !== this.generation) return issues;
     if (issues.length) {
       if (prior !== undefined || this.entries.has(key)) {
         this.mismatch(rule);
       }
-    } else if (epoch === this.generation && !this.blocked.has(rule)) {
+    } else {
       if (prior !== undefined) this.comparisons++;
       this.entries.delete(key);
       this.entries.set(key, prior !== undefined);
@@ -170,6 +173,7 @@ export function prepareReuse<P>(graph: Graph, policy: ValidationReuse<P>) {
   return (ctx: Context<P>, value: Record<string, unknown>): RuleDispatch | undefined => {
     const rules = plans.get(ctx.plan);
     if (!rules) return;
+    const epoch = cache.epoch;
     const context = policy.context(ctx);
     if (!context || typeof context.scope !== 'string' || !context.scope.trim()) return;
     const { source, scope } = context;
@@ -201,13 +205,13 @@ export function prepareReuse<P>(graph: Graph, policy: ValidationReuse<P>) {
         const batch = await sha256Utf8(JSON.stringify([prefix, scope, 'rows', rows.map((r) => r[node.key])]));
         return spec.evaluate(ctx.input, signal, async (index, run) => {
           const key = JSON.stringify([batch, index, rows[index]]);
-          return cache.check(name, mode, key.length > 2048 ? await sha256Utf8(key) : key, run, signal);
+          return cache.check(epoch, name, mode, key.length > 2048 ? await sha256Utf8(key) : key, run, signal);
         });
       }
       const key = await sha256Utf8(
         JSON.stringify([prefix, scope, 'rule', deps.map((dep) => project(ctx.plan.fields, value, dep))]),
       );
-      return cache.check(name, mode, key, () => rule(ctx.input, signal), signal);
+      return cache.check(epoch, name, mode, key, () => rule(ctx.input, signal), signal);
     };
   };
 }

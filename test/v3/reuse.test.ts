@@ -332,3 +332,33 @@ test('clear fences pending success and the cache respects its capacity', async (
   for (const value of [1, 1, 2, 1]) expect((await route(post(graph, 'f17=' + value))).status).toBe(200);
   expect(cache.stats()).toMatchObject({ size: 1, hits: 0, comparisons: 1 });
 });
+
+test('a request already in validation cannot repopulate a cleared cache with subsequent rules', async () => {
+  const cache = createRuleCache();
+  const graph = await defineForm({
+    ...base,
+    actions: { save: { ...spec, rules: { first: ['f17'], second: ['f17'] } } },
+  });
+  let calls = 0;
+  const route = createRouter(graph, {
+    ...common,
+    rules: {
+      first: () => {
+        cache.clear();
+        return [];
+      },
+      second: () => {
+        calls++;
+        return [];
+      },
+    },
+    validationReuse: {
+      cache,
+      deterministic: { first: { version: '1' }, second: { version: '1' } },
+      context: () => ({ scope: 'one', source: 'direct' }),
+    },
+  });
+  expect((await route(post(graph, 'f17=2'))).status).toBe(200);
+  expect(calls).toBe(1);
+  expect(cache.stats().size).toBe(0);
+});
