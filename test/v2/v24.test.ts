@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { createRouter, runScenario, mergeEdits, decode, defineForm, diffSnapshots, reconcileSnapshots, applyPatch, rowProps } from '../../src/public.ts';
+import { createRouter, runScenario, mergeEdits, decode, defineForm, diffSnapshots, reconcileSnapshots, applyPatch, rowProps } from '../../src/v2/index.ts';
 import { base, hooks, post } from './core.test.ts';
 export const rowsPlan = async () =>
   (

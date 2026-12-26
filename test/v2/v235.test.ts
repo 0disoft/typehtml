@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { bindIssues, issueMessages, selectEdit, defineForm, createEditSession } from '../../src/public.ts';
+import { bindIssues, issueMessages, selectEdit, defineForm, createEditSession } from '../../src/v2/index.ts';
 import { editStore } from '../../src/integrations/svelte.ts';
 import { base } from './core.test.ts';
 test('localized row and field bindings include descendants only on request', () => {

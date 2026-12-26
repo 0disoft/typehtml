@@ -1,10 +1,31 @@
 import { chromium, firefox, webkit } from 'playwright';
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
-import { defineForm, createRouter, browserTarget, createTemporaryUploadStore } from '@0disoft/typehtml';
+import { v2, v3 } from '@0disoft/typehtml';
+const modern = process.argv.includes('--v3');
+const { defineForm, createRouter, browserTarget } = modern ? v3 : v2;
+import { createTemporaryUploadStore } from '@0disoft/typehtml';
 import { toNodeListener } from '@0disoft/typehtml/adapters/node';
 import assert from 'node:assert/strict';
-const graph = await defineForm({
+const graph = await defineForm(modern ? {
+  format: 'typehtml-form/4',
+  id: 'g', retired: [],
+  fields: {
+    quantity: { name: 'total', type: 'integer', minimum: 1 },
+    items: {
+      name: 'lines', type: 'collection', key: 'id', maxItems: 5,
+      fields: {
+        id: { name: 'key', type: 'string', required: true },
+        qty: { name: 'amount', type: 'integer', minimum: 1 },
+      },
+    },
+  },
+  actions: {
+    save: { path: '/save', output: 'opaque', executionVersion: '1' },
+    upload: { path: '/upload', output: 'opaque', executionVersion: '1', multipart: {},
+      fields: { doc: { name: 'attachment', type: 'file', required: true } } },
+  },
+} : {
   format: 'typehtml-form/3',
   id: 'g',
   fields: {

@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { createRouter, defineForm } from '../../src/public.ts';
+import { createRouter, defineForm } from '../../src/v2/index.ts';
 import { SqliteIdempotencyStore, sqliteReceipts } from '../../src/adapter/sqlite/idempotency-store.ts';
 import { base, hooks, post } from './core.test.ts';
 import { mkdtempSync, rmSync } from 'node:fs';

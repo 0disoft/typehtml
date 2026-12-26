@@ -1,6 +1,6 @@
 import { test, expect } from 'bun:test';
 import { sourceIndex, indexControls, definitionPath } from '../../src/v2/editor-index.ts';
-import { defineForm } from '../../src/public.ts';
+import { defineForm } from '../../src/v2/index.ts';
 import { base } from './core.test.ts';
 test('definition ranges count CR, LF and CRLF as one editor line each', async () => {
   const graph = await defineForm(base);

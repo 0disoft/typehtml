@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { createEditSession, defineForm } from '../../src/public.ts';
+import { createEditSession, defineForm } from '../../src/v2/index.ts';
 import { base } from './core.test.ts';
 const plan = (await defineForm({ ...base, actions: { save: { ...base.actions.save, patch: true } } })).plans.save!;
 const s = (value: string, revision = '1') => ({ revision, entries: [{ key: 'qty', value }] });

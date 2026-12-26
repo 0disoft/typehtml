@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { mergeEdits, reconcileDetailed, rowProps } from '../../src/public.ts';
+import { mergeEdits, reconcileDetailed, rowProps } from '../../src/v2/index.ts';
 import { rowsPlan } from './v24.test.ts';
 test('order decisions are shared while defaults differ', async () => {
   const p = await rowsPlan();
@@ -31,4 +31,4 @@ test('object prototype names cannot implicitly resolve a conflict', async () => 
   expect(reconcileDetailed(plan, s('a'), s('b'), s('c'))).toMatchObject({ kind: 'conflict', conflicts: ['toString'] });
 });
 import { base } from './core.test.ts';
-import { defineForm } from '../../src/public.ts';
+import { defineForm } from '../../src/v2/index.ts';

@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { createRouter, defineForm } from '../../src/public.ts';
+import { createRouter, defineForm } from '../../src/v2/index.ts';
 import { base, hooks, post } from './core.test.ts';
 test('keyed actions await async receipts before responding', async () => {
   const graph = await defineForm({ ...base, actions: { save: { ...base.actions.save, requestKey: true } } });

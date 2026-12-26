@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { defineForm, bindFields } from '../../src/public.ts';
+import { defineForm, bindFields } from '../../src/v2/index.ts';
 import { base } from './core.test.ts';
 test('bind projected controls and collection identities', async () => {
   const g = await defineForm({

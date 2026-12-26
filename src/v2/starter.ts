@@ -37,7 +37,8 @@ export function starter(runtime: 'node' | 'bun', vendored: boolean, verify: bool
     'form.json': json(definition),
     '.gitignore': 'node_modules/\ngenerated/\n',
     'app.mjs': `import {readFile} from 'node:fs/promises';
-import {defineForm,createRouter,escapeHtml} from '@0disoft/typehtml';
+import {defineForm,createRouter} from '@0disoft/typehtml/v2';
+import {escapeHtml} from '@0disoft/typehtml';
 export const definition=JSON.parse(await readFile(new URL('./form.json',import.meta.url),'utf8'));
 export const graph=await defineForm(definition);
 export const origin='http://127.0.0.1:3000';

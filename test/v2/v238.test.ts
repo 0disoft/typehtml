@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { defineForm, buildManifest, compareManifest, compactEvidence, collectEvidence } from '../../src/public.ts';
+import { defineForm, buildManifest, compareManifest, compactEvidence, collectEvidence } from '../../src/v2/index.ts';
 import { base } from './core.test.ts';
 import { probe } from './v28.test.ts';
 test('manifest does not attest fleet completeness', async () => {

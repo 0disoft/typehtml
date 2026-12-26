@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { defineForm, collectEvidence, freshObservations, MEDIA, type ProbeFactory } from '../../src/public.ts';
+import { defineForm, collectEvidence, freshObservations, MEDIA, type ProbeFactory } from '../../src/v2/index.ts';
 import { base } from './core.test.ts';
 export const probe: ProbeFactory = ({ client, action }) => ({
   origin: 'https://a.test',

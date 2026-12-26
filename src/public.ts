@@ -1,5 +1,5 @@
-/** Public package root since v2. Use the v1 subpath during cutover. */
-export * from './v2/index.ts';
+export * from './v3/index.ts';
+export * as v3 from './v3/index.ts';
 export * as v2 from './v2/index.ts';
 export { createTemporaryUploadStore } from './form/upload-storage.ts';
 export { createIdempotencyKey } from './runtime/fetch-crypto.ts';

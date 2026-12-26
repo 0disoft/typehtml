@@ -1,7 +1,7 @@
 import { SQL } from 'bun';
 import assert from 'node:assert/strict';
 import { postgresReceipts, postgresReceiptSchema } from '../src/adapter/postgres-receipts.ts';
-import { defineForm, createRouter, MEDIA } from '../src/public.ts';
+import { defineForm, createRouter, MEDIA } from '../src/v2/index.ts';
 
 if (!process.env.TYPEHTML_DISPOSABLE_POSTGRES) throw Error('requires disposable PostgreSQL');
 const db = new SQL(process.env.TYPEHTML_DISPOSABLE_POSTGRES);

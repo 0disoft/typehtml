@@ -1,6 +1,6 @@
 import { test, expect } from 'bun:test';
 import { HtmlIndex, renameField } from '../../src/v2/html-index.ts';
-import { defineForm } from '../../src/public.ts';
+import { defineForm } from '../../src/v2/index.ts';
 import { inspectHtml } from '../../src/v2/doctor.ts';
 import { base } from './core.test.ts';
 test('rename previews contract, rule, input projection, name and digest edits', async () => {

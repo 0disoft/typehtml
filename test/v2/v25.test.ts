@@ -1,6 +1,6 @@
 import { test, expect } from 'bun:test';
 import { rowsPlan } from './v24.test.ts';
-import { diffSnapshots, rowProps, applyPatch } from '../../src/public.ts';
+import { diffSnapshots, rowProps, applyPatch } from '../../src/v2/index.ts';
 test('rotate 500 interleaved rows with one move', async () => {
   const p = await rowsPlan();
   const rows = Array.from({ length: 500 }, (_, i) => rowProps(p.fields, [], 'items', String(i)));

@@ -92,3 +92,4 @@ export function createContractFormRouter<const D extends FormContractDefinition,
   });
 }
 export * as v2 from './v2/index.ts';
+export * as v3 from './v3/index.ts';

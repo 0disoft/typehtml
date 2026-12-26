@@ -1,6 +1,6 @@
 import { test, expect } from 'bun:test';
 import { rowsPlan } from './v24.test.ts';
-import { rowProps, reconcileSnapshots, applyPatch } from '../../src/public.ts';
+import { rowProps, reconcileSnapshots, applyPatch } from '../../src/v2/index.ts';
 test('large rotated reconciliations retain row identity and ordering', async () => {
   const plan = await rowsPlan();
   const entries = Array.from({ length: 2000 }, (_, i) => ({

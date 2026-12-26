@@ -23,7 +23,8 @@ try {
   const cli = (...args) => run('node', ['node_modules/@0disoft/typehtml/dist/cli.js', ...args]);
   await write(
     'test.ts',
-    `import {bindFields,defineForm,defineActions,type StandardSchemaV1} from '@0disoft/typehtml';
+    `import {bindFields,defineForm,defineActions} from '@0disoft/typehtml/v2';
+import {type StandardSchemaV1} from '@0disoft/typehtml';
 const g=await defineForm({format:'typehtml-form/3',id:'p',fields:{qty:{type:'integer',required:true},name:{type:'string',required:true}},actions:{
 save:{path:'/save',input:['qty'],output:{type:'object',additionalProperties:false,properties:{total:{type:'integer'}},required:['total']}},
 draft:{path:'/draft',output:'opaque',binding:'trim'}}});
@@ -40,6 +41,20 @@ return {total:ctx.input.qty+1}},success:o=>({location:'/ok/'+o.total.toFixed()})
 draft:{authorize:()=>true,execute:ctx=>ctx.input.normalized.trim(),success:()=>({location:'/ok'})}
 });`,
   );
+  await write('current.ts', `import { defineForm, defineActions, bindFields } from '@0disoft/typehtml';
+const form = await defineForm({
+  format: 'typehtml-form/4', id: 'p', retired: [],
+  fields: { f17: { name: 'qty', required: true, type: 'integer' } },
+  actions: { save: { path: '/save', output: 'opaque', executionVersion: '1' } }
+});
+bindFields(form,'save').qty.props();
+defineActions(form,{allowedOrigins:['https://x.test'],authenticate:()=>({id:1}),csrfToken:()=>'token'},{
+  save:{authorize:()=>true, execute:ctx=>{
+    // @ts-expect-error a wire ID is not an application property
+    ctx.input.f17;
+    return ctx.input.qty.toFixed();
+  },success:()=>({location:'/ok'})}
+});`);
   await write('tsconfig.json', {
     compilerOptions: {
       strict: true,
@@ -50,7 +65,7 @@ draft:{authorize:()=>true,execute:ctx=>ctx.input.normalized.trim(),success:()=>(
       types: [],
       lib: ['ESNext', 'DOM', 'DOM.Iterable'],
     },
-    files: ['test.ts'],
+    files: ['test.ts', 'current.ts'],
   });
   run('bun', [resolve('node_modules/typescript/bin/tsc'), '-p', 'tsconfig.json']);
   console.log('installed consumer type inference passed');
@@ -61,13 +76,26 @@ draft:{authorize:()=>true,execute:ctx=>ctx.input.normalized.trim(),success:()=>(
     actions: { save: { path: '/save', output: 'opaque' } },
   };
   await write('form.json', def);
+  const migrated = JSON.parse(cli('migrate','v3','--from','form.json','--execution-version','1',
+    '--validation-version','1','--to','modern.json'));
+  const field = migrated.ids['shared/qty'];
+  assert.equal(migrated.definition.fields[field].name,'qty');
+  migrated.definition.fields[field].name = 'amount';
+  await write('renamed.json',migrated.definition);
+  assert.equal(JSON.parse(cli('impact','v3','--from','modern.json','--to','renamed.json')).renamed[0].to,'amount');
+  const args3 = ['manifest','v3','--contract','modern.json','--build','web1'];
+  const modern = JSON.parse(cli(...args3,'--to','v3manifest.json'));
+  assert.equal(modern.format,'typehtml-manifest/2');
+  assert.equal(JSON.parse(cli(...args3,'--inventory','v3manifest.json','--enforce')).matches,true);
+  await write('modern.html','<form method="post" action="'+modern.routes[0]+'"><input type="hidden" name="_bc_csrf"><input required type="number" name="'+field+'"><button>Save</button></form>');
+  assert.equal(JSON.parse(cli('doctor','v3','--contract','modern.json','--html','modern.html')).format,'typehtml-html-check/4');
   const manifestArgs = ['manifest', 'v2', '--contract', 'form.json', '--build', 'web1'];
   const manifest = JSON.parse(cli(...manifestArgs, '--to', 'manifest.json'));
   assert.equal(JSON.parse(cli(...manifestArgs, '--inventory', 'manifest.json', '--enforce')).matches, true);
   await write('partial.json', {build: 'web1', routes: []});
   run('node', ['node_modules/@0disoft/typehtml/dist/cli.js', ...manifestArgs, '--inventory', 'partial.json', '--enforce'], 2);
   await write('edit.mjs', `import assert from 'node:assert/strict';
-  import { defineForm } from '@0disoft/typehtml';
+  import { defineForm } from '@0disoft/typehtml/v2';
   import { v2 } from '@0disoft/typehtml/browser';
   import { createEditHook } from '@0disoft/typehtml/adapters/react';
   import { editStore } from '@0disoft/typehtml/adapters/svelte';
@@ -124,7 +152,7 @@ draft:{authorize:()=>true,execute:ctx=>ctx.input.normalized.trim(),success:()=>(
   });
   await write(
     'probe.mjs',
-    `import {createRouter,MEDIA} from '@0disoft/typehtml';
+    `import {createRouter,MEDIA} from '@0disoft/typehtml/v2';
 export function fixture({server}){const origin='https://demo.test';const h=createRouter(server,{allowedOrigins:[origin],authenticate:()=>({}),csrfToken:()=>'test',authorize:()=>true,execute:()=>({}),success:()=>({location:'/ok'})});return {origin,send:t=>h(new Request(origin+t.url,{method:'POST',headers:{origin,accept:MEDIA},body:new URLSearchParams('_bc_csrf=test&qty=3')})),check:r=>r.status==='success'}}`,
   );
   const check = [
@@ -179,6 +207,9 @@ export function fixture({server}){const origin='https://demo.test';const h=creat
     await write('browser.mjs', "import {v2} from '@0disoft/typehtml/browser';export const enhanceForm=v2.enhanceForm;");
     run('bun', ['build', 'browser.mjs', '--target', 'browser', '--outfile', 'client.js']);
     console.log(run('node', ['probe.mjs']));
+    await write('browser.mjs', "export { enhanceForm } from '@0disoft/typehtml/v3/browser';");
+    run('bun', ['build', 'browser.mjs', '--target', 'browser', '--outfile', 'client.js']);
+    console.log(run('node', ['probe.mjs', '--v3']));
   }
 } finally {
   await rm(cwd, { recursive: true, force: true });

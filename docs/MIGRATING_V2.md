@@ -1,7 +1,7 @@
 # TypeHTML v2
 
 Use `@0disoft/typehtml/v2` or the `v2` namespace of the root or Fetch entry.
-The root now exports v2 directly. Move v1 root imports to `@0disoft/typehtml/v1` before upgrading. Regenerate older TypeScript artifacts with the matching CLI. Use --profile v2 for new projects. Older starter profiles retain their v1 imports.
+Since v3, move v2 root imports to the explicit v2 entry. Move v1 root imports to `@0disoft/typehtml/v1` before upgrading. Regenerate older TypeScript artifacts with the matching CLI. Use --profile v2 for new projects. Older starter profiles retain their v1 imports.
 A v2 router only accepts versioned v2 targets. Keep old routes alive until
 open pages and pending operations have drained.
 
@@ -266,7 +266,7 @@ failed requests without printing entry values. `cache` reports why a check ran.
 ### Controls and submission
 
 ```ts
-import { bindFields, browserTarget, submitDetailed } from '@0disoft/typehtml'
+import { bindFields, browserTarget, submitDetailed } from '@0disoft/typehtml/v2'
 const fields = bindFields(graph, 'save')
 const quantity = fields.items.row('sku-1').qty.props()
 const identity = fields.items.identity('sku-1')
@@ -355,7 +355,7 @@ The existing v2 definition and wire formats remain valid. A new action policy ch
 Use `inspectPatch(plan, original, edited, { csrfToken, requestKey })` to calculate the UTF-8 size of the URL-encoded body. The report gives `kind`, `ok` and, when available, `bytes`, `exact`, `reason`, `field`, `actual` and `limit`. Missing host tokens use minimum lengths. Only a `patch` has changes to send. Field validation can still produce 422.
 
 ```ts
-import { createEditSession } from '@0disoft/typehtml';
+import { createEditSession } from '@0disoft/typehtml/v2';
 
 const editor = createEditSession(plan, initial, { historyLimit: 20 });
 editor.set('title', 'Purchase order');

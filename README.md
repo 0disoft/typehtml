@@ -4,7 +4,20 @@ Typed contracts for native HTML forms and server boundaries.
 
 `@0disoft/typehtml` connects typed input schemas, native forms, and server handlers. Use a flat JSON contract or a Standard Schema validator with explicit transport fields. It provides bounded URL-encoded and opt-in multipart parsing, typed decoded input, public output validation, and a Doctor CLI that finds form/contract mismatches. It uses ordinary HTML and standard `Request`/`Response` routes.
 
-This checkout contains **`2.38.1`**. Start with the [v2 migration and runtime guide](docs/MIGRATING_V2.md) and import `@0disoft/typehtml` for versioned actions. Move older root imports to `@0disoft/typehtml/v1`. The examples below describe the retained v1 API. The public npm package is `@0disoft/typehtml`.
+This checkout contains **3.0.0**. The package root and `@0disoft/typehtml/v3` now use stable field IDs. See the [v3 migration and rollback guide](docs/MIGRATING_V3.md). Keep existing applications on [v2](docs/MIGRATING_V2.md) via `@0disoft/typehtml/v2` or on `@0disoft/typehtml/v1` while migrating.
+
+```ts
+import { defineForm, bindFields } from '@0disoft/typehtml';
+
+const form = await defineForm({
+  format: 'typehtml-form/4', id: 'purchase', retired: [],
+  fields: { f17: { name: 'qty', type: 'integer', required: true } },
+  actions: { save: { path: '/save', output: 'opaque', executionVersion: '1' } },
+});
+const quantity = bindFields(form, 'save').qty.props(); // HTML name is f17
+```
+
+## Retained v2 starter and v1 examples
 
 To start a v2 project using the CLI from this version:
 
@@ -18,7 +31,7 @@ npm run verify
 npm run dev
 ```
 
-For an unpublished checkout pass `--package-source artifacts/0disoft-typehtml-2.38.1.tgz` to init after running `bun run pack`.
+For an unpublished checkout pass `--package-source artifacts/0disoft-typehtml-3.0.0.tgz` to init after running `bun run pack`.
 
 For a v1 project, select `--profile contract`. The same declaration drives the
 runtime, the native form, generated browser action identities, and Doctor. Add

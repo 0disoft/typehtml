@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { compileRules, defineForm } from '../../src/public.ts';
+import { compileRules, defineForm } from '../../src/v2/index.ts';
 import { base } from './core.test.ts';
 test('nested selective rules run conservatively for structural changes', async () => {
   const g = await defineForm({

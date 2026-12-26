@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { defineForm, inspectPatch } from '../../src/public.ts';
+import { defineForm, inspectPatch } from '../../src/v2/index.ts';
 import { base } from './core.test.ts';
 test('exact and minimum transport diagnostics do not expose tokens', async () => {
   const plan = (

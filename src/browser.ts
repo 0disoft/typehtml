@@ -10,3 +10,4 @@ export { readFormActionIdentity, type FormActionIdentity } from './form/action-i
 export { keyedFieldName, encodeRowKey, getKeyedRowProps, rowOrderName } from './form/row-address.ts';
 export { SubmissionHttpError, SubmissionTransportError, type SubmissionRetryAfter } from './form/submission-failure.ts';
 export * as v2 from './v2/browser.ts';
+export * as v3 from './v3/browser.ts';

@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.0.0
+
+- Breaking change. Root forms use typehtml-form/4, stable field IDs, versioned validators and execution, scoped edits and v4 submission results. Keep previous routes on /v2 or /v1.
+- Added v3 migration, impact, HTML doctor and manifest commands. See [migration and rollback](docs/MIGRATING_V3.md).
+
 ## 2.38.1 — Fix submission cancellation, row feedback and release checks
 
 - Stop cancelled submissions, release response streams and discard stale row and collection errors.
