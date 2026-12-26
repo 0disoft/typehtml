@@ -215,3 +215,34 @@ test('repeated values and parent changes are checked by ID even for identical la
     details: [{ kind: 'parent', id: 't' }],
   });
 });
+
+test('commit merges against the submitted rows and retains each choice across conflict resolutions', async () => {
+  const graph = await collection('lines');
+  const plan = graph.plans.save!;
+  const session = createEditSession(plan, rows(graph, 'ABC').draft.snapshot);
+  for (const field of ['items{QQ}.q', 'items{Qg}.q', 'items{Qw}.q']) session.set(field, '2');
+  expect(session.prepare().kind).toBe('patch');
+
+  // Reverting A to its original value is still an edit relative to the submitted value.
+  session.set('items{QQ}.q', '1');
+  session.set('items{Qg}.q', '4');
+  const saved = rows(graph, 'CBA', '2', { A: '3', B: '5', C: '6' }).draft.snapshot;
+  session.commit(saved);
+  expect(session.getSnapshot().status).toBe('conflicted');
+  expect(session.conflicts.map(c => c.key).sort()).toEqual(['items{QQ}.q', 'items{Qg}.q']);
+  session.resolve('items{QQ}.q', 'local');
+  expect(session.conflicts.map(c => c.key)).toEqual(['items{Qg}.q']);
+  expect(() => session.prepare()).toThrow('resolve conflicts first');
+  session.resolve('items{Qg}.q', 'remote');
+
+  const expected = rows(graph, 'CBA', '2', { A: '1', B: '5', C: '6' }).draft.snapshot;
+  expect(session.getSnapshot()).toMatchObject({ status: 'dirty', conflicts: [], draft: expected });
+  const next = session.prepare();
+  if (next.kind !== 'patch') throw Error(next.kind);
+  expect(next.patch.revision).toBe('2');
+  expect(next.patch.changes).toEqual([{ op: 'set', name: 'items{QQ}.q', values: ['1'] }]);
+  expect(applyPatch(plan, saved, next.patch)).toEqual(expected);
+  session.commit(snapshot(plan, '3', expected.entries));
+  expect(session.getSnapshot().status).toBe('clean');
+  expect(session.prepare().kind).toBe('unchanged');
+});
