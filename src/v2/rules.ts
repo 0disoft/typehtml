@@ -4,6 +4,7 @@ import type { Fields, Plan } from './graph.ts';
 import type { Change } from './patch.ts';
 
 export type Rule = (input: unknown, signal: AbortSignal) => readonly Issue[] | Promise<readonly Issue[]>;
+export type RuleDispatch = (name: string, rule: Rule) => ReturnType<Rule>;
 function knownRuleAddress(fields: Fields, address: Address): boolean {
   fieldName(address);
   for (let i = 0; i < address.length; i += 2) {
@@ -21,7 +22,7 @@ export function compileRules(plan: Plan, bindings: Readonly<Record<string, Rule>
   const all = Object.entries(plan.action.rules ?? {}).map(([name, dependencies]) => {
     const run = bindings[name];
     if (!Object.hasOwn(bindings, name) || typeof run !== 'function') throw new TypeError('missing rule ' + name);
-    return { run, dependencies };
+    return { name, run, dependencies };
   });
   const index = new Map<string, Set<number>>();
   const always = new Set<number>();
@@ -36,7 +37,7 @@ export function compileRules(plan: Plan, bindings: Readonly<Record<string, Rule>
       index.get(key)!.add(i);
     }
   });
-  return async (input: unknown, signal: AbortSignal, changes?: readonly Change[]) => {
+  return async (input: unknown, signal: AbortSignal, changes?: readonly Change[], dispatch?: RuleDispatch) => {
     const selected = new Set(always);
     if (changes)
       for (const change of changes) {
@@ -44,10 +45,10 @@ export function compileRules(plan: Plan, bindings: Readonly<Record<string, Rule>
           if (affected(dep, change, plan.fields)) for (const i of rules) selected.add(i);
       }
     const issues: Issue[] = [];
-    for (const [i, { run }] of all.entries()) {
+    for (const [i, { name, run }] of all.entries()) {
       if (changes && !selected.has(i)) continue;
       signal.throwIfAborted();
-      for (const issue of await run(input, signal)) {
+      for (const issue of await (dispatch ? dispatch(name, run) : run(input, signal))) {
         if (!knownRuleAddress(plan.fields, issue.address)) throw new TypeError('unknown rule address');
         issues.push({ address: issue.address, code: issue.code });
       }

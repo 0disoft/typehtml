@@ -46,6 +46,14 @@ export interface Hooks<P extends object> extends BoundaryGuards<P>, BoundaryCsrf
   invalid?(issues: readonly Issue[], plan: Plan): string;
 }
 export function createRouter<P extends object>(graph: Graph, hooks: Hooks<P>) {
+  return buildRouter(graph, hooks);
+}
+
+export function buildRouter<P extends object>(
+  graph: Graph,
+  hooks: Hooks<P>,
+  dispatch?: (ctx: Context<P>, value: Record<string, unknown>) => import('./rules.ts').RuleDispatch | undefined,
+) {
   const routes = new Map<string, (request: Request) => Promise<Response>>();
   for (const plan of Object.values(graph.plans)) {
     const { limits, url, multipart, action } = plan;
@@ -108,6 +116,7 @@ export function createRouter<P extends object>(graph: Graph, hooks: Hooks<P>) {
             validator,
             evaluate,
             validated ? changes : undefined,
+            dispatch && ((input, value) => dispatch({ request, principal, input, requestKey, plan, revision, changes }, value)),
           );
           const reply = respond(graph, plan, request, revision, target);
           if (issues.length) return reply.invalid(issues, hooks.invalid);

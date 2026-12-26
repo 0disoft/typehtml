@@ -1,3 +1,4 @@
+import { prepareReuse, type ValidationReuse } from './reuse.ts';
 import * as engine from '../v2/runtime.ts';
 import type { Graph, Plan, Definition, ActionInput } from './graph.ts';
 import { checkSnapshot, isV3, type Snapshot } from './protocol.ts';
@@ -7,6 +8,7 @@ import type { Issue } from '../v2/decode.ts';
 export type Context<P> = Omit<engine.Context<P>, 'plan'> & { readonly plan: Plan };
 export interface Hooks<P extends object>
   extends Omit<engine.Hooks<P>, 'snapshot' | 'authorize' | 'execute' | 'success' | 'invalid'> {
+  validationReuse?: ValidationReuse<P>;
   snapshot?(principal: Readonly<P>, plan: Plan, request: Request): Snapshot | Promise<Snapshot>;
   authorize(ctx: Context<P>): boolean | Promise<boolean>;
   execute(ctx: Context<P>): unknown;
@@ -20,30 +22,35 @@ export function createRouter<P extends object>(graph: Graph, hooks: Hooks<P>) {
     return p;
   }
   const context = (ctx: engine.Context<P>) => Object.freeze({ ...ctx, plan: plan(ctx.plan) });
-  const { snapshot, invalid, ...common } = hooks;
-  return engine.createRouter<P>(graph.wire, {
-    ...common,
-    snapshot:
-      snapshot &&
-      (async (principal, p, request) => {
-        const source = plan(p);
-        const s = await snapshot(principal, source, request);
-        try {
-          checkSnapshot(source, s);
-        } catch {
-          throw new FormHttpError(409, 'REVISION_CONFLICT');
-        }
-        return {
-          revision: s.revision,
-          entries: s.entries,
-          validatedDigest: s.validatedVersion === source.validationDigest ? source.digest : undefined,
-        };
-      }),
-    invalid: invalid && ((issues, p) => invalid(issues, plan(p))),
-    authorize: (ctx) => hooks.authorize(context(ctx)),
-    execute: (ctx) => hooks.execute(context(ctx)),
-    success: (out, ctx) => hooks.success(out, context(ctx)),
-  });
+  const { snapshot, invalid, validationReuse, ...common } = hooks;
+  const dispatch = validationReuse && prepareReuse(graph, validationReuse);
+  return engine.buildRouter<P>(
+    graph.wire,
+    {
+      ...common,
+      snapshot:
+        snapshot &&
+        (async (principal, p, request) => {
+          const source = plan(p);
+          const s = await snapshot(principal, source, request);
+          try {
+            checkSnapshot(source, s);
+          } catch {
+            throw new FormHttpError(409, 'REVISION_CONFLICT');
+          }
+          return {
+            revision: s.revision,
+            entries: s.entries,
+            validatedDigest: s.validatedVersion === source.validationDigest ? source.digest : undefined,
+          };
+        }),
+      invalid: invalid && ((issues, p) => invalid(issues, plan(p))),
+      authorize: (ctx) => hooks.authorize(context(ctx)),
+      execute: (ctx) => hooks.execute(context(ctx)),
+      success: (out, ctx) => hooks.success(out, context(ctx)),
+    },
+    dispatch && ((ctx, value) => dispatch(context(ctx), value)),
+  );
 }
 export function actionInput<D extends Definition, K extends keyof D['actions'] & string>(
   graph: Graph<D>,

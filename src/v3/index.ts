@@ -15,3 +15,4 @@ export { InMemoryIdempotencyStore } from '../form/idempotency-memory.ts';
 export type { Receipts, AsyncReceipts } from '../v2/receipt.ts';
 export { hash } from '../v2/graph.ts';
 export * from './rename.ts';
+export { createRuleCache, rowRule, type ValidationReuse, type RuleCache, type RowCheck } from './reuse.ts';
