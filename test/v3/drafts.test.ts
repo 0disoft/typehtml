@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import {
   captureDraft,
+  createEditSession,
   reconcileVersions,
   resumeDraft,
   renameDraft,
@@ -157,6 +158,26 @@ test('row deletion, same-key insertion and changes to identity do not silently d
     kind: 'conflict',
     details: [{ kind: 'row-key' }],
   });
+});
+
+test('v3 session rebase preserves move versus deletion conflicts in either direction', async () => {
+  const graph = await collection('lines');
+  const plan = graph.plans.save!;
+  const base = rows(graph, 'ABC').draft.snapshot;
+  for (const movedLocally of [true, false]) {
+    const session = createEditSession(plan, base);
+    if (movedLocally) session.move('items', 'B', 'A');
+    else session.remove('items', 'B');
+    const remote = rows(graph, movedLocally ? 'AC' : 'BAC', '2').draft.snapshot;
+    session.rebase(remote);
+    expect(session.getSnapshot().status).toBe('conflicted');
+    expect(session.conflicts).toMatchObject([{ key: 'items{Qg}', kind: 'delete-edit' }]);
+    expect(() => session.prepare()).toThrow('resolve conflicts first');
+    session.resolve('items{Qg}', 'local');
+    const patch = session.prepare();
+    if (patch.kind !== 'patch') throw Error(patch.kind);
+    expect(applyPatch(plan, remote, patch.patch)).toEqual(rows(graph, movedLocally ? 'BAC' : 'AC', '2').draft.snapshot);
+  }
 });
 
 test('deleting a reordered row conflicts even if the cells stayed identical', async () => {

@@ -295,8 +295,9 @@ export function reconcileDetailed(
         [...x.keys()], [...y.keys()], [...z.keys()],
         () => resolve(key + '#order', 'row-order'), false, options?.combineDisjointMoves,
       );
-      const movedLeft = options?.combineDisjointMoves && reordered(x, y);
-      const movedRight = options?.combineDisjointMoves && reordered(x, z);
+      const trackMoves = isV3(plan) || options?.combineDisjointMoves;
+      const movedLeft = trackMoves && reordered(x, y);
+      const movedRight = trackMoves && reordered(x, z);
       for (const id of order) {
         const p = analysis.prefix(key, id);
         const prior = x.get(id),
