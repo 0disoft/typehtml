@@ -117,7 +117,7 @@ export function enhanceForm(form: HTMLFormElement, options: Enhancement) {
   const byPath = new Map(options.actions.map((target) => [target.url, target]));
   const marked = new Map<Element, string | null>();
   let summary: HTMLElement | undefined;
-  const described = new Map<Element, string[]>();
+  const described = new Map<Element, Set<string>>();
   let disposed = false;
   const clear = () => {
     for (const [element, old] of marked)
@@ -128,7 +128,7 @@ export function enhanceForm(form: HTMLFormElement, options: Enhancement) {
     marked.clear();
     summary?.remove();
     for (const [el, ids] of described) {
-      const rest = (el.getAttribute('aria-describedby') ?? '').split(/\s+/).filter((t) => t && !ids.includes(t));
+      const rest = (el.getAttribute('aria-describedby') ?? '').split(/\s+/).filter((t) => t && !ids.has(t));
       if (rest.length) el.setAttribute('aria-describedby', rest.join(' '));
       else el.removeAttribute('aria-describedby');
     }
@@ -201,7 +201,10 @@ export function enhanceForm(form: HTMLFormElement, options: Enhancement) {
           button.form === form;
         const current = new FormData(form, stillSubmitter ? button : null);
         const issues = feedback(data, current, result.issues);
-        const invalid = new Set(issues.map((i) => controlName(i.address)).filter((name) => name && names.has(name)));
+        const issueNames = issues.map(issue => controlName(issue.address));
+        const invalid = new Map<string, Set<string>>();
+        for (const name of issueNames)
+          if (name && names.has(name) && !invalid.has(name)) invalid.set(name, new Set());
         for (const el of controls())
           if (invalid.has(el.getAttribute('name') ?? '')) {
             marked.set(el, el.getAttribute('aria-invalid'));
@@ -213,19 +216,18 @@ export function enhanceForm(form: HTMLFormElement, options: Enhancement) {
           summary.tabIndex = -1;
           summary.setAttribute('role', 'alert');
           summary.setAttribute('data-typehtml-error-summary', '');
-          for (const issue of issues) {
+          for (const [index, issue] of issues.entries()) {
             const item = document.createElement('li');
             item.textContent = view.message(issue);
             item.id = 'th-' + crypto.randomUUID();
             summary.append(item);
-            for (const el of marked.keys())
-              if (el.getAttribute('name') === controlName(issue.address)) {
-                described.set(el, [...(described.get(el) ?? []), item.id]);
-                el.setAttribute(
-                  'aria-describedby',
-                  [el.getAttribute('aria-describedby'), item.id].filter(Boolean).join(' '),
-                );
-              }
+            invalid.get(issueNames[index]!)?.add(item.id);
+          }
+          for (const el of marked.keys()) {
+            const ids = invalid.get(el.getAttribute('name') ?? '');
+            if (!ids?.size) continue;
+            described.set(el, ids);
+            el.setAttribute('aria-describedby', [el.getAttribute('aria-describedby'), ...ids].filter(Boolean).join(' '));
           }
           view.container.append(summary);
           const first = [...marked.keys()].find(
