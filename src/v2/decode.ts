@@ -1,5 +1,5 @@
 import { decodeRowKey } from '../form/row-address.ts';
-import { decodeFormFields, type FormFields } from '../form/fields.ts';
+import { fieldPath, groupFormEntries, validateGroupedFormFields, type FormFields } from '../form/fields.ts';
 import { decodeUploadFields, type UploadFields } from '../form/uploads.ts';
 import type { UploadedFile } from '../form/upload-capability.ts';
 import { WireError, type FormEntry } from '../runtime/wire.ts';
@@ -51,6 +51,18 @@ interface Group {
 function group(): Group {
   return { text: [], files: new Map(), rows: new Map() };
 }
+function prepareGroup(fields: Fields) {
+  const nodes = Object.entries(fields);
+  const text: Record<string, FormFields[string]> = Object.create(null);
+  const uploads: Record<string, UploadFields[string]> = Object.create(null);
+  for (const [name, node] of nodes) {
+    if (node.type === 'file') uploads[name] = node;
+    else if (node.type !== 'collection') text[name] = node;
+  }
+  const declarations = Object.entries(text).map(([name, declaration]) => ({ name, declaration, path: fieldPath(name) }));
+  return { nodes, text, uploads, declarations };
+}
+
 export function decode(
   plan: Plan,
   entries: readonly FormEntry[],
@@ -86,12 +98,16 @@ export function decode(
   }
   for (const { key, value } of entries) add(key, value);
   for (const [name, selected] of files) add(name, selected);
+  const layouts = new Map<Fields, ReturnType<typeof prepareGroup>>();
   let remaining = 32768;
   function visit(fields: Fields, current: Group, prefix: Address): Record<string, unknown> {
     const out: Record<string, unknown> = Object.create(null);
-    const text: Record<string, FormFields[string]> = Object.create(null);
-    const uploads: Record<string, UploadFields[string]> = Object.create(null);
-    for (const [field, node] of Object.entries(fields)) {
+    let layout = layouts.get(fields);
+    if (!layout) {
+      layout = prepareGroup(fields);
+      layouts.set(fields, layout);
+    }
+    for (const [field, node] of layout.nodes) {
       if (--remaining < 0) throw new WireError(413, 'NODE_LIMIT');
       if (node.type === 'collection') {
         const rows = current.rows.get(field) ?? new Map<string, Group>();
@@ -102,11 +118,11 @@ export function decode(
             return visit(node.fields, child, [...prefix, { field }, { row }]);
           }),
         );
-      } else if (node.type === 'file') uploads[field] = node;
-      else text[field] = node;
+      }
     }
-    const { validation } = decodeFormFields(text, current.text);
-    const uploaded = decodeUploadFields(uploads, current.files);
+    const grouped = groupFormEntries(layout.text, current.text);
+    const validation = validateGroupedFormFields(layout.declarations, grouped, {});
+    const uploaded = decodeUploadFields(layout.uploads, current.files);
     for (const issue of [...uploaded.issues, ...(validation.ok ? [] : validation.issues)])
       issues.push({ address: issue.field ? [...prefix, { field: issue.field }] : prefix, code: issue.code });
     return Object.freeze(Object.assign(out, validation.ok ? validation.value : {}, uploaded.value));
