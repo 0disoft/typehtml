@@ -144,3 +144,34 @@ Only mark a rule deterministic if the declared dependency paths and scope cover 
 Ordinary rules match ID paths, field ownership and schema, decoded values, repeated order, nested row identities, versions and scope. Prefer rowRule for expensive independent checks on one top-level collection. Declare that entire collection as its sole dependency. Return issue addresses relative to the row. Row identities and order participate in every row key, so insertion, deletion or reordering prevents matching the previous layout. A different row value invalidates that row. For cross-row constraints use an ordinary rule.
 
 The bounded cache holds up to 4,096 entries by default. Short serialized row inputs can be retained in server memory until eviction or clearing. Do not enable it for data that cannot be retained. Use bun scripts/v3-rule-bench.ts to compare the full and reuse paths locally.
+
+## Forward older v3 tabs in 3.4
+
+Use reviewForward(oldGraph, currentGraph, 'save') during release preparation. Await the result, review the entire typehtml-forward/1 descriptor, and store the approved JSON with the release. It binds the exact source and destination definitions, action, URLs, field IDs, optional additions and the generated 3.1 alias history. Its digest identifies the mapping. Keep the approval under trusted operator control. Never accept a descriptor from a submitted form.
+
+```ts
+import { createTransitionRouter } from '@0disoft/typehtml';
+
+const handle = await createTransitionRouter(currentGraph, currentHooks, [{
+  source: archivedGraph,
+  approval: reviewedMapping,
+  rules: archivedRules,
+  validators: archivedValidators,
+  invalid: renderOldErrors,
+  enabled: () => rolloutEnabled,
+  fallback: archivedHandler,
+}]);
+```
+
+The router recompiles the mapping at setup and rejects drift or duplicate URLs. Keep v1 and v2 handlers on their original routes. A pure alias change with the same URL already works directly. For a distinct old v3 URL the router uses the current guard, identity, CSRF and step policy, reads the body once, validates the old fields and rules, then decodes the same stable IDs under the current aliases and runs current validation and authorization. Original validator output is never used as a new wire input. Both validation passes run in full. Provide the appropriate rule and validator bindings for each build. Keep validation side-effect free.
+
+Only matching form/action, execution version, output contract, limits, step, request-key and patch policy qualify. Review opaque results, handler behavior and redirects manually. Bump executionVersion when behavior changes. Every old ID must keep its owner, codec and collection identity. Changes to constraints can produce 422 with the original ID address. New IDs are limited to top-level optional string or integer fields without a target binding, rules or patches. Leave other shapes, multipart submissions and irreversible edits on the old handler. Patches use the old envelope and require a current snapshot that can also be captured as an old draft. Incompatible snapshots or stale revisions require resolution.
+
+The current router executes once and returns the original plan digest for structured responses. Native submissions retain 303 and 422. The TypeHTML-Forward response header carries the mapping digest. Use a common durable receipt store, principal scope and namespace for both builds and the fallback. For keyed operations a pending or incompatible receipt can return 409. Only configure receipt compatibility after reviewing the prior execution semantics. Never issue another POST or a replacement key to recover an unknown outcome.
+
+### Deployment checks and rollback
+
+- Supply forwards as an array of { serverBuild, approval } in both the deployment used by collectEvidence and the fleet used by releaseMatrix. Include each actually served old URL in that server's observed routes alongside its direct URLs. An enabled reverse transition needs its own review. Supply the original compiled graphs for all participating builds.
+- Collect with isolated set to true against disposable test handlers and stores. Never mirror live writes. Name each scenario, send once with redirects disabled and provide check for structured responses and checkHttp for native 303 and expected 409. Verify exact error addresses and redirect locations. For keyed scenarios provide receipts that checks actual execution counts and replay state. Test the same key across both URLs and rollback. Empty receipt attestations are insufficient.
+- Inspect the paths array for direct and forward entries. Each forwarded pair needs verified 200, 303 and structured 422 responses, plus 409 for keyed or patch actions. Each listed scenario must pass. A mismatched response header, missing evidence or unserved route cannot certify a transition. Preserve the header through your proxy.
+- Disable the mapping before reverting. A disabled route uses the supplied fallback or returns 404. A failed active request never falls through to a second handler. Retain receipts and pending records, drain old tabs and recollect evidence for the actual route configuration.

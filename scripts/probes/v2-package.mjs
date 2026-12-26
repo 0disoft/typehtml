@@ -84,6 +84,29 @@ for (let i=0;i<3;i++) {
 }
 assert.equal(checks,2);
 assert.equal(passes.stats().hits,1);
+const switched = await current({
+  ...purchase.definition,
+  fields: {f17:{name:'amount',type:'integer',required:true,maximum:8}},
+  actions: {save:{...purchase.definition.actions.save,path:'/v34/save'}},
+},purchase);
+const approval=JSON.parse(JSON.stringify(await v3.reviewForward(purchase,switched,'save')));
+let forwards=0;
+const transition=await v3.createTransitionRouter(switched,{
+  allowedOrigins:[origin],authenticate:()=>({}),csrfToken:()=>'token',authorize:()=>true,
+  execute:({input,plan})=>{assert.equal(input.amount,7);assert.equal(plan,switched.plans.save);forwards++;return {}},
+  success:()=>({location:'/ok'}),
+},[{source:purchase,approval}]);
+const sendOld=value=>transition(new Request(origin+purchase.plans.save.url,{
+  method:'POST',headers:{origin,accept:v3.MEDIA},body:new URLSearchParams({_bc_csrf:'token',f17:value})
+}));
+const rejected=await sendOld('9');
+assert.equal(rejected.status,422);
+const result=await v3.readResult(rejected,targetV3(purchase,'save'),origin);
+assert.deepEqual(result.issues[0].address,[Object.assign(Object.create(null),{field:'f17'})]);
+const accepted=await sendOld('7');
+assert.equal(accepted.status,200);
+assert.equal(accepted.headers.get('TypeHTML-Forward'),approval.digest);
+assert.equal(forwards,1);
 const router = createRouter(graph, {
   allowedOrigins: [origin],
   authenticate: () => ({}),

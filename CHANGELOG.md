@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.4.0
+
+- Added reviewed v3 action forwarding for older tabs, with original response envelopes, current authorization and a single execution path.
+- Separate direct and forwarded release evidence, require isolated transition checks and report missing HTTP outcomes in releaseMatrix.
+- See [the migration guide](docs/MIGRATING_V3.md) for eligibility and rollback.
+
 ## 3.3.0
 
 - Opt in to server-local reuse of deterministic validation passes. Start in shadow mode and review cache statistics before enabling reuse.

@@ -219,6 +219,7 @@ export function fixture({server}){const origin='https://demo.test';const h=creat
     await write('browser.mjs', "export { enhanceForm, captureDraft, reconcileVersions, snapshot, resumeDraft } from '@0disoft/typehtml/v3/browser';");
     run('bun', ['build', 'browser.mjs', '--target', 'browser', '--outfile', 'client.js']);
     console.log(run('node', ['probe.mjs', '--v3']));
+    console.log(run('node', ['probe.mjs', '--v3', '--forward']));
   }
 } finally {
   await rm(cwd, { recursive: true, force: true });

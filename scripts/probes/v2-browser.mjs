@@ -54,7 +54,15 @@ const serverGraph = modern ? await v3.applyRename(graph, (await v3.previewRename
   { id: 'qty', from: 'amount', to: 'key' },
 ])).history) : graph;
 assert.equal(serverGraph.plans.save.url, target.url);
-const router = createRouter(serverGraph, {
+const forwarding = process.argv.includes('--forward');
+const current = forwarding ? await v3.defineForm({
+  ...serverGraph.definition, actions: {
+    ...serverGraph.definition.actions,
+    save: {...serverGraph.definition.actions.save, path:'/current-save'},
+  },
+},serverGraph) : serverGraph;
+const approval = forwarding ? await v3.reviewForward(graph,current,'save') : null;
+const hooks = {
   allowedOrigins: [origin],
   ...(modern && { snapshot: () => v3.snapshot(serverGraph.plans.edit, '2', []) }),
   uploadStore: createTemporaryUploadStore(),
@@ -70,14 +78,20 @@ const router = createRouter(serverGraph, {
   },
   success: () => ({ location: '/done' }),
   onError: console.error,
-});
+};
+const router = forwarding
+  ? await v3.createTransitionRouter(current,hooks,[{source:graph,approval}])
+  : createRouter(current,hooks);
 server.on(
   'request',
   toNodeListener(
     async (request) => {
       if (request.method === 'POST') {
         posts++;
-        return router(request);
+        const response = await router(request);
+        if (forwarding && new URL(request.url).pathname === target.url)
+          assert.equal(response.headers.get('TypeHTML-Forward'), approval.digest);
+        return response;
       }
       if (request.url.endsWith('/client.js'))
         return new Response(readFileSync(new URL('./client.js', import.meta.url)), {
