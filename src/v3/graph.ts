@@ -142,6 +142,21 @@ export async function defineForm<const D extends Definition>(source: D, previous
     wire: { ...compiled, digest, plans },
   });
 }
+export function fieldIndex(graph: Graph) {
+  const fields = new Map<string, { name: string; owner: string; path: string[] }>();
+  function visit(nodes: Fields, prefix: string[]) {
+    for (const [id, node] of Object.entries(nodes)) {
+      const path = [...prefix, 'fields', id];
+      fields.set(id, { name: node.name, owner: graph.owners[id]!, path });
+      if (node.type === 'collection') visit(node.fields, path);
+    }
+  }
+  visit(graph.definition.fields, []);
+  for (const [action, spec] of Object.entries(graph.definition.actions))
+    if (spec.fields) visit(spec.fields, ['actions', action]);
+  return fields;
+}
+
 export function compareForms(before: Graph, after: Graph) {
   const report = directionalImpact(before.wire, after.wire);
   const renamed = [];
@@ -161,5 +176,15 @@ export function compareForms(before: Graph, after: Graph) {
       if (old && old !== node) renamed.push({ action, path, from: old, to: node });
     }
   }
-  return { ...report, renamed };
+  const prior = fieldIndex(before);
+  const next = fieldIndex(after);
+  const removed = new Map<string, string>();
+  for (const [id, field] of prior)
+    if (!next.has(id)) removed.set(JSON.stringify([field.owner, field.name]), id);
+  const replaced = [];
+  for (const [id, { name, owner }] of next) {
+    const previousId = removed.get(JSON.stringify([owner, name]));
+    if (previousId && !prior.has(id)) replaced.push({ owner, name, previousId, id });
+  }
+  return { ...report, renamed, replaced };
 }
