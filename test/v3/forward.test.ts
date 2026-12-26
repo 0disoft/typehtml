@@ -245,3 +245,54 @@ test('in-flight old and current POSTs reserve the same key and never fall back a
   expect((await handler(post(current, 'f17=3'))).status).toBe(200);
   expect(writes).toBe(1);
 });
+
+test('lost acknowledgement after storing a receipt preserves replay across forwarded and direct POSTs', async () => {
+  const source = await defineForm(old);
+  const current = await defineForm(latest);
+  const approval = await reviewForward(source, current, 'save');
+  const store = new InMemoryIdempotencyStore();
+  const lost = new Error('connection closed after receipt commit');
+  const errors: unknown[] = [];
+  let writes = 0;
+  let completions = 0;
+  const handler = await createTransitionRouter(
+    current,
+    {
+      ...common,
+      rules: { max: () => [] },
+      onError: error => errors.push(error),
+      receipts: {
+        principalScope: () => 'a',
+        store: {
+          claim: store.claim.bind(store),
+          markUnknown: store.markUnknown.bind(store),
+          async complete(...args: Parameters<typeof store.complete>) {
+            const stored = store.complete(...args);
+            if (stored && ++completions === 1) throw lost;
+            return stored;
+          },
+        },
+      },
+      execute: () => 'order-' + ++writes,
+      success: result => ({ location: '/orders/' + result }),
+    },
+    [{ source, approval, rules: { min: () => [] } }],
+  );
+
+  expect((await handler(post(source, 'f17=3'))).status).toBe(500);
+  expect(errors).toHaveLength(1);
+  expect(errors[0]).toBe(lost);
+  expect(completions).toBe(1);
+  expect(writes).toBe(1);
+  for (const graph of [current, source]) {
+    const response = await handler(post(graph, 'f17=3'));
+    expect(response.status).toBe(200);
+    expect(response.headers.get('TypeHTML-Forward')).toBe(graph === source ? approval.digest : null);
+    expect(await readResult(response, browserTarget(graph, 'save'), origin)).toMatchObject({
+      status: 'success', location: '/orders/order-1',
+    });
+  }
+  expect((await handler(post(current, 'f17=4'))).status).toBe(409);
+  expect(writes).toBe(1);
+  expect(completions).toBe(1);
+});
