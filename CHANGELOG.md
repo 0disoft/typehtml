@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.1.0
+
+- Preview simultaneous field name changes with previewRename, review the mapping and replay or reverse it with applyRename.
+- Use typehtml rename v3 or the VS Code preview command. The impact report now separates same-name ID replacements.
+- Pure alias changes preserve HTML names, routes, validation digests and existing ID-based drafts.
+
 ## 3.0.0
 
 - Breaking change. Root forms use typehtml-form/4, stable field IDs, versioned validators and execution, scoped edits and v4 submission results. Keep previous routes on /v2 or /v1.

@@ -47,13 +47,25 @@ const server = createServer();
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const origin = 'http://127.0.0.1:' + server.address().port;
 let posts = 0;
-const router = createRouter(graph, {
+// Existing browser targets and markup must still work against the renamed server.
+const serverGraph = modern ? await v3.applyRename(graph, (await v3.previewRename(graph, [
+  { id: 'id', from: 'key', to: 'amount' },
+  { id: 'qty', from: 'amount', to: 'key' },
+])).history) : graph;
+assert.equal(serverGraph.plans.save.url, target.url);
+const router = createRouter(serverGraph, {
   allowedOrigins: [origin],
   uploadStore: createTemporaryUploadStore(),
   authenticate: () => ({}),
   csrfToken: () => 'token',
   authorize: () => true,
-  execute: () => ({}),
+  execute: ({input, plan}) => {
+    if (modern && plan.id === 'save') {
+      assert.equal(typeof input.lines[0].key, 'number');
+      assert.ok(['A','B'].includes(input.lines[0].amount));
+    }
+    return {};
+  },
   success: () => ({ location: '/done' }),
   onError: console.error,
 });

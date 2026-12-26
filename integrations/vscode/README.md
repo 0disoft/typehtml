@@ -94,3 +94,7 @@ a VSIX alone do not prove the editor's complete UI integration.
 References: [VS Code language server guide](https://code.visualstudio.com/api/language-extensions/language-server-extension-guide),
 [Workspace Trust](https://code.visualstudio.com/api/extension-guides/workspace-trust),
 and [local VSIX packaging](https://code.visualstudio.com/api/working-with-extensions/publishing-extension).
+
+## Preview field renames with TypeHTML 3.1
+
+Point typehtml.doctorConfig to a saved contract ending in .v3.json, then open it in the trusted workspace. Run **TypeHTML: Preview Field Renames** and paste an array such as [{"id":"f17","from":"qty","to":"amount"}]. Review the list and confirm to edit only the name values in the buffer. Save after reviewing the diff. Use Undo before saving or retain a history file with the CLI for later reversal. The command does not rewrite application code. The server exposes typehtml/previewRename with {changes} and typehtml/applyRename with {history} for other clients. The latter returns a workspace edit.

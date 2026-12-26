@@ -50,3 +50,27 @@ Require trusted source metadata matching oldGraph.plans.save.digest. Never guess
 Compare a live typehtml-manifest/2 inventory with buildManifest. Require all features, action metadata and routes. Collect new typehtml-evidence/2 records and typehtml-verify-checkpoint/3 checks. Retain older evidence for audit. Never relabel it.
 
 Keep form ID, action ID, principalScope, legacyNamespace setting and durable receipt store identical across versions. A v2 key can conflict on v3 and must be resolved through the original handler. Do not generate replacement keys on conflict. If the versions cannot share reservations, drain and direct keyed operations to one version only. For rollback restore the locked v2 application and original routes, export only reversible drafts, and retain v3 IDs, receipts, pending operations and unmatched drafts until reconciled.
+
+## Rename application properties in 3.1
+
+Prepare changes.json as a list of reviewed IDs and aliases. For example, swap two siblings in one step.
+
+```json
+[
+  {"id":"f17","from":"qty","to":"count"},
+  {"id":"f18","from":"count","to":"qty"}
+]
+```
+
+```sh
+typehtml rename v3 --contract purchase.v3.json --changes changes.json --to history.json
+typehtml rename v3 --contract purchase.v3.json --apply history.json --to next.v3.json
+typehtml impact v3 --from purchase.v3.json --to next.v3.json
+typehtml rename v3 --contract next.v3.json --reverse history.json --to restored.v3.json
+```
+
+The first command prints a preview and optionally saves only the typehtml-rename/1 mapping with its form ID and definition digests. Review and version it alongside the contract. Output files must be new. Apply checks both digests. Reverse requires the exact resulting definition. Review intervening edits separately.
+
+In code use const { history } = await previewRename(graph, changes), then await applyRename(graph, history). Pass true as the third argument for rollback. The compiler checks the final set of sibling names together, including action fields and nested collections. The ID-based wire definition, dependencies, row keys, validation digests and URLs must remain equal. A retired ID replaced by a new ID of the same name in the same scope appears under replaced in compareForms. Such replacements require a separate contract change.
+
+Update handlers, externally bound validators and generated application types together. Dynamic references remain unverified. Swapping two same-typed names can still typecheck with the wrong application semantics. Test the resulting values and revert application changes together with the mapping if needed.
