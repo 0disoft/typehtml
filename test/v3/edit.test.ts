@@ -48,6 +48,9 @@ test('v2 baseline migration preserves nested row order, repeated values and depe
     ],
   };
   expect(() => bridge.importSnapshot(data, '')).toThrow();
+  expect(migration.sourcePlans.save).toBe(old.plans.save!.digest);
+  expect(() => bridge.importSnapshot(data, migration.sourceDigest)).toThrow('archived v2 plan digest');
+  await expect(migrateV2(graph.wire, '1', '1')).rejects.toThrow('typehtml/v2');
   const initial = bridge.importSnapshot(data, old.plans.save!.digest);
   expect(bridge.exportSnapshot(initial)).toEqual(data);
   const plan = graph.plans.save!;

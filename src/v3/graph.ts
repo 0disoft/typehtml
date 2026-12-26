@@ -44,6 +44,7 @@ export interface Plan extends wire.Plan {
   readonly formId: string;
   readonly schema: Fields;
   readonly validationDigest: string;
+  readonly validationVersion?: string;
   readonly executionVersion: string;
 }
 export interface Graph<D extends Definition = Definition> {
@@ -54,8 +55,8 @@ export interface Graph<D extends Definition = Definition> {
   readonly wire: wire.Graph;
   readonly owners: Readonly<Record<string, string>>;
 }
-function version(v: unknown) {
-  if (typeof v !== 'string' || !v.trim()) throw new TypeError('explicit version required');
+function version(v: unknown, action: string, key: string) {
+  if (typeof v !== 'string' || !v.trim()) throw new TypeError('action ' + action + ' requires a nonempty ' + key);
 }
 function identifier(id: string) {
   if (typeof id !== 'string' || fieldPath(id).length !== 1) throw new TypeError('invalid field identifier');
@@ -76,9 +77,12 @@ export async function defineForm<const D extends Definition>(source: D, previous
       Object.entries(fields).map(([id, node]) => {
         identifier(id);
         wire.keys(node);
+        if (typeof node.name !== 'string') throw new TypeError('expected an application name for ' + parent + '/' + id);
         identifier(node.name);
-        if (retired.has(id) || Object.hasOwn(owners, id) || names.has(node.name))
-          throw new TypeError('duplicate or retired field: ' + id);
+        if (retired.has(id)) throw new TypeError('retired field ID: ' + id);
+        if (Object.hasOwn(owners, id))
+          throw new TypeError('duplicate ID ' + id + ' in ' + parent + ' and ' + owners[id]);
+        if (names.has(node.name)) throw new TypeError('duplicate application name ' + node.name + ' in ' + parent);
         owners[id] = parent;
         names.add(node.name);
         const { name, ...shape } = node;
@@ -92,9 +96,11 @@ export async function defineForm<const D extends Definition>(source: D, previous
   const fields = project(d.fields, 'shared');
   const actions = Object.fromEntries(
     wire.keys(d.actions).map((id) => {
+      wire.keys(d.actions[id]);
       const { executionVersion, validationVersion, fields: local, ...action } = d.actions[id]!;
-      version(executionVersion);
-      if (action.binding || action.rules || validationVersion !== undefined) version(validationVersion);
+      version(executionVersion, id, 'executionVersion');
+      if (action.binding || action.rules || validationVersion !== undefined)
+        version(validationVersion, id, 'validationVersion');
       return [id, local === undefined ? action : { ...action, fields: project(local, 'action:' + id) }];
     }),
   );
@@ -127,6 +133,7 @@ export async function defineForm<const D extends Definition>(source: D, previous
       schema,
       formId: d.id,
       executionVersion: a.executionVersion,
+      ...(a.validationVersion !== undefined && { validationVersion: a.validationVersion }),
       validationDigest,
       digest,
       url,
@@ -179,8 +186,7 @@ export function compareForms(before: Graph, after: Graph) {
   const prior = fieldIndex(before);
   const next = fieldIndex(after);
   const removed = new Map<string, string>();
-  for (const [id, field] of prior)
-    if (!next.has(id)) removed.set(JSON.stringify([field.owner, field.name]), id);
+  for (const [id, field] of prior) if (!next.has(id)) removed.set(JSON.stringify([field.owner, field.name]), id);
   const replaced = [];
   for (const [id, { name, owner }] of next) {
     const previousId = removed.get(JSON.stringify([owner, name]));

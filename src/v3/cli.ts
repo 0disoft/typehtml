@@ -6,6 +6,29 @@ import { buildManifest, compareManifest } from './release.ts';
 import { previewRename, applyRename, type FieldRename, type RenameHistory } from './rename.ts';
 import { inspectHtml } from '../v2/doctor.ts';
 export async function run(args: string[]) {
+  const flags: Record<string, string[]> = {
+    migrate: ['from', 'execution-version', 'validation-version', 'to'],
+    impact: ['from', 'to'],
+    rename: ['contract', 'changes', 'apply', 'reverse', 'to'],
+    doctor: ['contract', 'html'],
+    manifest: ['contract', 'build', 'to', 'inventory', 'enforce'],
+  };
+  const allowed = flags[args[0]!];
+  if (!allowed || args[1] !== 'v3') throw new TypeError('expected a v3 command');
+  const seen = new Set<string>();
+  for (let i = 2; i < args.length; i++) {
+    const flag = args[i]!;
+    if (!flag.startsWith('--') || !allowed.includes(flag.slice(2))) throw new TypeError('unexpected option: ' + flag);
+    if (seen.has(flag)) throw new TypeError('duplicate option: ' + flag);
+    seen.add(flag);
+    if (flag !== '--enforce') {
+      const value = args[++i];
+      if (!value || value.startsWith('--')) throw new TypeError('expected a value for ' + flag);
+    }
+  }
+  if (seen.has('--enforce') && !seen.has('--inventory'))
+    throw new TypeError('--enforce requires --inventory <observed.json>');
+  if (seen.has('--to') && seen.has('--inventory')) throw new TypeError('choose --to or --inventory, not both');
   function option(name: string) {
     const index = args.indexOf('--' + name);
     const value = args[index + 1];

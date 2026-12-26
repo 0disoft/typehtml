@@ -1,3 +1,4 @@
+import { isV3 } from '../v3/protocol.ts';
 import { canonicalJson } from '../contract/canonical-json.ts';
 import type { FieldSchema } from '../contract/types.ts';
 import type { Graph, Fields, Node } from './graph.ts';
@@ -48,6 +49,10 @@ export function impact(before: Graph, after: Graph, consumers: readonly Consumer
     if (!old || !next) {
       report('@action', old ? 'removed' : 'added', old ? 'breaking' : 'compatible');
       continue;
+    }
+    if (isV3(old) && isV3(next)) {
+      if (old.executionVersion !== next.executionVersion) report('@executionVersion', 'execution', 'breaking');
+      if (old.validationVersion !== next.validationVersion) report('@validationVersion', 'validation', 'unknown');
     }
     if (old.action.label !== next.action.label) report('@label', 'presentation', 'compatible');
     if (old.action.formNoValidate !== next.action.formNoValidate)

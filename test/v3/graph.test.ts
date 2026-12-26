@@ -55,3 +55,16 @@ test('nested row addresses survive alias changes and independent scopes', async 
   ]);
   await expect(defineForm({ ...base, fields: { ...fields, ...base.fields } })).rejects.toThrow();
 });
+
+test('policy changes remain visible alongside field additions in either deployment direction', async () => {
+  const before = await defineForm(base);
+  const after = await defineForm({
+    ...base, fields: { ...base.fields, n: { name: 'note', type: 'string' } },
+    actions: { save: { ...base.actions.save, executionVersion: '2', validationVersion: '3' } },
+  });
+  const diff = compareForms(before, after);
+  expect(diff.changes.map(change => change.reason).sort()).toEqual(['added', 'execution', 'validation']);
+  expect(diff.directions.find(change => change.node === '@executionVersion')).toMatchObject({
+    forward: 'breaking', rollback: 'breaking',
+  });
+});

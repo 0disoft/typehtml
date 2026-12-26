@@ -6,7 +6,8 @@ import { snapshot, checkSnapshot, type Snapshot } from './protocol.ts';
 
 // A one-time allocation for a frozen baseline. Keep this declaration in version control.
 export async function migrateV2(old: OldGraph, executionVersion: string, validationVersion: string) {
-  if (old.format !== 'typehtml-compiled-form/1') throw new TypeError('v2 graph required');
+  if (old.format !== 'typehtml-compiled-form/1' || Object.values(old.plans).some((plan) => 'protocol' in plan))
+    throw new TypeError('expected a graph compiled by @0disoft/typehtml/v2');
   const names = new Map<string, string>();
   let counter = 0;
   function allocate(fields: OldFields, scope: string): Fields {
@@ -55,6 +56,7 @@ export async function migrateV2(old: OldGraph, executionVersion: string, validat
   return {
     format: 'typehtml-migration/3',
     sourceDigest: old.digest,
+    sourcePlans: Object.fromEntries(Object.values(old.plans).map((plan) => [plan.id, plan.digest])),
     definition: graph.definition,
     ids: Object.fromEntries(names),
   } as const;
@@ -88,7 +90,8 @@ export async function snapshotConverter(old: OldGraph, current: Graph, action: s
   }
   return {
     importSnapshot(data: OldSnapshot, sourceDigest: string) {
-      if (sourceDigest !== source.digest) throw new TypeError('unknown snapshot origin');
+      if (sourceDigest !== source.digest)
+        throw new TypeError('unknown snapshot origin: expected the archived v2 plan digest for ' + action);
       decode(source, data.entries);
       const entries = translate(data.entries, false);
       decode(target, entries);

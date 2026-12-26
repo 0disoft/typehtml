@@ -23,6 +23,11 @@ test('editor edits only alias values and CLI applies and reverses the same revie
     ];
     await writeFile(path, source);
     await writeFile(mapping, JSON.stringify(changes));
+    const manifest = ['manifest', 'v3', '--contract', path, '--build', 'demo'];
+    await expect(run([...manifest, '--enforce'])).rejects.toThrow('--inventory');
+    await expect(run([...manifest, '--enfroce'])).rejects.toThrow('unexpected option');
+    await expect(run([...manifest, '--build', 'other'])).rejects.toThrow('duplicate');
+    await expect(run([...manifest, '--to', next, '--inventory', path])).rejects.toThrow('choose');
     const command = ['rename', 'v3', '--contract', path];
     await run([...command, '--changes', mapping, '--to', history]);
     const reviewed = JSON.parse(await readFile(history, 'utf8'));
