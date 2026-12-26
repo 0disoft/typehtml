@@ -171,3 +171,30 @@ test('detailed submission reports a mismatched target without sending or throwin
   expect(result.kind).toBe('protocol-error');
   expect(sent).toBe(0);
 });
+
+test('clients recognize equivalent response media types without accepting another protocol', async () => {
+  const modern = await defineForm(base);
+  const legacy = await old.defineForm({
+    format: 'typehtml-form/3',
+    id: base.id,
+    fields: { f17: { type: 'integer', required: true } },
+    actions: { save: { path: '/save', output: 'opaque' } },
+  });
+  const handler = { ...hooks, execute: () => ({}) };
+  for (const [target, route, media, other] of [
+    [browserTarget(modern, 'save'), createRouter(modern, handler), MEDIA, old.MEDIA],
+    [old.browserTarget(legacy, 'save'), old.createRouter(legacy, handler), old.MEDIA, MEDIA],
+  ] as const) {
+    const read = async (value: string, type: string) => {
+      const response = await route(post(target.url, new URLSearchParams('_bc_csrf=token' + value), media));
+      response.headers.set('Content-Type', type);
+      return old.readResult(response, target, origin);
+    };
+    expect((await read('&f17=1', media.toUpperCase())).status).toBe('success');
+    expect(await read('', media + ' ; charset=utf-8')).toMatchObject({
+      status: 'invalid', issues: [{ address: [{ field: 'f17' }], code: 'REQUIRED' }],
+    });
+    await expect(read('', other)).rejects.toThrow('unexpected response');
+    await expect(read('', media + 'extra')).rejects.toThrow('unexpected response');
+  }
+});

@@ -80,7 +80,8 @@ export async function readResult(response: Response, target: Target, origin: str
   return parseResult(response, target, origin);
 }
 async function parseResult(response: Response, target: Target, origin: string, signal?: AbortSignal): Promise<Result> {
-  if (response.headers.get('content-type')?.split(';')[0] !== (modern(target) ? v3Media : MEDIA)) {
+  const contentType = response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase();
+  if (contentType !== (modern(target) ? v3Media : MEDIA)) {
     void response.body?.cancel().catch(() => {});
     throw new TypeError('unexpected response ' + response.status);
   }
