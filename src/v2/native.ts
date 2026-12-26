@@ -54,7 +54,7 @@ export function submitterProps(plan: Plan) {
 export function allowsStep(plan: Plan, previous: string | null) {
   return !plan.action.from || plan.action.from.includes(previous);
 }
-import { fieldName, type Address } from './decode.ts';
+import { controlName as fieldName, type Address } from './address.ts';
 export function rowProps(fields: import('./graph.ts').Fields, parent: Address, field: string, row: string) {
   const node = fields[field];
   if (!node || node.type !== 'collection') throw new TypeError('expected collection');

@@ -1,7 +1,6 @@
 import type { Graph } from './graph.ts';
-import type { Address, Issue } from './decode.ts';
+import { controlName, type Address, type Issue } from './address.ts';
 import { successLocation } from '../form/location.ts';
-import { encodeRowKey } from '../form/row-address.ts';
 import { SubmissionHttpError, SubmissionTransportError } from '../form/submission-failure.ts';
 import { DEFAULT_MAX_BYTES, decodeStrictJson } from '../contract/strict-json-data.ts';
 
@@ -19,22 +18,7 @@ export function browserTarget(graph: Graph, actionId: string): Target {
   if (!plan) throw new TypeError('unknown action');
   return { ...(protocolFor(plan) === v3Protocol && { protocol: v3Protocol.transport }), formId: graph.definition.id, actionId, digest: plan.digest, url: plan.url, multipart: !!plan.multipart };
 }
-export function controlName(address: Address) {
-  let name = '';
-  for (const part of address) {
-    if (!part || typeof part !== 'object' || Object.keys(part).length !== 1) throw new TypeError('invalid address');
-    if (
-      'field' in part &&
-      typeof part.field === 'string' &&
-      /^[A-Za-z]\w*$/.test(part.field) &&
-      !['constructor', 'prototype'].includes(part.field)
-    ) {
-      name += (name ? '.' : '') + part.field;
-    } else if ('row' in part && name && !name.endsWith('}')) name += '{' + encodeRowKey(part.row) + '}';
-    else throw new TypeError('invalid address');
-  }
-  return name;
-}
+export { controlName };
 export type Result =
   | { status: 'success'; location: string; revision: string }
   | { status: 'invalid'; issues: readonly Issue[]; revision: string };

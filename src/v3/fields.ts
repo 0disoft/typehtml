@@ -2,7 +2,7 @@ import type { Definition, Fields, Graph, Plan, Selected } from './graph.ts';
 import { decode as decodeWire, issueAddress, type Address } from '../v2/decode.ts';
 import { bindFields as bindWire, type FieldBindings as WireBindings } from '../v2/native.ts';
 import type { Fields as WireFields } from '../v2/graph.ts';
-import { controlName } from '../v2/client.ts';
+import { controlName } from '../v2/address.ts';
 
 export function applicationInput(
   fields: Fields,

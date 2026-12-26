@@ -1,6 +1,5 @@
 import type { EditSession, EditState } from './session.ts';
-import type { Address, Issue } from './decode.ts';
-import { controlName } from './client.ts';
+import { controlName, type Address, type Issue } from './address.ts';
 
 export function selectEdit<T>(session: EditSession, select: (state: EditState) => T) {
   const getSnapshot = () => select(session.getSnapshot());

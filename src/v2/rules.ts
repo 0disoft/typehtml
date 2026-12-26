@@ -1,5 +1,5 @@
 import { affected } from './dependencies.ts';
-import { fieldName, type Address, type Issue } from './decode.ts';
+import { controlName as fieldName, type Address, type Issue } from './address.ts';
 import type { Fields, Plan } from './graph.ts';
 import type { Change } from './patch.ts';
 

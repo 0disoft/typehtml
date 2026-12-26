@@ -5,9 +5,8 @@ import type { UploadedFile } from '../form/upload-capability.ts';
 import { WireError, type FormEntry } from '../runtime/wire.ts';
 import type { Fields, Node, Plan } from './graph.ts';
 
-export type Address = readonly ({ field: string } | { row: string })[];
-export type Issue = { address: Address; code: string };
-export { controlName as fieldName } from './client.ts';
+import type { Address, Issue } from './address.ts';
+export { controlName as fieldName, type Address, type Issue } from './address.ts';
 export function resolveField(fields: Fields, name: string) {
   return resolve(fields, name);
 }
