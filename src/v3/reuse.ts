@@ -54,7 +54,8 @@ class Cache {
     try {
       issues = await run();
     } catch (error) {
-      if (epoch === this.generation && !signal.aborted && prior !== undefined) this.mismatch(rule);
+      if (epoch === this.generation && !signal.aborted && (prior !== undefined || this.entries.has(key)))
+        this.mismatch(rule);
       throw error;
     }
     signal.throwIfAborted();

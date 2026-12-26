@@ -362,3 +362,50 @@ test('a request already in validation cannot repopulate a cleared cache with sub
   expect(calls).toBe(1);
   expect(cache.stats().size).toBe(0);
 });
+
+test('a late rule exception invalidates matching passes recorded during the check', async () => {
+  const cache = createRuleCache();
+  const graph = await build();
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  let calls = 0;
+  let writes = 0;
+  const route = createRouter(graph, {
+    ...common,
+    execute: () => {
+      writes++;
+      return {};
+    },
+    rules: {
+      check: async () => {
+        if (++calls === 1) {
+          started.resolve();
+          await finish.promise;
+          throw new Error('rule failed');
+        }
+        return calls > 3 ? [issue] : [];
+      },
+      external: () => [],
+    },
+    validationReuse: {
+      cache,
+      deterministic: { check: { version: '1', mode: 'reuse' } },
+      context: () => ({ scope: 'one', source: 'direct' }),
+    },
+  });
+  const send = () => route(post(graph, 'f17=1'));
+  const pending = send();
+  await started.promise;
+  try {
+    expect((await send()).status).toBe(200);
+    expect((await send()).status).toBe(200);
+    expect(cache.stats()).toMatchObject({ comparisons: 1, size: 1 });
+  } finally {
+    finish.resolve();
+  }
+  expect((await pending).status).toBe(500);
+  expect(cache.stats()).toMatchObject({ size: 0, disabled: ['check'] });
+  expect((await send()).status).toBe(422);
+  expect(calls).toBe(4);
+  expect(writes).toBe(2);
+});
