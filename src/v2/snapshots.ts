@@ -1,3 +1,4 @@
+import { isV3, patchEnvelope } from '../v3/protocol.ts';
 import { decision, mergeOrder } from './merge.ts';
 import { applyPatch, parsePatch, type Change, type Snapshot } from './patch.ts';
 import { isValidRequestKey } from '../form/request-key.ts';
@@ -189,7 +190,8 @@ function analyze(
     if (base.revision.includes('\0') || !base.revision.isWellFormed()) return fail('INVALID_REVISION');
     const csrf = tokens.csrfToken ?? 'x';
     if (!csrf || csrf.includes('\0') || !csrf.isWellFormed()) return fail('INVALID_CSRF');
-    const body = new URLSearchParams({ _bc_csrf: csrf, _bc_revision: base.revision, _bc_patch: patch });
+    const payload = isV3(plan) ? JSON.stringify(patchEnvelope(plan, base.revision, changes)) : patch;
+    const body = new URLSearchParams({ _bc_csrf: csrf, _bc_revision: base.revision, _bc_patch: payload });
     if (plan.action.requestKey) {
       const key = tokens.requestKey ?? 'x'.repeat(16);
       if (!isValidRequestKey(key)) return fail('INVALID_REQUEST_KEY');

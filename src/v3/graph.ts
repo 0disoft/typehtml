@@ -29,6 +29,7 @@ export type Input<F extends Fields> = {
 export type ActionInput<D extends Definition,K extends keyof D['actions']> =
   D['actions'][K] extends {binding:string} ? unknown : Input<Selected<D,K>>;
 export interface Plan extends wire.Plan {
+  readonly protocol:'typehtml-transport/3';
   readonly formId:string;
   readonly schema:Fields;
   readonly validationDigest:string;
@@ -91,7 +92,7 @@ export async function defineForm<const D extends Definition>(source:D, previous?
     const validationDigest=await wire.hash(['typehtml-validation/1',d.id,plan.id,plan.fields,a.rules??null,a.binding??null,a.ruleReuse??null,a.validationVersion??null]);
     const digest=await wire.hash(['typehtml-transport/3',plan.digest,validationDigest,a.executionVersion]);
     const url=plan.action.path.replace(/\/$/,'')+'/_th/v3/'+plan.id+'/'+digest;
-    plans[plan.id]={...plan,schema,formId:d.id,executionVersion:a.executionVersion,validationDigest,digest,url};
+    plans[plan.id]={...plan,protocol:'typehtml-transport/3',schema,formId:d.id,executionVersion:a.executionVersion,validationDigest,digest,url};
   }
   const digest=await wire.hash(d);
   return wire.freeze({format:'typehtml-compiled-form/2',definition:d,digest,plans,owners,wire:{...compiled,digest,plans}});
