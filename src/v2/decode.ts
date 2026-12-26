@@ -9,6 +9,16 @@ export type Address = readonly ({ field: string } | { row: string })[];
 export type Issue = { address: Address; code: string };
 export { controlName as fieldName } from './client.ts';
 export function resolveField(fields: Fields, name: string) {
+  return resolve(fields, name);
+}
+
+// Only canonical tokens are reused. Field paths still resolve against their own schema.
+export function createFieldResolver(fields: Fields) {
+  const rows = new Map<string, string>();
+  return (name: string) => resolve(fields, name, rows);
+}
+
+function resolve(fields: Fields, name: string, rows?: Map<string, string>) {
   const address: Array<Address[number]> = [];
   let node: Node | undefined;
   for (const part of name.split('.')) {
@@ -17,8 +27,13 @@ export function resolveField(fields: Fields, name: string) {
     node = fields[match[1]!]!;
     address.push({ field: match[1]! });
     if (node.type === 'collection') {
-      const row = decodeRowKey(match[2] ?? '');
-      if (!row) return;
+      const token = match[2] ?? '';
+      let row = rows?.get(token);
+      if (row === undefined) {
+        row = decodeRowKey(token);
+        if (!row) return;
+        rows?.set(token, row);
+      }
       address.push({ row });
       fields = node.fields;
     } else {
@@ -42,9 +57,10 @@ export function decode(
   files: ReadonlyMap<string, readonly UploadedFile[]> = new Map(),
 ) {
   const root = group();
+  const lookup = createFieldResolver(plan.fields);
   const issues: Issue[] = [];
   function add(name: string, value: string | readonly UploadedFile[]) {
-    const resolved = resolveField(plan.fields, name);
+    const resolved = lookup(name);
     if (!resolved || (typeof value !== 'string') !== (resolved.node.type === 'file'))
       throw new WireError(400, 'UNKNOWN_FIELD');
     let target = root;

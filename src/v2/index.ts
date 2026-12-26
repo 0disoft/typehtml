@@ -1,5 +1,5 @@
 export * from './graph.ts';
-export * from './decode.ts';
+export { decode, fieldName, issueAddress, resolveField, type Address, type Issue } from './decode.ts';
 export { createRouter, actionInput, type Context, type Hooks } from './runtime.ts';
 export type { Receipts, AsyncReceipts } from './receipt.ts';
 export { InMemoryIdempotencyStore } from '../form/idempotency-memory.ts';
