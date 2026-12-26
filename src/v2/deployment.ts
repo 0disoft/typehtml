@@ -1,3 +1,4 @@
+import { reportStyle } from '../render/document-style.ts';
 import { escapeHtml } from '../render/html-escape.ts';
 import type { Graph } from './graph.ts';
 import type { Observation, release } from './release.ts';
@@ -105,6 +106,7 @@ export function* observationJobs(baseline: Graph, candidate: Graph, deployment: 
 export function formatRelease(report: ReturnType<typeof release>, format: 'text' | 'html' | 'json') {
   if (format === 'json') return JSON.stringify(report, null, 2);
   if (format !== 'text' && format !== 'html') throw new TypeError('invalid report format');
+  if (format === 'html') return releasePage(report);
   const lines = ['Release decision ' + report.decision];
   if (report.deployment)
     lines.push(
@@ -120,10 +122,34 @@ export function formatRelease(report: ReturnType<typeof release>, format: 'text'
       if (action.status !== 'pass') lines.push('  ' + action.action + ' ' + action.reason + ' — ' + action.remediation);
   }
   for (const change of report.diff.changes) lines.push([change.action, change.node, change.risk].join(' '));
-  const text = lines.join('\n');
-  return format === 'text'
-    ? text
-    : '<!doctype html><meta charset="utf-8"><title>TypeHTML release</title><main><h1>Release verification</h1><pre>' +
-        escapeHtml(text) +
-        '</pre></main>';
+  return lines.join('\n');
+}
+
+function releasePage(report: ReturnType<typeof release>) {
+  const { decision, deployment, matrix, diff } = report;
+  const state = decision === 'ready' ? 'pass' : decision === 'block' ? 'block' : 'unknown';
+  const directions = [
+    ['Baseline', 'Baseline', matrix.baseline],
+    ['Baseline', 'Candidate', matrix.forward],
+    ['Candidate', 'Baseline', matrix.rollback],
+    ['Candidate', 'Candidate', matrix.candidate],
+  ] as const;
+  const rows = directions.map(([client, server, row], index) => {
+    const issues = row.actions.filter(action => action.status !== 'pass').map(action =>
+      `<p><strong>${escapeHtml(action.action)}</strong> &middot; ${escapeHtml(action.reason)}<br>${escapeHtml(action.remediation).replace(/^retain (\/.*)$/, 'Keep this route available<br><code>$1</code>')}</p>`
+    );
+    return `<tr><th scope="row">${['Baseline','Forward','Rollback','Candidate'][index]}</th>
+      <td>${client} &rarr; ${server}</td><td><strong data-state="${escapeHtml(row.status)}">${escapeHtml(row.status)}</strong>${issues.join('')}</td></tr>`;
+  });
+  const changes = diff.changes.map(change =>
+    `<tr><th scope="row"><code>${escapeHtml(change.action)}</code></th><td><code>${escapeHtml(change.node)}</code></td><td><strong>${escapeHtml(change.risk)}</strong> &middot; ${escapeHtml(change.reason)}</td></tr>`
+  );
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TypeHTML release</title><style>${reportStyle}</style></head>
+<body><header><strong>TypeHTML</strong>Release verification</header><main>
+<h1 data-state="${state}">${escapeHtml(decision.replaceAll('-', ' '))}</h1>
+${deployment ? `<p>${escapeHtml(deployment.environment)} &middot; <code>${escapeHtml(deployment.baseline.build)} &rarr; ${escapeHtml(deployment.candidate.build)}</code></p>` : ''}
+<table><caption>Compatibility</caption><thead><tr><th scope="col">Direction</th><th scope="col">Client &rarr; server</th><th scope="col">Result and next steps</th></tr></thead><tbody>${rows.join('')}</tbody></table>
+${changes.length ? `<table><caption>Contract changes</caption><thead><tr><th scope="col">Action</th><th scope="col">Node</th><th scope="col">Risk and reason</th></tr></thead><tbody>${changes.join('')}</tbody></table>` : '<h2>Contract changes</h2><p>No changes detected.</p>'}
+</main><footer>This decision covers declared routes and supplied observations only.</footer></body></html>`;
 }

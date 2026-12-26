@@ -1,3 +1,4 @@
+import { formHead } from '../../src/render/document-style.ts';
 import { describe, expect, it } from 'bun:test';
 import type { ObjectSchema } from '../../src/contract/types.ts';
 import { renderFormErrors } from '../../src/form/html.ts';
@@ -27,7 +28,9 @@ describe('form error rendering', () => {
       Object.freeze({ field: 'unused', code: 'UNUSED', message: 'Absent optional field' }),
     ]);
 
-    expect(renderFormErrors('/submit?x="&', schema, raw, issues, '<token>')).toBe(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Check your form</title></head><body><main><h1>Check your form</h1><section aria-labelledby="errors-title" role="alert"><h2 id="errors-title">Fields to correct</h2><ul><li><a href="#field-note">&lt;first&gt; &amp; &quot;quoted&quot;</a></li><li>Form&#39;s problem</li><li><a href="#field-amount">Invalid amount</a></li><li><a href="#field-note">Second problem</a></li><li><a href="#field-note">&lt;first&gt; &amp; &quot;quoted&quot;</a></li><li><a href="#field-unknown">Unknown field</a></li><li><a href="#field-unused">Absent optional field</a></li></ul></section><form method="post" action="/submit?x=&quot;&amp;"><input type="hidden" name="_bc_csrf" value="&lt;token&gt;"><p><label for="field-amount">amount</label>
+    expect(formHead).toContain('<meta name="viewport" content="width=device-width, initial-scale=1"><style>');
+    expect(formHead).toContain('[aria-describedby$="-error"]');
+    expect(renderFormErrors('/submit?x="&', schema, raw, issues, '<token>')).toBe(`<!doctype html><html lang="en"><head><meta charset="utf-8">${formHead}<title>Check your form</title></head><body><main><h1>Check your form</h1><section aria-labelledby="errors-title" role="alert"><h2 id="errors-title">Fields to correct</h2><ul><li><a href="#field-note">&lt;first&gt; &amp; &quot;quoted&quot;</a></li><li>Form&#39;s problem</li><li><a href="#field-amount">Invalid amount</a></li><li><a href="#field-note">Second problem</a></li><li><a href="#field-note">&lt;first&gt; &amp; &quot;quoted&quot;</a></li><li><a href="#field-unknown">Unknown field</a></li><li><a href="#field-unused">Absent optional field</a></li></ul></section><form method="post" action="/submit?x=&quot;&amp;"><input type="hidden" name="_bc_csrf" value="&lt;token&gt;"><p><label for="field-amount">amount</label>
 <input id="field-amount" name="amount" type="text" inputmode="numeric" pattern="(0|-?[1-9][0-9]*)" required value="-0" aria-invalid="true" aria-describedby="field-amount-error">
 <span id="field-amount-error">Invalid amount</span></p>
 <p><label for="field-note">note</label>

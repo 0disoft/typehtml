@@ -1,3 +1,4 @@
+import { formHead } from '../render/document-style.ts';
 import { escapeHtml } from '../render/html-escape.ts';
 import { renderNativeForm, type NativeFormOptions } from './native-render.ts';
 import { snapshotNativeAction, type NativeFormActionTarget } from './native-actions.ts';
@@ -21,7 +22,7 @@ export interface NativeFormView {
 
 export function renderNativeFormDocument(markup: string, { title, locale }: DocumentContext): string {
   const text = escapeHtml(title);
-  return `<!doctype html><html lang="${escapeHtml(locale)}"><head><meta charset="utf-8"><title>${text}</title></head><body><main><h1>${text}</h1>${markup}</main></body></html>`;
+  return `<!doctype html><html lang="${escapeHtml(locale)}"><head><meta charset="utf-8">${formHead}<title>${text}</title></head><body><main><h1>${text}</h1>${markup}</main></body></html>`;
 }
 
 /** Share a host-owned page and native submit controls across initial and invalid states. */

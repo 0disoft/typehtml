@@ -1,3 +1,4 @@
+import { reportStyle } from '../render/document-style.ts';
 import type { DefinedForm } from '../form/definition.ts';
 import type { DefinedSchemaForm } from '../form/schema-form.ts';
 import type { FormField } from '../form/fields.ts';
@@ -181,29 +182,36 @@ export function renderFormCatalog(catalog: FormCatalog | RichFormCatalog): strin
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>`);
   html.text(catalog.title);
-  html.append(`</title><style>body{font:16px/1.55 system-ui,sans-serif;max-width:1100px;margin:2rem auto;padding:0 1rem;color:#182434;background:#fff}section{margin:2rem 0;padding-top:1rem;border-top:2px solid #ccd6df}table{border-collapse:collapse;width:100%}th,td{border:1px solid #ccd6df;padding:.7rem;text-align:left;vertical-align:top}caption{text-align:left;font-weight:600;margin:.5rem 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:0}code{overflow-wrap:anywhere}h1,h2,h3{line-height:1.25}</style></head>
-<body><h1>`);
+  html.append(`</title><style>${reportStyle}</style></head>
+<body><header><strong>TypeHTML</strong>${catalog.forms.length} registered form${catalog.forms.length === 1 ? "" : "s"}</header><main><h1>`);
   html.text(catalog.title);
-  html.append(`</h1><p>${catalog.forms.length} explicitly registered forms. This catalog documents declarations; it does not execute application code or prove application completeness.</p>
-<p>The native boundary normally returns HTML 422 for invalid input and a 303 redirect after success. Authentication, authorization, CSRF tokens, persistence, and redirected GET pages belong to the host application. Required keys, empty values, and browser selection constraints have distinct semantics; consult each codec. Standard Schema refinements, transforms, and output types are not inferred here.</p>
-`);
+  html.append('</h1><p>Only explicitly registered declarations are shown. Native submissions normally return HTML 422 for invalid input or a 303 redirect after success.</p>');
+  if (catalog.forms.length > 1) {
+    html.append('<nav aria-label="Jump to form">');
+    catalog.forms.forEach((form, index) => {
+      html.append('<a href="#form-' + index + '">'); html.text(form.id); html.append('</a>');
+    });
+    html.append('</nav>');
+  }
   for (const [index, form] of catalog.forms.entries()) {
     if (index > 0) html.append('\n');
-    html.append('<section><h2>'); html.text(form.id); html.append('</h2><p><code>');
+    html.append('<section id="form-' + index + '"><h2>'); html.text(form.id); html.append('</h2><p class="route"><code>');
     html.text(form.method); html.append(' '); html.text(form.path);
-    html.append('</code></p>\n<p>Encoding: <code>'); html.text(form.encoding);
-    html.append('</code>. Validation: <code>'); html.text(form.validation);
-    html.append('</code>.</p>\n<p>Protocol fields: ');
+    html.append('</code></p>\n<dl><div><dt>Encoding</dt><dd><code>'); html.text(form.encoding);
+    html.append('</code></dd></div><div><dt>Validation</dt><dd><code>'); html.text(form.validation);
+    html.append('</code></dd></div><div><dt>Protocol fields</dt><dd>');
     for (const [protocolIndex, name] of form.protocolFields.entries()) {
       if (protocolIndex > 0) html.append(', ');
       html.append('<code>'); html.text(name); html.append('</code>');
     }
-    html.append('. No token values are included.</p>\n<table><caption>Declared wire fields</caption><thead><tr><th scope="col">Name</th><th scope="col">Presence</th><th scope="col">Codec and constraints</th></tr></thead><tbody>');
+    html.append('</dd></div></dl>\n<table><caption>Declared wire fields</caption><thead><tr><th scope="col">Name</th><th scope="col">Presence</th><th scope="col">Codec and constraints</th></tr></thead><tbody>');
     for (const [fieldIndex, field] of form.fields.entries()) {
       if (fieldIndex > 0) html.append('\n');
       html.append('<tr><th scope="row"><code>'); html.text(field.name);
       html.append('</code></th><td>'); html.text(presence(field));
-      html.append('</td><td><pre>'); html.text(JSON.stringify(field.schema, null, 2));
+      html.append('</td><td><pre>');
+      const schema = JSON.stringify(field.schema, null, 2);
+      html.text(schema.length < 110 ? schema.replace(/\n */g, ' ') : schema);
       html.append('</pre></td></tr>');
     }
     html.append('</tbody></table>\n<h3>Transport limits</h3><pre>');
@@ -219,6 +227,6 @@ export function renderFormCatalog(catalog: FormCatalog | RichFormCatalog): strin
     }
     html.append('</section>');
   }
-  html.append('</body></html>\n');
+  html.append('</main><footer>The catalog does not run application code or check completeness. Token values are omitted. The host handles authentication, authorization, CSRF tokens, persistence and redirected GET pages. Required keys, empty values and browser selections can differ by codec. Standard Schema refinements, transforms and output types are not inferred.</footer></body></html>\n');
   return html.finish();
 }
