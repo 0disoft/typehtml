@@ -1,3 +1,5 @@
+import { isV3 } from '../v3/protocol.ts';
+import { applicationInput, validationAddress } from '../v3/fields.ts';
 import { decode, issueAddress } from './decode.ts';
 import { validateStandard, type StandardSchemaV1 } from '../form/standard-schema.ts';
 import { cloneUploadInput, type UploadedFile } from '../form/upload-capability.ts';
@@ -16,20 +18,20 @@ export async function validateRequest(
 ) {
   const fields = plan.fields;
   const { value, issues } = decode(plan, business, files);
-  let input: unknown = value;
+  let input: unknown = isV3(plan) ? applicationInput(plan.schema, value) : value;
   if (!issues.length && validator) {
-    const result = await validateStandard(validator, value, {
+    const result = await validateStandard(validator, input, {
       signal: request.signal,
       cloneInput: cloneUploadInput,
     });
     if (result.issues) {
       for (const issue of result.issues)
-        issues.push({ address: issueAddress(fields, value, issue.path), code: 'INVALID_INPUT' });
+        issues.push({ address: isV3(plan) ? validationAddress(plan, value, issue.path) : issueAddress(fields, value, issue.path), code: 'INVALID_INPUT' });
       if (!issues.length) issues.push({ address: [], code: 'INVALID_INPUT' });
     } else input = result.value;
   }
   if (!issues.length)
     issues.push(...(await evaluate(input, request.signal, !validator || plan.action.ruleReuse ? changes : undefined)));
 
-  return { input, issues };
+  return { input, issues, wireValue: value };
 }

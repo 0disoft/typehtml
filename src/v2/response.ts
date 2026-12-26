@@ -1,10 +1,12 @@
 import type { Graph, Plan } from './graph.ts';
 import type { Issue } from './decode.ts';
+import { isV3, MEDIA as v3Media, RESULT } from '../v3/protocol.ts';
 import { MEDIA } from './browser.ts';
 import { successLocation } from '../form/location.ts';
 export function respond(graph: Graph, plan: Plan, request: Request, revision: string, target: URL) {
+  const media = isV3(plan) ? v3Media : MEDIA;
   const envelope = {
-    format: 'typehtml-submission-result/3',
+    format: isV3(plan) ? RESULT : 'typehtml-submission-result/3',
     formId: graph.definition.id,
     actionId: plan.id,
     contractDigest: plan.digest,
@@ -13,8 +15,8 @@ export function respond(graph: Graph, plan: Plan, request: Request, revision: st
   const json = request.headers
     .get('accept')
     ?.split(',')
-    .some((v) => v.trim() === MEDIA);
-  const headers = { 'Content-Type': MEDIA, 'Cache-Control': 'no-store', Vary: 'Accept' };
+    .some((v) => v.trim() === media);
+  const headers = { 'Content-Type': media, 'Cache-Control': 'no-store', Vary: 'Accept' };
 
   return {
     invalid(issues: readonly Issue[], render?: (issues: readonly Issue[], plan: Plan) => string) {

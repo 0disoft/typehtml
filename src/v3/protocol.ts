@@ -2,6 +2,7 @@ import type {Plan as WirePlan} from '../v2/graph.ts';
 import type {Plan} from './graph.ts';
 import type {Change, Snapshot as Entries} from '../v2/patch.ts';
 import {WireError} from '../runtime/wire.ts';
+import {freeze} from '../v2/graph.ts';
 import {decodeStrictJson} from '../contract/strict-json-data.ts';
 
 export const MEDIA='application/vnd.typehtml.submission-v4+json';
@@ -41,6 +42,6 @@ export function parseEnvelope(plan:Plan,revision:string,text:string){
   try {
     const patch=decodeStrictJson(text,{integerOnly:true}) as unknown as Patch;
     checkPatch(plan,revision,patch);
-    return patch.changes;
+    return freeze(patch.changes);
   }catch{throw new WireError(400,'INVALID_PATCH')}
 }

@@ -3,11 +3,13 @@ import { digestIdempotencyValue, type IdempotencyJson } from '../form/idempotenc
 import { sha256Utf8, createIdempotencyKey } from '../runtime/fetch-crypto.ts';
 import { FormHttpError } from '../form/boundary.ts';
 import { validateOutputObject } from '../runtime/output.ts';
+import { isV3 } from '../v3/protocol.ts';
 import { hash } from './graph.ts';
 import type { Context } from './runtime.ts';
 
 type Receipt = {
-  format: 'typehtml-receipt/2';
+  format: 'typehtml-receipt/2' | 'typehtml-receipt/3';
+  executionVersion?: string;
   contract: string;
   outputDigest: string;
   inputDigest: string;
@@ -35,6 +37,7 @@ export async function recorded<P>(
   ctx: Context<P>,
   policy: Receipts<P> | AsyncReceipts<P>,
   run: () => Promise<unknown>,
+  wireValue: unknown,
 ) {
   const { plan, requestKey, request } = ctx;
   const owner = policy.principalScope(ctx.principal);
@@ -45,13 +48,19 @@ export async function recorded<P>(
     plan.id,
     owner,
   ]);
+  const format = isV3(plan) ? 'typehtml-receipt/3' : 'typehtml-receipt/2';
+  const execution = isV3(plan) ? { executionVersion: plan.executionVersion } : {};
+  const identity = isV3(plan)
+    ? [format, plan.executionVersion, wireValue, policy.identify ? policy.identify(ctx) : null]
+    : policy.identify ? policy.identify(ctx) : ctx.input;
   const inputDigest = await digestIdempotencyValue(
-    [ctx.revision, ctx.changes ?? null, policy.identify ? policy.identify(ctx) : ctx.input],
+    [ctx.revision, ctx.changes ?? null, identity],
     sha256Utf8,
   );
   const outputDigest = await hash(plan.action.output);
   const wrap = (result: IdempotencyJson): Receipt => ({
-    format: 'typehtml-receipt/2',
+    format,
+    ...execution,
     contract: plan.digest,
     outputDigest,
     inputDigest,
@@ -71,18 +80,13 @@ export async function recorded<P>(
               store: policy.store,
               signal: request.signal,
               authorize: () => true, // router already authorized this attempt, including replays
-              execute: async () => ({
-                format: 'typehtml-receipt/2',
-                contract: plan.digest,
-                outputDigest,
-                inputDigest,
-                result: (await run()) as IdempotencyJson,
-              }),
+              execute: async () => wrap((await run()) as IdempotencyJson),
             },
             createIdempotencyKey,
           );
   if (
-    value?.format !== 'typehtml-receipt/2' ||
+    value?.format !== format ||
+    (isV3(plan) && value.executionVersion !== plan.executionVersion) ||
     value.inputDigest !== inputDigest ||
     !Object.hasOwn(value, 'result') ||
     typeof value.contract !== 'string' ||

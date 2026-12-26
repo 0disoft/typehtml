@@ -5,6 +5,10 @@ import { encodeRowKey } from '../form/row-address.ts';
 import { SubmissionHttpError, SubmissionTransportError } from '../form/submission-failure.ts';
 import { DEFAULT_MAX_BYTES, decodeStrictJson } from '../contract/strict-json-data.ts';
 
+import { isV3, MEDIA as v3Media, RESULT as v3Result } from '../v3/protocol.ts';
+function modern(target: Target) {
+  return 'protocol' in target && target.protocol === 'typehtml-transport/3';
+}
 export const MEDIA = 'application/vnd.typehtml.submission-v3+json';
 export interface Target {
   readonly formId: string;
@@ -16,7 +20,7 @@ export interface Target {
 export function browserTarget(graph: Graph, actionId: string): Target {
   const plan = graph.plans[actionId];
   if (!plan) throw new TypeError('unknown action');
-  return { formId: graph.definition.id, actionId, digest: plan.digest, url: plan.url, multipart: !!plan.multipart };
+  return { ...(isV3(plan) && {protocol: plan.protocol}), formId: graph.definition.id, actionId, digest: plan.digest, url: plan.url, multipart: !!plan.multipart };
 }
 export function controlName(address: Address) {
   let name = '';
@@ -76,7 +80,7 @@ export async function readResult(response: Response, target: Target, origin: str
   return parseResult(response, target, origin);
 }
 async function parseResult(response: Response, target: Target, origin: string, signal?: AbortSignal): Promise<Result> {
-  if (response.headers.get('content-type')?.split(';')[0] !== MEDIA) {
+  if (response.headers.get('content-type')?.split(';')[0] !== (modern(target) ? v3Media : MEDIA)) {
     void response.body?.cancel().catch(() => {});
     throw new TypeError('unexpected response ' + response.status);
   }
@@ -85,7 +89,7 @@ async function parseResult(response: Response, target: Target, origin: string, s
     !value ||
     typeof value !== 'object' ||
     Array.isArray(value) ||
-    value.format !== 'typehtml-submission-result/3' ||
+    value.format !== (modern(target) ? v3Result : 'typehtml-submission-result/3') ||
     value.formId !== target.formId ||
     value.actionId !== target.actionId ||
     value.contractDigest !== target.digest ||
@@ -187,7 +191,7 @@ function prepare(
     throw new TypeError('unexpected form target or encoding');
   const request = new Request(url, {
     method: 'POST',
-    headers: { Accept: MEDIA },
+    headers: { Accept: modern(target) ? v3Media : MEDIA },
     body,
     signal: options.signal,
     redirect: 'error',

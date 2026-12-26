@@ -18,6 +18,7 @@ import type { Graph, Plan } from './graph.ts';
 import { compileRules, type Rule } from './rules.ts';
 import { applyPatch, parsePatch, type Change, type Snapshot } from './patch.ts';
 import { allowsStep } from './native.ts';
+import { isV3, parseEnvelope } from '../v3/protocol.ts';
 import { recorded, type AsyncReceipts, type Receipts } from './receipt.ts';
 
 import { respond } from './response.ts';
@@ -85,7 +86,9 @@ export function createRouter<P extends object>(graph: Graph, hooks: Hooks<P>) {
           const revision = token('_bc_revision') ?? '';
           let validated = false;
           let business = entries.filter((e) => !policy.names.includes(e.key));
-          const changes = action.patch ? parsePatch(token('_bc_patch') ?? '') : undefined;
+          const changes = action.patch
+            ? isV3(plan) ? parseEnvelope(plan, revision, token('_bc_patch') ?? '') : parsePatch(token('_bc_patch') ?? '')
+            : undefined;
           if (action.patch) {
             if (business.length || !Array.isArray(changes)) throw new WireError(400, 'INVALID_PATCH');
             const snapshot = await hooks.snapshot!(principal, plan, request);
@@ -97,7 +100,7 @@ export function createRouter<P extends object>(graph: Graph, hooks: Hooks<P>) {
               throw new WireError(400, 'INVALID_PATCH');
             }
           }
-          const { input, issues } = await validateRequest(
+          const { input, issues, wireValue } = await validateRequest(
             plan,
             business,
             body?.files,
@@ -117,7 +120,7 @@ export function createRouter<P extends object>(graph: Graph, hooks: Hooks<P>) {
           };
           const output =
             action.requestKey && hooks.receipts
-              ? await recorded(graph.definition.id, ctx, hooks.receipts, run)
+              ? await recorded(graph.definition.id, ctx, hooks.receipts, run, multipart ? business : wireValue)
               : await run();
           const success = await hooks.success(output, ctx);
           return reply.success(success);

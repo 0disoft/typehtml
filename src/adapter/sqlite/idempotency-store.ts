@@ -194,7 +194,7 @@ export function* readReceiptMetadata(filename:string):Generator<import('../../v2
  if(row.outcome_json===null){yield base;continue;}
  let value;
  try{value=JSON.parse(row.outcome_json);}catch{yield {...base,conflict:true};continue;}
- if(value?.format!=='typehtml-receipt/2'){yield base;continue;}
+ if(value?.format!=='typehtml-receipt/2'&&value?.format!=='typehtml-receipt/3'){yield base;continue;}
  yield {...base,contract:value.contract,outputDigest:value.outputDigest,conflict:value.inputDigest!==row.input_digest||!Object.hasOwn(value,'result')};
  }
  }finally{db.close();}
