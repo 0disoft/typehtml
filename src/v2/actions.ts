@@ -17,7 +17,7 @@ type Awaitable<T> = T | Promise<T>;
 export type ActionHandlers<D extends Definition, P, V extends Validators> = {
   readonly [K in keyof D['actions']]: {
     authorize(ctx: Bound<D, K, V, P>): Awaitable<boolean>;
-    execute(ctx: Bound<D, K, V, P>): Awaitable<Result<D, K>>;
+    execute(ctx: Bound<D, K, V, P> & { readonly signal: AbortSignal }): Awaitable<Result<D, K>>;
     success(output: Result<D, K>, ctx: Bound<D, K, V, P>): Awaitable<{ location: string; revision?: string }>;
   };
 };

@@ -11,7 +11,8 @@ export interface Hooks<P extends object>
   validationReuse?: ValidationReuse<P>;
   snapshot?(principal: Readonly<P>, plan: Plan, request: Request): Snapshot | Promise<Snapshot>;
   authorize(ctx: Context<P>): boolean | Promise<boolean>;
-  execute(ctx: Context<P>): unknown;
+  /** Pass signal to downstream work to observe request cancellation and any receipt execution deadline. */
+  execute(ctx: Context<P> & { readonly signal: AbortSignal }): unknown;
   success(result: unknown, ctx: Context<P>): ReturnType<engine.Hooks<P>['success']>;
   invalid?(issues: readonly Issue[], plan: Plan): string;
 }
@@ -50,7 +51,7 @@ export function routerFor<P extends object>(graph: Graph, hooks: Hooks<P>, incom
         }),
       invalid: invalid && ((issues, p) => invalid(issues, plan(p))),
       authorize: (ctx) => hooks.authorize(context(ctx)),
-      execute: (ctx) => hooks.execute(context(ctx)),
+      execute: (ctx) => hooks.execute(Object.freeze({ ...ctx, plan: plan(ctx.plan) })),
       success: (out, ctx) => hooks.success(out, context(ctx)),
     },
     dispatch && ((ctx, value) => dispatch(context(ctx), value)),

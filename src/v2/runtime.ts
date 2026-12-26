@@ -41,7 +41,8 @@ export interface Hooks<P extends object> extends BoundaryGuards<P>, BoundaryCsrf
   uploadStore?: TemporaryUploadStore;
   validators?: Readonly<Record<string, StandardSchemaV1>>;
   authorize(ctx: Context<P>): Awaitable<boolean>;
-  execute(ctx: Context<P>): Awaitable<unknown>;
+  /** Pass signal to downstream work to observe request cancellation and any receipt execution deadline. */
+  execute(ctx: Context<P> & { readonly signal: AbortSignal }): Awaitable<unknown>;
   success(output: unknown, ctx: Context<P>): Awaitable<{ location: string; revision?: string }>;
   invalid?(issues: readonly Issue[], plan: Plan): string;
 }
@@ -144,14 +145,14 @@ export function buildRouter<P extends object>(
           const ctx = Object.freeze({ request, principal, input, requestKey, plan, revision, changes });
           if ((await hooks.authorize(ctx)) !== true) throw new FormHttpError(404, 'NOT_FOUND');
           request.signal.throwIfAborted();
-          const run = async () => {
-            const result = await hooks.execute(ctx);
+          const run = async (signal: AbortSignal) => {
+            const result = await hooks.execute(Object.freeze({ ...ctx, signal }));
             return action.output === 'opaque' ? result : validateOutputObject(action.output, result);
           };
           const output =
             action.requestKey && hooks.receipts
               ? await recorded(graph.definition.id, ctx, hooks.receipts, run, multipart ? business : wireValue)
-              : await run();
+              : await run(request.signal);
           const success = await hooks.success(output, ctx);
           return reply.success(success);
         },

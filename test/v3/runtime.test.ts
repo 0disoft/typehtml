@@ -228,3 +228,39 @@ test('routers negotiate explicit structured media by quality on success and vali
     }
   }
 });
+
+test('keyed action handlers receive the bounded operation signal and the original request', async () => {
+  const graph = await defineForm({
+    ...base,
+    actions: { save: { ...base.actions.save, requestKey: true } },
+  });
+  const controller = new AbortController();
+  const body = new URLSearchParams('_bc_csrf=token&_bc_request=abcdefghijklmnop&f17=2');
+  const request = new Request(post(graph.plans.save!.url, body), { signal: controller.signal });
+  const started = Promise.withResolvers<{ signal: AbortSignal; request: Request }>();
+  const handler = defineActions(graph, {
+    ...common,
+    receipts: { store: new old.InMemoryIdempotencyStore(), principalScope: () => 'owner' },
+  }, {
+    save: {
+      authorize: () => true,
+      execute(ctx) {
+        started.resolve(ctx);
+        return new Promise<never>((_, reject) => {
+          ctx.signal.addEventListener('abort', () => reject(ctx.signal.reason), { once: true });
+        });
+      },
+      success: hooks.success,
+    },
+  });
+  const pending = handler(request);
+  const ctx = await started.promise;
+  const reason = new Error('client disconnected');
+  controller.abort(reason);
+  expect((await pending).status).toBe(500);
+  expect(ctx.request).toBe(request);
+  expect(ctx.signal).not.toBe(request.signal);
+  expect(ctx.signal.aborted).toBe(true);
+  expect(ctx.signal.reason).toBe(reason);
+  expect((await handler(post(graph.plans.save!.url, body))).status).toBe(409);
+});

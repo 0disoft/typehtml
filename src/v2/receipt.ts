@@ -36,7 +36,7 @@ export async function recorded<P>(
   formId: string,
   ctx: Context<P>,
   policy: Receipts<P> | AsyncReceipts<P>,
-  run: () => Promise<unknown>,
+  run: (signal: AbortSignal) => Promise<unknown>,
   wireValue: unknown,
 ) {
   const { plan, requestKey, request } = ctx;
@@ -81,7 +81,7 @@ export async function recorded<P>(
               store: policy.store,
               signal: request.signal,
               authorize: () => true, // router already authorized this attempt, including replays
-              execute: async () => wrap((await run()) as IdempotencyJson),
+              execute: async (signal = request.signal) => wrap((await run(signal)) as IdempotencyJson),
             },
             createIdempotencyKey,
           );
