@@ -145,7 +145,7 @@ function releasePage(report: ReturnType<typeof release>) {
     `<tr><th scope="row"><code>${escapeHtml(change.action)}</code></th><td><code>${escapeHtml(change.node)}</code></td><td><strong>${escapeHtml(change.risk)}</strong> &middot; ${escapeHtml(change.reason)}</td></tr>`
   );
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>TypeHTML release</title><style>${reportStyle}</style></head>
+<title>TypeHTML release decision ${escapeHtml(decision)}</title><style>${reportStyle}</style></head>
 <body><header><strong>TypeHTML</strong>Release verification</header><main>
 <h1 data-state="${state}">${escapeHtml(decision.replaceAll('-', ' '))}</h1>
 ${deployment ? `<p>${escapeHtml(deployment.environment)} &middot; <code>${escapeHtml(deployment.baseline.build)} &rarr; ${escapeHtml(deployment.candidate.build)}</code></p>` : ''}
