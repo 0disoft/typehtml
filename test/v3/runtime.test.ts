@@ -198,3 +198,33 @@ test('clients recognize equivalent response media types without accepting anothe
     await expect(read('', media + 'extra')).rejects.toThrow('unexpected response');
   }
 });
+
+test('routers negotiate explicit structured media by quality on success and validation errors', async () => {
+  const modern = await defineForm(base);
+  const legacy = await old.defineForm({
+    format: 'typehtml-form/3',
+    id: base.id,
+    fields: { f17: { type: 'integer', required: true } },
+    actions: { save: { path: '/save', output: 'opaque' } },
+  });
+  const handler = { ...hooks, execute: () => ({}) };
+  for (const [url, route, media] of [
+    [modern.plans.save!.url, createRouter(modern, handler), MEDIA],
+    [legacy.plans.save!.url, old.createRouter(legacy, handler), old.MEDIA],
+  ] as const) {
+    const send = (accept: string, suffix = '&f17=1') =>
+      route(post(url, new URLSearchParams('_bc_csrf=token' + suffix), accept));
+    for (const accept of [media.toUpperCase(), media + ';q=1', 'text/html;q=0.3, ' + media + ';q=0.8']) {
+      const response = await send(accept);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toBe(media);
+      const invalid = await send(accept, '');
+      expect(invalid.status).toBe(422);
+      expect(await invalid.json()).toMatchObject({ status: 'invalid' });
+    }
+    for (const accept of ['*/*', 'text/html, ' + media + ';q=0.2', media + ';q=0, text/html']) {
+      expect((await send(accept)).status).toBe(303);
+      expect((await send(accept, '')).headers.get('content-type')).toContain('text/html');
+    }
+  }
+});

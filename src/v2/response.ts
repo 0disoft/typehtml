@@ -1,3 +1,4 @@
+import { explicitMediaQuality, htmlQuality } from '../runtime/negotiation.ts';
 import type { Graph, Plan } from './graph.ts';
 import type { Issue } from './decode.ts';
 import { isV3, MEDIA as v3Media, RESULT } from '../v3/protocol.ts';
@@ -12,10 +13,9 @@ export function respond(graph: Graph, plan: Plan, request: Request, revision: st
     contractDigest: plan.digest,
     revision,
   };
-  const json = request.headers
-    .get('accept')
-    ?.split(',')
-    .some((v) => v.trim() === media);
+  const accept = request.headers.get('accept');
+  const quality = explicitMediaQuality(accept, media);
+  const json = quality > 0 && quality >= htmlQuality(accept);
   const headers = { 'Content-Type': media, 'Cache-Control': 'no-store', Vary: 'Accept' };
 
   return {
