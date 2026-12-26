@@ -32,3 +32,4 @@ export type Enhancement = Omit<enhance.Enhancement, 'actions'> & { actions: read
 export function enhanceForm(form: HTMLFormElement, options: Enhancement) {
   return enhance.enhanceForm(form, { ...options, actions: options.actions.map(checked) });
 }
+export * from './drafts.ts';

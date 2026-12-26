@@ -11,6 +11,7 @@ export function mergeOrder(
   right: string[],
   onConflict: () => Side,
   localFirst = false,
+  combineDisjointMoves = false,
 ) {
   const l = new Set(left),
     r = new Set(right);
@@ -18,8 +19,14 @@ export function mergeOrder(
   const x = left.filter((id) => r.has(id)),
     y = right.filter((id) => l.has(id));
   const d = decision(shared, x, y);
-  const side = d === 'conflict' ? onConflict() : d;
-  const sharedOrder = side === 'local' ? x : y;
+  // Only combine permutations of existing rows whose changed intervals do not overlap.
+  const independent =
+    combineDisjointMoves &&
+    d === 'conflict' &&
+    shared.length === x.length &&
+    (lastChange(shared, x) < firstChange(shared, y) || lastChange(shared, y) < firstChange(shared, x));
+  const side = d === 'conflict' ? (independent ? 'remote' : onConflict()) : d;
+  const sharedOrder = independent ? shared.map((id, i) => (id === x[i] ? y[i]! : x[i]!)) : side === 'local' ? x : y;
   const groups = new Map<string, string[]>();
   for (const sequence of localFirst && side === 'local' ? [right, left] : [left, right]) {
     let anchor = '';
@@ -37,4 +44,11 @@ export function mergeOrder(
     for (const extra of groups.get(id) ?? []) order.push(extra);
   }
   return order;
+}
+
+function firstChange(base: string[], next: string[]) {
+  return base.findIndex((id, i) => id !== next[i]);
+}
+function lastChange(base: string[], next: string[]) {
+  return base.findLastIndex((id, i) => id !== next[i]);
 }

@@ -230,12 +230,32 @@ export function reconcileSnapshots(...args: Parameters<typeof reconcileDetailed>
   const { details, ...legacy } = result;
   return legacy;
 }
+// A surviving row also carries ordering intent if it crossed another original row.
+function reordered(base: Map<string, Group>, edited: Map<string, Group>) {
+  const ranks = new Map([...base.keys()].map((id, i) => [id, i]));
+  const ids = [...edited.keys()].filter(id => ranks.has(id));
+  const changed = new Set<string>();
+  let high = -1, low = base.size;
+  for (const id of ids) {
+    const rank = ranks.get(id)!;
+    if (rank < high) changed.add(id);
+    high = Math.max(high, rank);
+  }
+  for (const id of ids.reverse()) {
+    const rank = ranks.get(id)!;
+    if (rank > low) changed.add(id);
+    low = Math.min(low, rank);
+  }
+  return changed;
+}
+
 export function reconcileDetailed(
   plan: Plan,
   base: Snapshot,
   local: Snapshot,
   remote: Snapshot,
   choices: Readonly<Record<string, 'local' | 'remote'>> = {},
+  options?: { combineDisjointMoves?: boolean },
 ) {
   if (base.revision !== local.revision) return { kind: 'stale' } as const;
   const conflicts: string[] = [];
@@ -271,14 +291,22 @@ export function reconcileDetailed(
       const x = a.rows.get(k) ?? new Map<string, Group>(),
         y = b.rows.get(k) ?? new Map<string, Group>(),
         z = c.rows.get(k) ?? new Map<string, Group>();
-      const order = mergeOrder([...x.keys()], [...y.keys()], [...z.keys()], () => resolve(key + '#order', 'row-order'));
+      const order = mergeOrder(
+        [...x.keys()], [...y.keys()], [...z.keys()],
+        () => resolve(key + '#order', 'row-order'), false, options?.combineDisjointMoves,
+      );
+      const movedLeft = options?.combineDisjointMoves && reordered(x, y);
+      const movedRight = options?.combineDisjointMoves && reordered(x, z);
       for (const id of order) {
         const p = analysis.prefix(key, id);
         const prior = x.get(id),
           l = y.get(id),
           r = z.get(id);
         if (prior && l && r) rows.set(id, merge(node.fields, prior, l, r, p));
-        else {
+        else if (prior && ((!r && movedLeft && movedLeft.has(id)) || (!l && movedRight && movedRight.has(id)))) {
+          const selected = resolve(p.slice(0, -1), 'delete-edit') === 'local' ? l : r;
+          if (selected) rows.set(id, selected);
+        } else {
           const data = (g?: Group) => g && flatten(analysis, node.fields, g);
           const selected = choose(
             p.slice(0, -1),
