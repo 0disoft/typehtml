@@ -67,6 +67,7 @@ export async function recorded<P>(
     result:
       plan.action.output === 'opaque' ? result : (validateOutputObject(plan.action.output, result) as IdempotencyJson),
   });
+  request.signal.throwIfAborted();
   const { value } =
     'atomicAsync' in policy
       ? { value: await policy.atomicAsync(ctx, { scope, key: requestKey, inputDigest }, wrap) }
