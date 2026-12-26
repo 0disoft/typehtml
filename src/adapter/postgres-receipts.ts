@@ -32,7 +32,10 @@ export function postgresReceipts<P extends object, Tx extends PgTransaction = Pg
         const signal = ctx.request.signal;
         signal.throwIfAborted();
         await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [JSON.stringify([scope, key])]);
-        if ((await authorize(ctx, tx)) !== true) throw new FormHttpError(404, 'NOT_FOUND');
+        signal.throwIfAborted();
+        const allowed = await authorize(ctx, tx);
+        signal.throwIfAborted();
+        if (allowed !== true) throw new FormHttpError(404, 'NOT_FOUND');
         const [record] = (
           await tx.query(
             'SELECT digest, expires_at, receipt FROM typehtml_receipts_v2 WHERE scope=$1 AND request_key=$2 FOR UPDATE',
@@ -61,7 +64,9 @@ export function postgresReceipts<P extends object, Tx extends PgTransaction = Pg
         if (ctx.plan.action.patch && !revision) throw new TypeError('locked revision required');
         if (revision && (await revision(ctx, tx)) !== ctx.revision) throw new FormHttpError(409, 'REVISION_CONFLICT');
         signal.throwIfAborted();
-        const json = encodeIdempotencyValue(wrap(await execute(ctx, tx)));
+        const result = await execute(ctx, tx);
+        signal.throwIfAborted();
+        const json = encodeIdempotencyValue(wrap(result));
         await tx.query(
           'INSERT INTO typehtml_receipts_v2(scope,request_key,digest,expires_at,receipt) VALUES ($1,$2,$3,$4,$5)',
           [scope, key, inputDigest, String(expiresAt), json],
