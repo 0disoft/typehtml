@@ -1,48 +1,15 @@
-import { canonicalJson } from '../contract/canonical-json.ts';
-import { entrySizeFailure } from '../runtime/wire.ts';
-import { decode, resolveField } from '../v2/decode.ts';
-import { freeze, type Fields, type Node } from '../v2/graph.ts';
+import { resolveField } from '../v2/decode.ts';
+import { freeze } from '../v2/graph.ts';
 import type { Graph, Plan } from './graph.ts';
-import { checkSnapshot, snapshot, type Snapshot } from './protocol.ts';
+import { snapshot, type Snapshot } from './protocol.ts';
+import { captureDraft, describe, validateDraftSnapshot, type Draft } from './draft-source.ts';
 import { applyRename, type RenameHistory } from './rename.ts';
 import { createEditSession, inspectPatch, reconcileDetailed } from './edit.ts';
 
-export type Draft = Readonly<{
-  format: 'typehtml-draft/1';
-  definitionDigest: string;
-  snapshot: Snapshot;
-}>;
+export { captureDraft, describe, type Draft } from './draft-source.ts';
 export type DraftSource = Readonly<{ graph: Graph; draft: Draft }>;
 export type DraftChoices = Readonly<Record<string, 'local' | 'remote'>>;
 
-function validate(plan: Plan, data: Snapshot) {
-  checkSnapshot(plan, data);
-  if (plan.multipart || !plan.action.patch) throw new TypeError('text patch plan required');
-  if (data.entries.length > plan.limits.maxEntries || data.revision.includes('\0') || !data.revision.isWellFormed())
-    throw new TypeError('invalid draft bounds');
-  const encoder = new TextEncoder();
-  for (const { key, value } of data.entries) {
-    if (
-      typeof value !== 'string' ||
-      value.includes('\0') ||
-      !value.isWellFormed() ||
-      entrySizeFailure(encoder.encode(key).length, encoder.encode(value).length, plan.limits)
-    )
-      throw new TypeError('invalid draft entry');
-  }
-  return decode(plan, data.entries).issues;
-}
-
-export function captureDraft(graph: Graph, data: Snapshot): Draft {
-  const plan = graph.plans[data.actionId];
-  if (!plan || validate(plan, data).length) throw new TypeError('invalid source draft');
-  // Never carry a server validation stamp into another editing context.
-  return Object.freeze({
-    format: 'typehtml-draft/1',
-    definitionDigest: graph.digest,
-    snapshot: snapshot(plan, data.revision, data.entries),
-  });
-}
 function read({ graph, draft }: DraftSource) {
   if (draft.format !== 'typehtml-draft/1' || graph.digest !== draft.definitionDigest)
     throw new TypeError('unknown draft definition');
@@ -53,28 +20,6 @@ export async function renameDraft(source: DraftSource, history: RenameHistory, r
   const original = read(source);
   const graph = await applyRename(source.graph, history, reverse);
   return { graph, draft: captureDraft(graph, original.snapshot) };
-}
-
-function codec(node: Node): string {
-  if (node.type === 'array') return 'array:' + codec(node.items);
-  if (node.type === 'boolean') return canonicalJson(['boolean', node.trueValue ?? 'on', node.falseValue ?? null]);
-  return node.type;
-}
-
-export function describe(graph: Graph, plan: Plan) {
-  const index = new Map<string, { owner: string; codec: string; key?: string }>();
-  function visit(fields: Fields) {
-    for (const [id, node] of Object.entries(fields)) {
-      index.set(id, {
-        owner: graph.owners[id]!,
-        codec: codec(node),
-        key: node.type === 'collection' ? node.key : undefined,
-      });
-      if (node.type === 'collection') visit(node.fields);
-    }
-  }
-  visit(plan.fields);
-  return index;
 }
 
 // Compare repeated values by address. Only a collection's own row order is meaningful.
@@ -185,7 +130,7 @@ export function reconcileVersions(
   if (result.kind !== 'resolved') return freeze({ ...context, kind: 'invalid', reason: result.kind } as const);
   const { preview, patch } = result;
   try {
-    const issues = validate(target, preview);
+    const issues = validateDraftSnapshot(target, preview);
     if (issues.length || !patch.ok)
       return freeze({
         ...context,

@@ -3,7 +3,7 @@ import { FormHttpError } from '../form/boundary.ts';
 import { freeze, hash } from '../v2/graph.ts';
 import { compileRules } from '../v2/rules.ts';
 import { validateRequest } from '../v2/validation.ts';
-import { captureDraft, describe } from './drafts.ts';
+import { captureDraft, describe } from './draft-source.ts';
 import { fieldIndex, type Graph } from './graph.ts';
 import { previewRename, type FieldRename } from './rename.ts';
 import { snapshot } from './protocol.ts';
