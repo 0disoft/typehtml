@@ -1,4 +1,4 @@
-import { test, expect } from 'bun:test';
+import { test, expect, vi } from 'bun:test';
 import { defineForm } from '../../src/v3/graph.ts';
 import { createRouter } from '../../src/v3/runtime.ts';
 import { defineActions } from '../../src/v3/actions.ts';
@@ -263,4 +263,64 @@ test('keyed action handlers receive the bounded operation signal and the origina
   expect(ctx.signal.aborted).toBe(true);
   expect(ctx.signal.reason).toBe(reason);
   expect((await handler(post(graph.plans.save!.url, body))).status).toBe(409);
+});
+
+test('receipt deadline stops late writes without disconnecting the client or reopening the key', async () => {
+  const graph = await defineForm({
+    ...base,
+    actions: { save: { ...base.actions.save, requestKey: true } },
+  });
+  const started = Promise.withResolvers<AbortSignal>();
+  const release = Promise.withResolvers<void>();
+  const finished = Promise.withResolvers<void>();
+  const errors: unknown[] = [];
+  let calls = 0;
+  let writes = 0;
+  const handler = defineActions(graph, {
+    ...common,
+    onError: error => errors.push(error),
+    receipts: { store: new old.InMemoryIdempotencyStore(), principalScope: () => 'owner' },
+  }, {
+    save: {
+      authorize: () => true,
+      async execute({ signal }) {
+        calls++;
+        started.resolve(signal);
+        await release.promise;
+        try {
+          signal.throwIfAborted();
+          writes++;
+          return {};
+        } finally {
+          finished.resolve();
+        }
+      },
+      success: hooks.success,
+    },
+  });
+  const makeRequest = () => post(graph.plans.save!.url,
+    new URLSearchParams('_bc_csrf=token&_bc_request=abcdefghijklmnop&f17=2'));
+  const request = makeRequest();
+  vi.useFakeTimers();
+  try {
+    const pending = handler(request);
+    const signal = await started.promise;
+    vi.advanceTimersByTime(29_999);
+    expect(signal.aborted).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(signal.aborted).toBe(true);
+    expect(signal.reason).toMatchObject({ code: 'IDEMPOTENCY_TIMEOUT', cause: { name: 'TimeoutError' } });
+    expect(request.signal.aborted).toBe(false);
+    expect((await pending).status).toBe(503);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toBe(signal.reason);
+    release.resolve();
+    await finished.promise;
+    expect((await handler(makeRequest())).status).toBe(409);
+    expect(calls).toBe(1);
+    expect(writes).toBe(0);
+  } finally {
+    release.resolve();
+    vi.useRealTimers();
+  }
 });
