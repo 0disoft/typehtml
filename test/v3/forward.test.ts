@@ -212,3 +212,36 @@ test('refuses irreversible transitions before accepting requests', async () => {
   const added = await defineForm({ ...base, fields: { ...base.fields, extra: { type: 'string', name: 'extra' } } });
   expect((await reviewForward(source, added, 'save')).added).toEqual(['extra']);
 });
+
+test('in-flight old and current POSTs reserve the same key and never fall back after execution', async () => {
+  const source = await defineForm(old),
+    current = await defineForm(latest);
+  const started = Promise.withResolvers<void>(),
+    pending = Promise.withResolvers<void>();
+  let writes = 0;
+  const handler = await createTransitionRouter(
+    current,
+    {
+      ...common,
+      rules: { max: () => [] },
+      receipts: { store: new InMemoryIdempotencyStore(), principalScope: () => 'a' },
+      execute: async () => {
+        writes++;
+        started.resolve();
+        await pending.promise;
+        return 7;
+      },
+    },
+    [{ source, approval: await reviewForward(source, current, 'save'), rules: { min: () => [] } }],
+  );
+  const first = handler(post(source, 'f17=3'));
+  await started.promise;
+  try {
+    expect((await handler(post(current, 'f17=3'))).status).toBe(409);
+  } finally {
+    pending.resolve();
+  }
+  expect((await first).status).toBe(200);
+  expect((await handler(post(current, 'f17=3'))).status).toBe(200);
+  expect(writes).toBe(1);
+});

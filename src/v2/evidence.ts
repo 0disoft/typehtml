@@ -3,7 +3,7 @@ import type { Graph } from './graph.ts';
 import { observationJobs, type Deployment, type ProbeFactory } from './deployment.ts';
 import type { Observation } from './release.ts';
 
-type Identity = Required<Omit<Observation, 'status' | 'source' | 'receipts'>>;
+type Identity = Required<Omit<Observation, 'status' | 'source' | 'receipts' | 'httpStatus'>>;
 export type EvidenceRecord = Identity & {
   format: 'typehtml-evidence/1';
   version: string;
@@ -11,6 +11,7 @@ export type EvidenceRecord = Identity & {
   at: number;
   expires: number;
   status: 'pass' | 'fail' | 'incomplete';
+  httpStatus?: number;
   receipts?: Observation['receipts'];
 };
 export interface EvidencePolicy {
@@ -18,7 +19,7 @@ export interface EvidencePolicy {
   ttlMs: number;
   now?: () => number;
 }
-function identity(r: Identity) {
+function identity(r: Identity & { forwardDigest?: string }) {
   return JSON.stringify([
     r.environment,
     r.clientBuild,
@@ -28,6 +29,7 @@ function identity(r: Identity) {
     r.action,
     r.digest,
     r.scenario,
+    r.forwardDigest ?? null,
   ]);
 }
 function time(opts: EvidencePolicy) {
@@ -147,6 +149,7 @@ export async function collectEvidence(
       try {
         const result = await job.run(fixture);
         r.status = result.status;
+        if (result.httpStatus !== undefined) r.httpStatus = result.httpStatus;
         if (result.receipts) r.receipts = result.receipts;
       } catch {
         /* An interrupted POST has unknown outcome. Do not retry or persist exception text. */

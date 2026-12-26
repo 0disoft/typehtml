@@ -6,12 +6,17 @@ import * as manifests from '../v2/manifest.ts';
 import { releaseMatrix as evaluate, type Fleet as Inventory } from '../v2/matrix.ts';
 import { release as decide } from '../v2/release.ts';
 import { verify as run } from '../v2/verify.ts';
-import type { Deployment, ProbeFactory as OldFactory, Probe } from '../v2/deployment.ts';
+import { link, matches, qualify, unpack, verifyLinks, type ForwardInventory } from './routes.ts';
+import type { Deployment as BaseDeployment, ProbeFactory as OldFactory, Probe } from '../v2/deployment.ts';
 import { inspectReceipts as inspect } from '../v2/inspection.ts';
-export type { Deployment, EvidencePolicy };
+export type { EvidencePolicy };
+export type Deployment = BaseDeployment & ForwardInventory;
 type EvidencePolicy = journal.EvidencePolicy;
-export type Fleet = Inventory<Graph>;
-export type EvidenceRecord = Omit<journal.EvidenceRecord, 'format'> & { format: 'typehtml-evidence/2' };
+export type Fleet = Inventory<Graph> & ForwardInventory;
+export type EvidenceRecord = Omit<journal.EvidenceRecord, 'format'> & {
+  format: 'typehtml-evidence/2';
+  forwardDigest?: string;
+};
 export type ProbeFactory = (
   ctx: Omit<Parameters<OldFactory>[0], 'client' | 'server'> & { client: Graph; server: Graph },
 ) => ReturnTypeOfProbe | Promise<ReturnTypeOfProbe>;
@@ -49,10 +54,6 @@ export function compareManifest(expected: ReturnType<typeof buildManifest>, inve
     return { ...report, identity: false, matches: false };
   return report;
 }
-function unpack(record: EvidenceRecord): journal.EvidenceRecord {
-  if (record.format !== 'typehtml-evidence/2') throw new TypeError('expected v3 evidence');
-  return { ...record, format: 'typehtml-evidence/1' };
-}
 function pack(record: journal.EvidenceRecord): EvidenceRecord {
   return { ...record, format: 'typehtml-evidence/2' };
 }
@@ -67,23 +68,46 @@ export async function collectEvidence(
   },
 ) {
   const { prior, save, ...policy } = options;
+  if (deployment.forwards?.length && policy.isolated !== true) throw new TypeError('forward probes require explicit isolation');
+  await verifyLinks(
+    [
+      { ...deployment.baseline, graph: baseline },
+      { ...deployment.candidate, graph: candidate },
+    ],
+    deployment,
+  );
+  const tag = (r: journal.EvidenceRecord) => {
+    const digest = link(deployment, r)?.digest;
+    return digest ? { ...pack(r), forwardDigest: digest } : pack(r);
+  };
   const graph = (g: Graph['wire']) => (g === baseline.wire ? baseline : candidate);
   const records = await journal.collectEvidence(
     baseline.wire,
     candidate.wire,
     deployment,
     async (ctx) => {
+      const expected = link(deployment, { ...ctx, client: ctx.client.digest });
       const probe = await fixture({ ...ctx, client: graph(ctx.client), server: graph(ctx.server) });
       return {
         origin: probe.origin,
         check: (r) => probe.check(r),
         receipts: probe.receipts?.bind(probe),
-        send: (t) => probe.send({ ...t, protocol: 'typehtml-transport/3' }),
+        checkHttp: (response) => probe.checkHttp?.(response) ?? false,
+        send: async (t) => {
+          const response = await probe.send({ ...t, protocol: 'typehtml-transport/3' });
+          if (response.headers.get('TypeHTML-Forward') !== (expected?.digest ?? null))
+            throw new TypeError('unexpected route');
+          return response;
+        },
       };
     },
-    { ...policy, prior: prior?.map(unpack), save: save && ((r) => save(pack(r))) },
+    {
+      ...policy,
+      prior: prior?.filter((r) => matches(deployment, r)).map(({ forwardDigest, ...r }) => unpack(r)),
+      save: save && ((r) => save(tag(r))),
+    },
   );
-  return records.map(pack);
+  return records.map(tag);
 }
 export async function compactEvidence(
   records: AsyncIterable<EvidenceRecord> | Iterable<EvidenceRecord>,
@@ -101,20 +125,44 @@ export function release(
   policy: EvidencePolicy,
   deployment: Deployment,
 ) {
-  return decide(baseline.wire, candidate.wire, journal.freshObservations(records.map(unpack), policy), deployment);
+  const qualified = qualify(
+    [
+      { ...deployment.baseline, graph: baseline },
+      { ...deployment.candidate, graph: candidate },
+    ],
+    deployment,
+    records,
+    policy,
+    deployment.environment,
+    deployment.scenarios,
+  );
+  return {
+    ...decide(baseline.wire, candidate.wire, journal.freshObservations(qualified.records, policy), deployment),
+    paths: qualified.paths,
+  };
 }
-export function releaseMatrix(
+export async function releaseMatrix(
   fleet: Fleet,
   records: readonly EvidenceRecord[],
   policy: EvidencePolicy,
   consumers?: Parameters<typeof evaluate>[3],
 ) {
-  return evaluate(
+  await verifyLinks(fleet.builds, fleet);
+  const qualified = qualify(fleet.builds, fleet, records, policy, fleet.environment, fleet.scenarios);
+  const report = await evaluate(
     { ...fleet, builds: fleet.builds.map((b) => ({ ...b, graph: b.graph.wire })) },
-    records.map(unpack),
+    qualified.records,
     policy,
     consumers,
   );
+  return {
+    ...report,
+    paths: qualified.paths.filter(
+      (p) =>
+        fleet.clients.includes(p.clientBuild) &&
+        (fleet.servers.includes(p.serverBuild) || fleet.rollback.includes(p.serverBuild)),
+    ),
+  };
 }
 export function inspectReceipts(
   graph: Graph,

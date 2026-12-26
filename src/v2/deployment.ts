@@ -31,6 +31,7 @@ export function checkDeployment(value: Deployment, graphs: Graph[]) {
 export interface Probe {
   origin: string;
   send(target: Target): Promise<Response>;
+  checkHttp?(response: Response): boolean | Promise<boolean>;
   check(result: Result): boolean | Promise<boolean>;
   receipts?(): Promise<boolean>;
 }
@@ -89,7 +90,11 @@ export function* observationJobs(baseline: Graph, candidate: Graph, deployment: 
                 scenario,
                 (t) => probe.send(t),
                 (r) => probe.check(r),
-                { origin: probe.origin, receipts: probe.receipts?.bind(probe) },
+                {
+                  origin: probe.origin,
+                  receipts: probe.receipts?.bind(probe),
+                  checkHttp: probe.checkHttp?.bind(probe),
+                },
               );
               return { ...observation, ...data };
             },

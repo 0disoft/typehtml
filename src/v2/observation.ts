@@ -8,15 +8,23 @@ export async function observe(
   source: string,
   probe: (target: import('./browser.ts').Target) => Promise<Response>,
   check: (result: import('./browser.ts').Result) => boolean | Promise<boolean>,
-  options: { origin: string; receipts?: () => Promise<boolean> },
+  options: {
+    origin: string;
+    checkHttp?: (response: Response) => boolean | Promise<boolean>;
+    receipts?: () => Promise<boolean>;
+  },
 ): Promise<Observation> {
   const { browserTarget, readResult } = await import('./browser.ts');
   if (!source.trim()) throw new TypeError('expected a named observation');
   const target = browserTarget(client, action);
-  const result = await readResult(await probe(target), target, options.origin);
-  const passed = await check(result);
+  const response = await probe(target);
+  const passed =
+    options.checkHttp && (response.status === 303 || response.status === 409)
+      ? await options.checkHttp(response)
+      : await check(await readResult(response, target, options.origin));
   const receipts = options.receipts ? await options.receipts() : undefined;
   return {
+    ...(options.checkHttp && { httpStatus: response.status }),
     client: client.digest,
     server: server.digest,
     action,
