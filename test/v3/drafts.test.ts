@@ -246,3 +246,40 @@ test('commit merges against the submitted rows and retains each choice across co
   expect(session.getSnapshot().status).toBe('clean');
   expect(session.prepare().kind).toBe('unchanged');
 });
+
+test('schema consent and a value choice survive draft resumption without overwriting a reused name', async () => {
+  const price = { ...qty, name: 'price' };
+  const old = await form({ f17: qty, cost: price });
+  const current = await form({ f18: qty, cost: price }, ['f17']);
+  const base = source(old, [{ key: 'f17', value: '1' }, { key: 'cost', value: '10' }]);
+  const local = source(old, [{ key: 'f17', value: '5' }, { key: 'cost', value: '12' }]);
+  const remote = source(current, [{ key: 'cost', value: '15' }, { key: 'f18', value: '9' }], '7');
+  const consent = { 'schema:f17': 'remote' } as const;
+  const removed = { key: 'schema:f17', kind: 'removed-edit', choices: ['remote'] };
+  expect(reconcileVersions(base, local, remote, { cost: 'local' })).toMatchObject({
+    kind: 'conflict', details: [removed],
+  });
+  const pending = reconcileVersions(base, local, remote, consent);
+  expect(pending).toMatchObject({
+    kind: 'conflict', decisions: [removed], details: [{ key: 'cost', kind: 'value' }],
+    preview: remote.draft.snapshot,
+  });
+  expect('patch' in pending).toBe(false);
+
+  const resolved = reconcileVersions(base, local, remote, { ...consent, cost: 'local' });
+  if (resolved.kind !== 'resolved') throw Error(resolved.kind);
+  expect(resolved.decisions).toMatchObject([removed]);
+  expect(resolved.omittedIds).toEqual(['f17']);
+  expect(resolved.originals.local.snapshot.entries).toEqual([{ key: 'f17', value: '5' }, { key: 'cost', value: '12' }]);
+  const session = resumeDraft(current, resolved);
+  const next = session.prepare();
+  if (next.kind !== 'patch') throw Error(next.kind);
+  expect(next.patch.revision).toBe('7');
+  expect(next.patch.changes).toEqual([{ op: 'set', name: 'cost', values: ['12'] }]);
+  const plan = current.plans.save!;
+  const applied = applyPatch(plan, remote.draft.snapshot, next.patch);
+  expect(applied).toEqual(resolved.preview);
+  expect(decode(plan, applied.entries).value).toEqual({ qty: 9, price: 12 });
+  session.commit(snapshot(plan, '8', applied.entries));
+  expect(session.prepare().kind).toBe('unchanged');
+});
