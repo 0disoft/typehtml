@@ -16,7 +16,9 @@ db.exec('CREATE TABLE IF NOT EXISTS crash_probe (id INTEGER PRIMARY KEY, value T
 if (mode === 'commit') db.exec("BEGIN IMMEDIATE; INSERT INTO crash_probe (value) VALUES ('committed'); COMMIT");
 else db.exec("BEGIN IMMEDIATE; INSERT INTO crash_probe (value) VALUES ('pending')");
 writeFileSync(marker, 'ready');
-await new Promise(() => {});
+// An unresolved promise alone does not keep Bun alive until the parent sends SIGKILL.
+await Bun.sleep(30_000);
+throw new Error('parent did not kill the child');
 `;
 const temporary: string[] = [];
 
