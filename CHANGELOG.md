@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.2.0
+
+- Added versioned text drafts, reviewed rename replay and three-way reconciliation against the current server revision.
+- Preserve originals alongside schema conflicts. Merge independent row moves and surface deletion versus reorder conflicts.
+- Resume a resolved draft with a fresh edit session. Existing single-plan APIs keep their defaults.
+
 ## 3.1.0
 
 - Preview simultaneous field name changes with previewRename, review the mapping and replay or reverse it with applyRename.

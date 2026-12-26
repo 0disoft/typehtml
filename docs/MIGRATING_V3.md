@@ -74,3 +74,33 @@ The first command prints a preview and optionally saves only the typehtml-rename
 In code use const { history } = await previewRename(graph, changes), then await applyRename(graph, history). Pass true as the third argument for rollback. The compiler checks the final set of sibling names together, including action fields and nested collections. The ID-based wire definition, dependencies, row keys, validation digests and URLs must remain equal. A retired ID replaced by a new ID of the same name in the same scope appears under replaced in compareForms. Such replacements require a separate contract change.
 
 Update handlers, externally bound validators and generated application types together. Dynamic references remain unverified. Swapping two same-typed names can still typecheck with the wrong application semantics. Test the resulting values and revert application changes together with the mapping if needed.
+
+## Merge drafts across definitions in 3.2
+
+Keep a trusted archive of the original compiled declarations or their source JSON. At save time call captureDraft(graph, snapshot). Store the returned typehtml-draft/1 separately from the declaration. It records the definition digest as well as the snapshot's action, transport digest and revision. Recompile archived declarations with defineForm when loading. For v3.0 snapshots use the known original graph. Never infer provenance from a field name or an unchanged action URL.
+
+```ts
+import { captureDraft, reconcileVersions, resumeDraft } from '@0disoft/typehtml';
+
+// original and edited share a data revision. Each snapshot belongs to its own graph.
+const base = { graph: originalGraph, draft: captureDraft(originalGraph, original) };
+const local = { graph: editGraph, draft: captureDraft(editGraph, edited) };
+const remote = { graph: currentGraph, draft: captureDraft(currentGraph, latest) };
+const result = reconcileVersions(base, local, remote);
+if (result.kind === 'resolved') {
+  const session = resumeDraft(currentGraph, result);
+  const submission = session.prepare({ csrfToken });
+  // Send only a patch result. Keep the server revision and normal CSRF and request key controls.
+} else if (result.kind === 'conflict') {
+  console.log(result.details.map(detail => [detail.key, detail.kind, detail.choices]));
+} else {
+  console.log(result.reason);
+}
+```
+
+For a reviewed alias change, await renameDraft(local, history) to produce a new source. Pass true as a third argument to undo that rename. If qty moves from f17 to the alias amount and a new f18 takes the label qty, past edits stay with f17. The current value of f18 is independent.
+
+- Sources must be valid, text-only patch snapshots. A wrong definition, foreign form or action, invalid source data or mismatched base revision throws. Preserve incomplete form text separately. A submitted edit still in flight must use its submitted snapshot as the ancestor when merging edits made during the request.
+- Rerun reconcileVersions with the same inputs and a fourth argument mapping conflict keys to choices. Accumulate choices across rounds. A normal value or order conflict accepts local or remote. A schema conflict such as schema:f17 accepts only remote to explicitly set aside the incompatible edit. Alternatively review the original entries and manually re-enter the intended values in the new contract. A collection identity change covers its entire subtree.
+- Keep originals, converted snapshots when available, omittedIds, decisions and conflict details separately. The library performs no storage writes. Keep choices tied to the exact three inputs. Never submit a conflict preview. The result may be invalid under tighter constraints or patch limits. Only a resolved result has a draft ready for the current graph.
+- The browser checks field constraints and patch structure. The server remains responsible for application validators, rules, authorization and current revision. Validation stamps are not copied. On a stale response, fetch fresh data and reconcile again. For rollback reopen the originals with the archived graphs and keep any new draft as a separate export. Reverting code does not undo writes.

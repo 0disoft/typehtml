@@ -216,7 +216,7 @@ export function fixture({server}){const origin='https://demo.test';const h=creat
     await write('browser.mjs', "import {v2} from '@0disoft/typehtml/browser';export const enhanceForm=v2.enhanceForm;");
     run('bun', ['build', 'browser.mjs', '--target', 'browser', '--outfile', 'client.js']);
     console.log(run('node', ['probe.mjs']));
-    await write('browser.mjs', "export { enhanceForm } from '@0disoft/typehtml/v3/browser';");
+    await write('browser.mjs', "export { enhanceForm, captureDraft, reconcileVersions, snapshot, resumeDraft } from '@0disoft/typehtml/v3/browser';");
     run('bun', ['build', 'browser.mjs', '--target', 'browser', '--outfile', 'client.js']);
     console.log(run('node', ['probe.mjs', '--v3']));
   }

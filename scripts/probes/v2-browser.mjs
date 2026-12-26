@@ -22,6 +22,7 @@ const graph = await defineForm(modern ? {
   },
   actions: {
     save: { path: '/save', output: 'opaque', executionVersion: '1' },
+    edit: { path: '/edit', output: 'opaque', executionVersion: '1', patch: true },
     upload: { path: '/upload', output: 'opaque', executionVersion: '1', multipart: {},
       fields: { doc: { name: 'attachment', type: 'file', required: true } } },
   },
@@ -55,6 +56,7 @@ const serverGraph = modern ? await v3.applyRename(graph, (await v3.previewRename
 assert.equal(serverGraph.plans.save.url, target.url);
 const router = createRouter(serverGraph, {
   allowedOrigins: [origin],
+  ...(modern && { snapshot: () => v3.snapshot(serverGraph.plans.edit, '2', []) }),
   uploadStore: createTemporaryUploadStore(),
   authenticate: () => ({}),
   csrfToken: () => 'token',
@@ -103,6 +105,19 @@ for (const engine of [chromium, firefox, webkit]) {
     p.on('pageerror', (e) => console.error(e.message));
     await p.goto(origin);
     await p.waitForFunction(() => window.ctrl);
+    if (modern) {
+      const prepared = await p.evaluate(async ({before,after})=>{
+        const api = await import('/client.js');
+        function draft(graph,value,rev) {
+          const entries = [{key:'items{QQ}.id',value:'A'},{key:'items{QQ}.qty',value}];
+          return {graph,draft:api.captureDraft(graph,api.snapshot(graph.plans.edit,rev,entries))};
+        }
+        const result = api.reconcileVersions(draft(before,'1','1'),draft(before,'3','1'),draft(after,'1','2'));
+        return api.resumeDraft(after,result).prepare().patch;
+      },{before:graph,after:serverGraph});
+      assert.equal(prepared.revision,'2');
+      assert.deepEqual(prepared.changes,[{op:'set',name:'items{QQ}.qty',values:['3']}]);
+    }
     const intercepted = await p.evaluate(() => {
       const form = document.querySelector('form');
       const button = form.querySelector('button');

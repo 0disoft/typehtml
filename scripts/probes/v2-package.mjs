@@ -30,6 +30,41 @@ assert.equal(graph.digest, (await portable.defineForm(definition)).digest);
 assert.equal(graph.digest, (await v2.defineForm(definition)).digest);
 const target = browser.browserTarget(graph, 'send');
 const origin = 'https://app.test';
+const before = await current({ ...purchase.definition, actions: {
+  save: { ...purchase.definition.actions.save, patch: true }
+}});
+const after = await current({ ...before.definition, fields: {
+  f17: { ...before.definition.fields.f17, name: 'amount' },
+  f18: before.definition.fields.f17,
+}, actions: { save: { ...before.definition.actions.save, rules: { verify: ['f18'] }, validationVersion: '2' } } }, before);
+const prior = value => ({ graph: before, draft: v3.captureDraft(before, v3.snapshot(before.plans.save, '1', [{key:'f17',value}])) });
+const latest = v3.snapshot(after.plans.save,'2',[{key:'f17',value:'1'},{key:'f18',value:'8'}]);
+const migrated = v3.reconcileVersions(prior('1'),prior('3'),{graph:after,draft:v3.captureDraft(after,latest)});
+assert.equal(migrated.kind,'resolved');
+const prepared = v3.resumeDraft(after, migrated).prepare({csrfToken:'token'});
+assert.equal(prepared.kind,'patch');
+let checked = 0, runs = 0;
+const save = v3.createRouter(after, {
+  allowedOrigins:[origin],authenticate:()=>({}),csrfToken:()=>'token',authorize:()=>true,
+  snapshot:()=>latest, rules:{verify:()=>{checked++;return []}},
+  execute:({input,revision})=>{
+    assert.equal(input.amount,3);
+    assert.equal(input.qty,8);
+    assert.equal(revision,'2');
+    runs++;
+    return {};
+  },
+  success:()=>({location:'/done'}),
+});
+const postPatch = patch => save(new Request(origin+after.plans.save.url,{
+  method:'POST',headers:{origin},body:new URLSearchParams({
+    _bc_csrf:'token',_bc_revision:patch.revision,_bc_patch:JSON.stringify(patch)
+  })
+}));
+assert.equal((await postPatch({...prepared.patch,revision:'1'})).status,409);
+assert.equal((await postPatch(prepared.patch)).status,303);
+assert.equal(checked,1);
+assert.equal(runs,1);
 const router = createRouter(graph, {
   allowedOrigins: [origin],
   authenticate: () => ({}),

@@ -4,7 +4,7 @@ Typed contracts for native HTML forms and server boundaries.
 
 `@0disoft/typehtml` connects typed input schemas, native forms, and server handlers. Use a flat JSON contract or a Standard Schema validator with explicit transport fields. It provides bounded URL-encoded and opt-in multipart parsing, typed decoded input, public output validation, and a Doctor CLI that finds form/contract mismatches. It uses ordinary HTML and standard `Request`/`Response` routes.
 
-This checkout contains **3.1.0**. The package root and `@0disoft/typehtml/v3` now use stable field IDs. See the [v3 migration and rollback guide](docs/MIGRATING_V3.md). Keep existing applications on [v2](docs/MIGRATING_V2.md) via `@0disoft/typehtml/v2` or on `@0disoft/typehtml/v1` while migrating.
+This checkout contains **3.2.0**. The package root and `@0disoft/typehtml/v3` now use stable field IDs. See the [v3 migration and rollback guide](docs/MIGRATING_V3.md). Keep existing applications on [v2](docs/MIGRATING_V2.md) via `@0disoft/typehtml/v2` or on `@0disoft/typehtml/v1` while migrating.
 
 ```ts
 import { defineForm, bindFields } from '@0disoft/typehtml';
@@ -31,7 +31,7 @@ npm run verify
 npm run dev
 ```
 
-For an unpublished checkout pass `--package-source artifacts/0disoft-typehtml-3.1.0.tgz` to init after running `bun run pack`.
+For an unpublished checkout pass `--package-source artifacts/0disoft-typehtml-3.2.0.tgz` to init after running `bun run pack`.
 
 For a v1 project, select `--profile contract`. The same declaration drives the
 runtime, the native form, generated browser action identities, and Doctor. Add
