@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.3.0
+
+- Opt in to server-local reuse of deterministic validation passes. Start in shadow mode and review cache statistics before enabling reuse.
+- Added rowRule for independent checks on top-level text collections. Changed rows are checked again and reordered collections get a new cache key.
+- See the [v3 guide](docs/MIGRATING_V3.md) for eligibility, fallback, retention and rollback.
+
 ## 3.2.0
 
 - Added versioned text drafts, reviewed rename replay and three-way reconciliation against the current server revision.

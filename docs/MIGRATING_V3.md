@@ -104,3 +104,43 @@ For a reviewed alias change, await renameDraft(local, history) to produce a new 
 - Rerun reconcileVersions with the same inputs and a fourth argument mapping conflict keys to choices. Accumulate choices across rounds. A normal value or order conflict accepts local or remote. A schema conflict such as schema:f17 accepts only remote to explicitly set aside the incompatible edit. Alternatively review the original entries and manually re-enter the intended values in the new contract. A collection identity change covers its entire subtree.
 - Keep originals, converted snapshots when available, omittedIds, decisions and conflict details separately. The library performs no storage writes. Keep choices tied to the exact three inputs. Never submit a conflict preview. The result may be invalid under tighter constraints or patch limits. Only a resolved result has a draft ready for the current graph.
 - The browser checks field constraints and patch structure. The server remains responsible for application validators, rules, authorization and current revision. Validation stamps are not copied. On a stale response, fetch fresh data and reconcile again. For rollback reopen the originals with the archived graphs and keep any new draft as a separate export. Reverting code does not undo writes.
+
+## Reuse deterministic rule successes in 3.3
+
+Existing applications keep their current behavior without validationReuse. The optional cache lives in one server process. Share a handle between trusted router builds to carry matching evidence across a contract change. Restarting the process drops all records. There is no import from the client, verify checkpoints, release evidence or v2.
+
+```ts
+import { createRouter, createRuleCache, rowRule } from '@0disoft/typehtml';
+
+const cache = createRuleCache(4096);
+const plan = graph.plans.save!;
+// Declare rules: { quantity: ['lines'] } and validationVersion on save.
+// lines is a collection ID. qty is the application alias for the integer field f17.
+const route = createRouter(graph, {
+  ...hooks,
+  rules: {
+    quantity: rowRule(plan, 'lines', row =>
+      typeof row.qty === 'number' && row.qty > 0
+        ? []
+        : [{ address: [{ field: 'f17' }], code: 'POSITIVE' }]),
+  },
+  validationReuse: {
+    cache,
+    deterministic: { quantity: { version: '1', mode: 'shadow' } },
+    context: ({ principal }) => ({
+      scope: JSON.stringify([principal.tenantId, principal.id, principal.policyVersion]),
+      source: 'direct',
+    }),
+  },
+});
+```
+
+Only mark a rule deterministic if the declared dependency paths and scope cover every input. Use stable, nonempty server-derived scopes. Include all relevant principal, permission and business context. Leave rules reading the clock, databases or other mutable state unlisted. Never depend on side effects. Bump the rule version when its meaning changes, even if field IDs stay the same. Keep action validationVersion and executionVersion accurate.
+
+1. Start with shadow (default). Rules run normally. Two successful checks of the same key establish agreement. Inspect cache.stats() for comparisons, hits and disabled names. A mismatch against a prior pass blocks that rule name and clears the shared cache.
+2. After review, rebuild the router with mode 'reuse' and the same cache. Confirmed hits skip only that rule. Unseen keys still require two checks. A skipped rule cannot detect its own drift. Return to shadow to audit it. Disable reuse by removing the option and call cache.clear(). A disabled name requires a fresh cache after investigation.
+3. Use source 'direct' only for known direct inputs. For a merged draft supply the trusted server-side reconcileVersions result as source. Return null for ambiguous provenance. Conflicts, invalid or lossy conversions, a mismatched revision, target or decoded input, missing scopes, external validator bindings and multipart plans all force full evaluation. An enabled policy also bypasses older validated snapshot shortcuts. Parsing, authentication, authorization and receipt processing retain their normal checks.
+
+Ordinary rules match ID paths, field ownership and schema, decoded values, repeated order, nested row identities, versions and scope. Prefer rowRule for expensive independent checks on one top-level collection. Declare that entire collection as its sole dependency. Return issue addresses relative to the row. Row identities and order participate in every row key, so insertion, deletion or reordering prevents matching the previous layout. A different row value invalidates that row. For cross-row constraints use an ordinary rule.
+
+The bounded cache holds up to 4,096 entries by default. Short serialized row inputs can be retained in server memory until eviction or clearing. Do not enable it for data that cannot be retained. Use bun scripts/v3-rule-bench.ts to compare the full and reuse paths locally.

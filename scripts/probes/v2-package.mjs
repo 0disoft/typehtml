@@ -65,6 +65,25 @@ assert.equal((await postPatch({...prepared.patch,revision:'1'})).status,409);
 assert.equal((await postPatch(prepared.patch)).status,303);
 assert.equal(checked,1);
 assert.equal(runs,1);
+const passes = v3.createRuleCache();
+let checks = 0;
+const verified = v3.createRouter(after, {
+  allowedOrigins:[origin],authenticate:()=>({}),csrfToken:()=>'token',authorize:()=>true,
+  snapshot:()=>latest, rules:{verify:()=>{checks++;return []}},
+  validationReuse:{cache:passes,deterministic:{verify:{version:'1',mode:'reuse'}},
+    context:()=>({scope:'tenant:user',source:migrated})},
+  execute:()=>({}),success:()=>({location:'/done'}),
+});
+for (let i=0;i<3;i++) {
+  const res = await verified(new Request(origin+after.plans.save.url,{
+    method:'POST',headers:{origin},body:new URLSearchParams({
+      _bc_csrf:'token',_bc_revision:'2',_bc_patch:JSON.stringify(prepared.patch)
+    })
+  }));
+  assert.equal(res.status,303);
+}
+assert.equal(checks,2);
+assert.equal(passes.stats().hits,1);
 const router = createRouter(graph, {
   allowedOrigins: [origin],
   authenticate: () => ({}),
