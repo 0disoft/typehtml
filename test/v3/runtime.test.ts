@@ -155,3 +155,19 @@ test('row order participates in the operation identity', async () => {
   expect((await send(rows.reverse())).status).toBe(409);
   expect(writes).toBe(1);
 });
+
+test('detailed submission reports a mismatched target without sending or throwing', async () => {
+  const graph = await defineForm(base);
+  const target = { ...browserTarget(graph, 'save'), url: '/wrong' };
+  let sent = 0;
+  const { submitDetailed } = await import('../../src/v3/browser.ts');
+  const result = await submitDetailed(target, new URLSearchParams(), {
+    origin,
+    send: async () => {
+      sent++;
+      return new Response();
+    },
+  });
+  expect(result.kind).toBe('protocol-error');
+  expect(sent).toBe(0);
+});

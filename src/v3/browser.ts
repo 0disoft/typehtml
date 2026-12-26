@@ -26,7 +26,12 @@ export async function submit(target: Target, body: FormData | URLSearchParams, o
   return client.submit(checked(target), body, options);
 }
 export async function submitDetailed(target: Target, body: FormData | URLSearchParams, options?: Options) {
-  return client.submitDetailed(checked(target), body, options);
+  try {
+    checked(target);
+  } catch {
+    return options?.signal?.aborted ? ({ kind: 'cancelled' } as const) : ({ kind: 'protocol-error' } as const);
+  }
+  return client.submitDetailed(target, body, options);
 }
 export type Enhancement = Omit<enhance.Enhancement, 'actions'> & { actions: readonly Target[] };
 export function enhanceForm(form: HTMLFormElement, options: Enhancement) {
