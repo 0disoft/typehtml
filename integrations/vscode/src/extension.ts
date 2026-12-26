@@ -1,3 +1,4 @@
+import { previewAliases } from './rename';
 import * as vscode from 'vscode';
 import { CloseAction, ErrorAction, LanguageClient } from 'vscode-languageclient/node';
 import { createLaunchPlan, validateLaunchFiles, type LaunchPlan } from './config';
@@ -11,6 +12,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const output = vscode.window.createOutputChannel('TypeHTML Doctor', { log: true });
   context.subscriptions.push(output);
   const report = (error: unknown) => output.appendLine(error instanceof Error ? error.message : String(error));
+  const clients = new Map<string, LanguageClient>();
   sessions = new DoctorSessionManager(async (plan) => {
     const checked = await validateLaunchFiles(plan);
     const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(plan.root));
@@ -30,8 +32,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       },
     });
     return {
-      start: () => client.start(),
-      stop: async () => { try { await client.stop(); } finally { await transport.close(); } },
+      start: async () => {
+        await client.start();
+        if (checked.config.endsWith('.v3.json')) clients.set(vscode.Uri.file(checked.config).fsPath, client);
+      },
+      stop: async () => { clients.delete(vscode.Uri.file(checked.config).fsPath); try { await client.stop(); } finally { await transport.close(); } },
       dispose: async () => { try { await client.dispose(); } finally { await transport.close(); } },
     };
   }, report);
@@ -49,6 +54,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     await sessions?.refresh(plans);
   };
   context.subscriptions.push(
+    vscode.commands.registerCommand('typehtml.previewAliases', async () => {
+      try { await previewAliases(clients); }
+      catch (error) { void vscode.window.showErrorMessage(String(error)); }
+    }),
     vscode.commands.registerCommand('typehtml.restartDoctor', refresh),
     vscode.workspace.onDidChangeConfiguration((event) => { if (event.affectsConfiguration('typehtml')) void refresh(); }),
     vscode.workspace.onDidChangeWorkspaceFolders(() => { void refresh(); }),

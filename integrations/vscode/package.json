@@ -17,7 +17,7 @@
     "untrustedWorkspaces": { "supported": false, "description": "Runs the workspace's locally installed TypeHTML CLI." }
   },
   "contributes": {
-    "commands": [{ "command": "typehtml.restartDoctor", "title": "TypeHTML: Restart Saved-Snapshot Doctor" }],
+    "commands": [{ "command": "typehtml.previewAliases", "title": "TypeHTML: Preview Field Renames" }, { "command": "typehtml.restartDoctor", "title": "TypeHTML: Restart Saved-Snapshot Doctor" }],
     "configuration": {
       "title": "TypeHTML",
       "properties": {

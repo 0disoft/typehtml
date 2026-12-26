@@ -3,6 +3,7 @@ import { load, graphAt } from '../v2/cli.ts';
 import { defineForm, compareForms, type Definition } from './graph.ts';
 import { migrateV2 } from './migration.ts';
 import { buildManifest, compareManifest } from './release.ts';
+import { previewRename, applyRename, type FieldRename, type RenameHistory } from './rename.ts';
 import { inspectHtml } from '../v2/doctor.ts';
 export async function run(args: string[]) {
   function option(name: string) {
@@ -25,6 +26,22 @@ export async function run(args: string[]) {
     return compareForms(before, after);
   }
   const current = await graph(option('contract'));
+  if (args[0] === 'rename') {
+    const modes = args.filter((a) => ['--changes', '--apply', '--reverse'].includes(a));
+    if (modes.length !== 1) throw new TypeError('choose exactly one rename mode');
+    const save = async (value: unknown) =>
+      writeFile(option('to'), JSON.stringify(value, null, 2) + '\n', { flag: 'wx' });
+    if (args.includes('--changes')) {
+      const preview = await previewRename(current, (await load(option('changes'))) as unknown as FieldRename[]);
+      if (args.includes('--to')) await save(preview.history);
+      return preview;
+    }
+    const reverse = args.includes('--reverse');
+    const history = (await load(option(reverse ? 'reverse' : 'apply'))) as unknown as RenameHistory;
+    const next = await applyRename(current, history, reverse);
+    await save(next.definition);
+    return { formId: next.definition.id, before: current.digest, after: next.digest };
+  }
   if (args[0] === 'doctor') {
     const report = await inspectHtml(current.wire, await readFile(option('html'), 'utf8'));
     if (report.problems.length) process.exitCode = 2;

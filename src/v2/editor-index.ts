@@ -58,7 +58,7 @@ export function definitionPath(source: string, plan: Plan, key: string) {
   ]);
 }
 // Input was validated by editorGraph. Walk tokens in source order, including escaped keys.
-export function sourceIndex(text: string, values = false) {
+export function sourceIndex(text: string, values: boolean | 'aliases' = false) {
   const source = text.replace(/\r\n?/g, '\n');
   const tokens = [...source.matchAll(/"(?:\\.|[^"\\])*"|[{}\[\]]|[^\s,:{}\[\]"]+/g)];
   let cursor = 0,
@@ -68,18 +68,27 @@ export function sourceIndex(text: string, values = false) {
     string,
     { start: { line: number; character: number }; end: { line: number; character: number } }
   >();
+  function record(path: (string | number)[], offset: number, length: number) {
+    while (true) {
+      const next = source.indexOf('\n', start);
+      if (next < 0 || next >= offset) break;
+      start = next + 1;
+      line++;
+    }
+    const character = offset - start;
+    index.set(JSON.stringify(path), {
+      start: { line, character },
+      end: { line, character: character + length },
+    });
+  }
   function walk(path: (string | number)[]) {
     const open = tokens[cursor++]![0];
     if (open !== '{' && open !== '[') {
-      if (values && open.startsWith('"') && typeof path.at(-1) === 'number') {
-        const offset = tokens[cursor - 1]!.index;
-        const lines = source.slice(0, offset).split('\n');
-        const line = lines.length - 1,
-          character = lines[line]!.length;
-        index.set(JSON.stringify(path), {
-          start: { line, character },
-          end: { line, character: character + open.length },
-        });
+      if (
+        open.startsWith('"') &&
+        (values === 'aliases' ? path.at(-1) === 'name' : values && typeof path.at(-1) === 'number')
+      ) {
+        record(path, tokens[cursor - 1]!.index, open.length);
       }
       return;
     }
@@ -91,17 +100,7 @@ export function sourceIndex(text: string, values = false) {
       }
       const token = tokens[cursor++]!;
       const child = [...path, JSON.parse(token[0])];
-      while (true) {
-        const next = source.indexOf('\n', start);
-        if (next < 0 || next >= token.index) break;
-        start = next + 1;
-        line++;
-      }
-      const character = token.index - start;
-      index.set(JSON.stringify(child), {
-        start: { line, character },
-        end: { line, character: character + token[0].length },
-      });
+      record(child, token.index, token[0].length);
       walk(child);
     }
     cursor++;

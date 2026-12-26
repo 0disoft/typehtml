@@ -18,6 +18,8 @@ Usage:
   typehtml verify --explain (--config <file> | --workspace <file>) [--format json|text]
   typehtml lsp --config <file> [--html-root <directory>]
   typehtml migrate v3 --from <v2.json> --execution-version <id> --validation-version <id> [--to <new-v3.json>]
+  typehtml rename v3 --contract <file> --changes <list.json> [--to <history.json>]
+  typehtml rename v3 --contract <file> (--apply | --reverse) <history.json> --to <new.json>
   typehtml impact v3 --from <before.json> --to <after.json>
   typehtml manifest v3 --contract <file> --build <id> [--to <file> | --inventory <file> --enforce]
   typehtml doctor v3 --contract <file> --html <file>
@@ -59,7 +61,7 @@ async function main(): Promise<void> {
     process.stdout.write(`${VERSION}\n`);
     return;
   }
-  if (args[1] === 'v3' && ['manifest','migrate','impact','doctor'].includes(args[0]!)) {
+  if (args[1] === 'v3' && ['manifest','migrate','impact','doctor','rename'].includes(args[0]!)) {
     try { console.log(JSON.stringify(await (await import('./v3/cli.ts')).run(args), null, 2)); }
     catch (error) { console.error(String(error)); process.exitCode = 2; }
     return;
@@ -350,7 +352,7 @@ async function main(): Promise<void> {
   if (args[0] === 'lsp') {
     const { runDoctorLanguageServer } = await import('./doctor/lsp.ts');
     try {
-      if(configPath.endsWith('.v2.json')){
+      if(configPath.endsWith('.v2.json') || configPath.endsWith('.v3.json')){
         const {runV2Editor}=await import('./v2/editor.ts');
         await runV2Editor(configPath,process.stdin,process.stdout,htmlRoot);
       }else await runDoctorLanguageServer(configPath, process.stdin, process.stdout);

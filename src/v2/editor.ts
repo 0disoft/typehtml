@@ -7,6 +7,8 @@ import { defineForm, type Definition, hash } from './graph.ts';
 import { inspectHtml, projectV2 } from './doctor.ts';
 import { HtmlIndex, renameField } from './html-index.ts';
 import { definitionPath, sourceIndex } from './editor-index.ts';
+import { defineForm as compileV3, fieldIndex, type Definition as V3Definition } from '../v3/graph.ts';
+import { applyRename, previewRename, type FieldRename, type RenameHistory } from '../v3/rename.ts';
 import { nodes } from './impact.ts';
 
 export async function editorGraph(text: string) {
@@ -36,6 +38,8 @@ type Message = {
   params?: {
     textDocument?: { uri: string; text?: string; version?: number };
     contentChanges?: { text: string }[];
+    changes?: FieldRename[];
+    history?: RenameHistory;
     newName?: string;
     position?: { line: number; character: number };
     context?: { diagnostics?: { code?: string | number }[] };
@@ -56,8 +60,11 @@ export async function runV2Editor(
     );
   };
   const docs = new Map<string, string>();
+  const modern = path.endsWith('.v3.json');
+  const compile = (text: string) => compileV3(decodeStrictJson(text, { integerOnly: true }) as unknown as V3Definition);
+  const readGraph = async (text: string) => modern ? (await compile(text)).wire : editorGraph(text);
   let source = await readFile(path, 'utf8'),
-    graph = await editorGraph(source);
+    graph = await readGraph(source);
   const indexFiles = new HtmlIndex(graph);
   await indexFiles.refresh(root, docs, graph);
   let stopped = false;
@@ -102,12 +109,36 @@ export async function runV2Editor(
           completionProvider: {},
           definitionProvider: true,
           referencesProvider: true,
-          renameProvider: true,
+          renameProvider: !modern,
+          ...(modern && { experimental: { typehtmlBatchRename: true } }),
           codeActionProvider: true,
         },
       };
     else if (method === 'shutdown') stopped = true;
-    else if (method === 'textDocument/didClose') {
+    else if (modern && (method === 'typehtml/previewRename' || method === 'typehtml/applyRename')) {
+      try {
+        const text = await readFile(path, 'utf8');
+        const current = await compile(text);
+        if (method === 'typehtml/previewRename') {
+          result = await previewRename(current, params?.changes ?? []);
+        } else {
+          const history = params?.history;
+          if (!history) throw new TypeError('expected reviewed rename history');
+          await applyRename(current, history);
+          const fields = fieldIndex(current);
+          const aliases = sourceIndex(text, 'aliases');
+          const edits = history.changes.map(({ id, to }) => {
+            const range = aliases.get(JSON.stringify([...fields.get(id)!.path, 'name']));
+            if (!range) throw new TypeError('missing alias: ' + id);
+            return { range, newText: JSON.stringify(to) };
+          });
+          result = { changes: { [pathToFileURL(path).href]: edits } };
+        }
+      } catch (error) {
+        if (id !== undefined) await send({ id, error: { code: -32602, message: String(error) } });
+        continue;
+      }
+    } else if (method === 'textDocument/didClose') {
       docs.delete(uri);
       await indexFiles.refresh(root, docs, graph);
       await send({ method: 'textDocument/publishDiagnostics', params: { uri, diagnostics: [] } });
@@ -122,7 +153,7 @@ export async function runV2Editor(
     } else if (method === 'workspace/didChangeWatchedFiles') {
       try {
         const next = await readFile(path, 'utf8');
-        if (next !== source) graph = await editorGraph(next);
+        if (next !== source) graph = await readGraph(next);
         source = next;
       } catch {
         await send({
@@ -151,7 +182,7 @@ export async function runV2Editor(
             pos.character >= c.range.start.character &&
             pos.character <= c.range.end.character,
         );
-      if (selected && (method === 'textDocument/rename' || method === 'typehtml/previewRename') && params?.newName) {
+      if (!modern && selected && (method === 'textDocument/rename' || method === 'typehtml/previewRename') && params?.newName) {
         try {
           const change = await renameField(
             graph,

@@ -83,6 +83,15 @@ defineActions(form,{allowedOrigins:['https://x.test'],authenticate:()=>({id:1}),
   migrated.definition.fields[field].name = 'amount';
   await write('renamed.json',migrated.definition);
   assert.equal(JSON.parse(cli('impact','v3','--from','modern.json','--to','renamed.json')).renamed[0].to,'amount');
+  await write('aliases.json', [{ id:field, from:'qty', to:'amount' }]);
+  const rename = ['rename','v3','--contract','modern.json'];
+  const preview = JSON.parse(cli(...rename,'--changes','aliases.json','--to','review.json'));
+  assert.equal(preview.dynamicReferences,'unverified');
+  cli(...rename,'--apply','review.json','--to','applied.json');
+  assert.deepEqual(JSON.parse(await readFile(join(cwd,'applied.json'),'utf8')),migrated.definition);
+  cli('rename','v3','--contract','applied.json','--reverse','review.json','--to','rollback.json');
+  assert.deepEqual(JSON.parse(await readFile(join(cwd,'rollback.json'),'utf8')),
+    JSON.parse(await readFile(join(cwd,'modern.json'),'utf8')));
   const args3 = ['manifest','v3','--contract','modern.json','--build','web1'];
   const modern = JSON.parse(cli(...args3,'--to','v3manifest.json'));
   assert.equal(modern.format,'typehtml-manifest/2');
