@@ -19,11 +19,31 @@ export interface Enhancement extends SubmissionTaskOptions<Result> {
   onTransportError?: (result: Extract<Detailed, { kind: 'transport-error' }>) => void;
   onError?: (error: unknown) => void;
 }
-function rowCount(data: FormData, name: string) {
+// Index row membership and repeated values once per snapshot, in first-seen order.
+function feedbackIndex(data: FormData) {
+  const fields = new Map<string, FormDataEntryValue[]>();
+  const groups = new Map<string, string[]>();
+  for (const [key, value] of data) {
+    const values = fields.get(key);
+    if (values) {
+      values.push(value);
+      continue;
+    }
+    fields.set(key, [value]);
+    for (const match of key.matchAll(/\{|\}\./g)) {
+      const prefix = key.slice(0, match.index + match[0].length);
+      const keys = groups.get(prefix);
+      if (keys) keys.push(key);
+      else groups.set(prefix, [key]);
+    }
+  }
+  return { fields, groups };
+}
+
+function rowCount(data: ReturnType<typeof feedbackIndex>, name: string) {
   const prefix = name + '{';
   const rows = new Set<string>();
-  for (const key of data.keys()) {
-    if (!key.startsWith(prefix)) continue;
+  for (const key of data.groups.get(prefix) ?? []) {
     const end = key.indexOf('}.', prefix.length);
     if (end > prefix.length) rows.add(key.slice(prefix.length, end));
   }
@@ -35,25 +55,17 @@ function emptyUpload(value: FormDataEntryValue | undefined) {
   return value !== undefined && typeof value !== 'string' && value.name === '' && value.size === 0;
 }
 
-function hasRow(data: FormData, prefix: string) {
-  for (const key of data.keys()) if (key.startsWith(prefix)) return true;
-  return false;
-}
-
 function sameValues(a: FormDataEntryValue[], b: FormDataEntryValue[]) {
   return a.length === b.length && a.every((value, i) => value === b[i] || (emptyUpload(value) && emptyUpload(b[i])));
 }
 
 // Collection and row addresses have no direct FormData entry. Compare their
 // descendants by field, preserving repeated values and the order of rows.
-function groupValues(data: FormData, prefix: string) {
+function groupValues(data: ReturnType<typeof feedbackIndex>, prefix: string) {
   const values = new Map<string, FormDataEntryValue[]>();
   const rows = new Map<string, Set<string>>();
-  for (const [key, value] of data) {
-    if (!key.startsWith(prefix)) continue;
-    let list = values.get(key);
-    if (!list) values.set(key, (list = []));
-    list.push(value);
+  for (const key of data.groups.get(prefix) ?? []) {
+    values.set(key, data.fields.get(key)!);
     for (const match of key.matchAll(/\{([^{}]+)\}\./g)) {
       const collection = key.slice(0, match.index);
       let order = rows.get(collection);
@@ -66,22 +78,35 @@ function groupValues(data: FormData, prefix: string) {
 }
 
 export function feedback(submitted: FormData, current: FormData, issues: readonly Issue[]) {
+  if (!issues.length) return [];
+  // A single field with submitted values needs no row or descendant index.
+  if (issues.length === 1) {
+    const issue = issues[0]!;
+    const name = controlName(issue.address);
+    if (!name) return [issue];
+    if (issue.code !== 'MIN_ROWS') {
+      const values = submitted.getAll(name);
+      if (values.length) return sameValues(values, current.getAll(name)) ? [issue] : [];
+    }
+  }
+  const sent = feedbackIndex(submitted);
+  const live = submitted === current ? sent : feedbackIndex(current);
   return issues.filter((issue) => {
     const name = controlName(issue.address);
     if (!name) return true;
-    if (issue.code === 'MIN_ROWS' && rowCount(submitted, name) !== rowCount(current, name)) return false;
+    if (issue.code === 'MIN_ROWS' && rowCount(sent, name) !== rowCount(live, name)) return false;
     // A missing control (e.g. an unchecked checkbox) has no value even before its row is deleted.
     const rowEnd = name.lastIndexOf('}');
     if (rowEnd >= 0) {
       const prefix = name.slice(0, rowEnd + 1) + '.';
-      if (hasRow(submitted, prefix) && !hasRow(current, prefix)) return false;
+      if (sent.groups.has(prefix) && !live.groups.has(prefix)) return false;
     }
-    const a = submitted.getAll(name),
-      b = current.getAll(name);
+    const a = sent.fields.get(name) ?? [],
+      b = live.fields.get(name) ?? [];
     if (a.length || b.length || issue.code === 'MIN_ROWS') return sameValues(a, b);
     const prefix = name + (name.endsWith('}') ? '.' : '{');
-    const before = groupValues(submitted, prefix);
-    const after = groupValues(current, prefix);
+    const before = groupValues(sent, prefix);
+    const after = groupValues(live, prefix);
     if (before.size !== after.size) return false;
     for (const [key, values] of before) if (!sameValues(values, after.get(key) ?? [])) return false;
     return true;
