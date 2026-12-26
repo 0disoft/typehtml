@@ -18,13 +18,19 @@ export async function observe(
   if (!source.trim()) throw new TypeError('expected a named observation');
   const target = browserTarget(client, action);
   const response = await probe(target);
-  const passed =
-    options.checkHttp && (response.status === 303 || response.status === 409)
-      ? await options.checkHttp(response)
-      : await check(await readResult(response, target, options.origin));
+  let passed: boolean;
+  let fieldError = false;
+  if (options.checkHttp && (response.status === 303 || response.status === 409)) {
+    passed = await options.checkHttp(response);
+  } else {
+    const result = await readResult(response, target, options.origin);
+    fieldError = result.status === 'invalid' && result.issues.some((issue) => issue.address.length > 0);
+    passed = await check(result);
+  }
   const receipts = options.receipts ? await options.receipts() : undefined;
   return {
     ...(options.checkHttp && { httpStatus: response.status }),
+    ...(options.checkHttp && fieldError && { fieldError: true }),
     client: client.digest,
     server: server.digest,
     action,

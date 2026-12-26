@@ -3,7 +3,7 @@ import type { Graph } from './graph.ts';
 import { observationJobs, type Deployment, type ProbeFactory } from './deployment.ts';
 import type { Observation } from './release.ts';
 
-type Identity = Required<Omit<Observation, 'status' | 'source' | 'receipts' | 'httpStatus'>>;
+type Identity = Required<Omit<Observation, 'status' | 'source' | 'receipts' | 'httpStatus' | 'fieldError'>>;
 export type EvidenceRecord = Identity & {
   format: 'typehtml-evidence/1';
   version: string;
@@ -12,6 +12,7 @@ export type EvidenceRecord = Identity & {
   expires: number;
   status: 'pass' | 'fail' | 'incomplete';
   httpStatus?: number;
+  fieldError?: boolean;
   receipts?: Observation['receipts'];
 };
 export interface EvidencePolicy {
@@ -149,6 +150,7 @@ export async function collectEvidence(
       try {
         const result = await job.run(fixture);
         r.status = result.status;
+        if (result.fieldError) r.fieldError = true;
         if (result.httpStatus !== undefined) r.httpStatus = result.httpStatus;
         if (result.receipts) r.receipts = result.receipts;
       } catch {

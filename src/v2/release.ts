@@ -3,6 +3,7 @@ import type { Graph } from './graph.ts';
 import { checkDeployment, type Deployment } from './deployment.ts';
 export interface Observation {
   readonly httpStatus?: number;
+  readonly fieldError?: boolean;
   readonly clientBuild?: string;
   readonly serverBuild?: string;
   readonly environment?: string;

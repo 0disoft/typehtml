@@ -5,7 +5,7 @@ import type { Change } from './patch.ts';
 
 export type Rule = (input: unknown, signal: AbortSignal) => readonly Issue[] | Promise<readonly Issue[]>;
 export type RuleDispatch = (name: string, rule: Rule) => ReturnType<Rule>;
-function knownRuleAddress(fields: Fields, address: Address): boolean {
+export function knownRuleAddress(fields: Fields, address: Address): boolean {
   fieldName(address);
   for (let i = 0; i < address.length; i += 2) {
     const part = address[i]!;

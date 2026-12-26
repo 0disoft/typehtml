@@ -121,6 +121,29 @@ test('isolated four-way rollout and rollback require distinct observed forwardin
       )
     ).decision,
   ).toBe('BLOCKED');
+  const formOnly = records.map((r) => (r.httpStatus === 422 ? { ...r, fieldError: false } : r));
+  expect((await releaseMatrix(fleet, formOnly, policy)).decision).toBe('INCOMPLETE');
+  const wrongField = await collectEvidence(
+    a,
+    b,
+    deployment,
+    async (ctx) => {
+      const probe = await fixture(ctx);
+      return {
+        ...probe,
+        check: () => true,
+        send: async (t) => {
+          const response = await probe.send(t);
+          if (response.status !== 422) return response;
+          const body = await response.json();
+          body.issues[0].address = [{ field: 'notInSource' }];
+          return Response.json(body, { status: 422, headers: response.headers });
+        },
+      };
+    },
+    policy,
+  );
+  expect((await releaseMatrix(fleet, wrongField, policy)).decision).toBe('BLOCKED');
   const mismatch = await collectEvidence(
     a,
     b,

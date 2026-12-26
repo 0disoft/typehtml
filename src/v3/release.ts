@@ -1,3 +1,4 @@
+import { knownRuleAddress } from '../v2/rules.ts';
 import { canonicalJson } from '../contract/canonical-json.ts';
 import type { Graph } from './graph.ts';
 import type { Target } from './browser.ts';
@@ -68,7 +69,8 @@ export async function collectEvidence(
   },
 ) {
   const { prior, save, ...policy } = options;
-  if (deployment.forwards?.length && policy.isolated !== true) throw new TypeError('forward probes require explicit isolation');
+  if (deployment.forwards?.length && policy.isolated !== true)
+    throw new TypeError('forward probes require explicit isolation');
   await verifyLinks(
     [
       { ...deployment.baseline, graph: baseline },
@@ -90,7 +92,14 @@ export async function collectEvidence(
       const probe = await fixture({ ...ctx, client: graph(ctx.client), server: graph(ctx.server) });
       return {
         origin: probe.origin,
-        check: (r) => probe.check(r),
+        check: (r) => {
+          if (
+            r.status === 'invalid' &&
+            !r.issues.every((issue) => knownRuleAddress(ctx.client.plans[ctx.action]!.fields, issue.address))
+          )
+            return false;
+          return probe.check(r);
+        },
         receipts: probe.receipts?.bind(probe),
         checkHttp: (response) => probe.checkHttp?.(response) ?? false,
         send: async (t) => {

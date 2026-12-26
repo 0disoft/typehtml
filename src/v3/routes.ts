@@ -60,6 +60,7 @@ export function qualify(
       !o.serverBuild ||
       !o.scenario ||
       !o.httpStatus ||
+      (o.httpStatus === 422 && o.fieldError !== true) ||
       o.environment !== environment ||
       o.status !== 'pass' ||
       !scenarios?.[o.action]?.includes(o.scenario)
