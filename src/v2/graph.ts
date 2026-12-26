@@ -1,3 +1,4 @@
+import { actionSuffix, v2Protocol } from '../form/action-protocol.ts';
 import { acceptsDependency } from './dependencies.ts';
 import { canonicalJson } from '../contract/canonical-json.ts';
 import { decodeStrictJson } from '../contract/strict-json-data.ts';
@@ -240,8 +241,8 @@ async function compile<const D extends Definition>(source: D, intern: (fields: F
       throw new TypeError('patch requires urlencoded');
     if (!multipart && containsFiles(fields)) throw new TypeError('file requires multipart');
     const { label, ...behavior } = action;
-    const digest = await hash(['typehtml-transport/2', definition.id, id, fields, behavior, limits, multipart ?? null]);
-    const url = action.path.replace(/\/$/, '') + '/_th/' + id + '/' + digest;
+    const digest = await hash([v2Protocol.transport, definition.id, id, fields, behavior, limits, multipart ?? null]);
+    const url = action.path.replace(/\/$/, '') + actionSuffix(v2Protocol, id, digest);
     plans[id] = { id, action, digest, fields, limits, url, ...(multipart && { multipart }) };
   }
   return freeze({ format: 'typehtml-compiled-form/1', definition, plans, digest: await hash(definition) });

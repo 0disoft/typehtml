@@ -1,3 +1,4 @@
+import { actionSuffix, v3Protocol } from '../form/action-protocol.ts';
 import * as client from '../v2/client.ts';
 import * as enhance from '../v2/enhance.ts';
 import type { Graph } from './graph.ts';
@@ -7,14 +8,14 @@ export { controlName, type Result } from '../v2/client.ts';
 export { feedback, createSubmissionController } from '../v2/enhance.ts';
 export { bindIssues, issueMessages } from '../v2/bindings.ts';
 export * from './edit.ts';
-export type Target = client.Target & { readonly protocol: 'typehtml-transport/3' };
+export type Target = client.Target & { readonly protocol: typeof v3Protocol.transport };
 export function browserTarget(graph: Graph, actionId: string): Target {
   const p = graph.plans[actionId];
   if (!p || !isV3(p)) throw new TypeError('unknown v3 action');
   return { ...client.browserTarget(graph.wire, actionId), protocol: p.protocol };
 }
 function checked(t: Target) {
-  if (t.protocol !== 'typehtml-transport/3' || !t.url.endsWith('/_th/v3/' + t.actionId + '/' + t.digest))
+  if (t.protocol !== v3Protocol.transport || !t.url.endsWith(actionSuffix(v3Protocol, t.actionId, t.digest)))
     throw new TypeError('expected v3 target');
   return t;
 }

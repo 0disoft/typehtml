@@ -1,13 +1,12 @@
 import { explicitMediaQuality, htmlQuality } from '../runtime/negotiation.ts';
 import type { Graph, Plan } from './graph.ts';
 import type { Issue } from './decode.ts';
-import { isV3, MEDIA as v3Media, RESULT } from '../v3/protocol.ts';
-import { MEDIA } from './browser.ts';
+import { protocolFor } from '../form/action-protocol.ts';
 import { successLocation } from '../form/location.ts';
 export function respond(graph: Graph, plan: Plan, request: Request, revision: string, target: URL) {
-  const media = isV3(plan) ? v3Media : MEDIA;
+  const { media, result } = protocolFor(plan);
   const envelope = {
-    format: isV3(plan) ? RESULT : 'typehtml-submission-result/3',
+    format: result,
     formId: graph.definition.id,
     actionId: plan.id,
     contractDigest: plan.digest,

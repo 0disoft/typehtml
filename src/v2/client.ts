@@ -5,11 +5,8 @@ import { encodeRowKey } from '../form/row-address.ts';
 import { SubmissionHttpError, SubmissionTransportError } from '../form/submission-failure.ts';
 import { DEFAULT_MAX_BYTES, decodeStrictJson } from '../contract/strict-json-data.ts';
 
-import { isV3, MEDIA as v3Media, RESULT as v3Result } from '../v3/protocol.ts';
-function modern(target: Target) {
-  return 'protocol' in target && target.protocol === 'typehtml-transport/3';
-}
-export const MEDIA = 'application/vnd.typehtml.submission-v3+json';
+import { protocolFor, v3Protocol } from '../form/action-protocol.ts';
+export { v2Media as MEDIA } from '../form/action-protocol.ts';
 export interface Target {
   readonly formId: string;
   readonly actionId: string;
@@ -20,7 +17,7 @@ export interface Target {
 export function browserTarget(graph: Graph, actionId: string): Target {
   const plan = graph.plans[actionId];
   if (!plan) throw new TypeError('unknown action');
-  return { ...(isV3(plan) && {protocol: plan.protocol}), formId: graph.definition.id, actionId, digest: plan.digest, url: plan.url, multipart: !!plan.multipart };
+  return { ...(protocolFor(plan) === v3Protocol && { protocol: v3Protocol.transport }), formId: graph.definition.id, actionId, digest: plan.digest, url: plan.url, multipart: !!plan.multipart };
 }
 export function controlName(address: Address) {
   let name = '';
@@ -80,8 +77,9 @@ export async function readResult(response: Response, target: Target, origin: str
   return parseResult(response, target, origin);
 }
 async function parseResult(response: Response, target: Target, origin: string, signal?: AbortSignal): Promise<Result> {
+  const protocol = protocolFor(target);
   const contentType = response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase();
-  if (contentType !== (modern(target) ? v3Media : MEDIA)) {
+  if (contentType !== protocol.media) {
     void response.body?.cancel().catch(() => {});
     throw new TypeError('unexpected response ' + response.status);
   }
@@ -90,7 +88,7 @@ async function parseResult(response: Response, target: Target, origin: string, s
     !value ||
     typeof value !== 'object' ||
     Array.isArray(value) ||
-    value.format !== (modern(target) ? v3Result : 'typehtml-submission-result/3') ||
+    value.format !== protocol.result ||
     value.formId !== target.formId ||
     value.actionId !== target.actionId ||
     value.contractDigest !== target.digest ||
@@ -192,7 +190,7 @@ function prepare(
     throw new TypeError('unexpected form target or encoding');
   const request = new Request(url, {
     method: 'POST',
-    headers: { Accept: modern(target) ? v3Media : MEDIA },
+    headers: { Accept: protocolFor(target).media },
     body,
     signal: options.signal,
     redirect: 'error',

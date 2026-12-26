@@ -1,3 +1,4 @@
+import { v2Protocol } from '../form/action-protocol.ts';
 import { attribute, parseHtmlDocument, findSubmitters, resolveEffectiveTarget, type ControlFact } from '../doctor/html.ts';
 import { readSelectChoices } from '../doctor/control-choices.ts';
 import { hash, type Graph } from './graph.ts';
@@ -156,7 +157,7 @@ export function projectV2(graph: Graph) {
       id,
       url,
       digest,
-      transport: 'typehtml-transport/2',
+      transport: v2Protocol.transport,
       fields,
       limits,
       action,

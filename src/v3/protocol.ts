@@ -1,3 +1,4 @@
+import { protocolFor, v3Protocol } from '../form/action-protocol.ts';
 import type { Plan as WirePlan } from '../v2/graph.ts';
 import type { Plan } from './graph.ts';
 import type { Change, Snapshot as Entries } from '../v2/patch.ts';
@@ -5,10 +6,9 @@ import { WireError } from '../runtime/wire.ts';
 import { freeze } from '../v2/graph.ts';
 import { decodeStrictJson } from '../contract/strict-json-data.ts';
 
-export const MEDIA = 'application/vnd.typehtml.submission-v4+json';
-export const RESULT = 'typehtml-submission-result/4';
+export { v3Media as MEDIA, v3Result as RESULT } from '../form/action-protocol.ts';
 export function isV3(plan: WirePlan): plan is Plan {
-  return 'protocol' in plan && plan.protocol === 'typehtml-transport/3';
+  return protocolFor(plan) === v3Protocol;
 }
 function source(plan: Plan, revision: string) {
   if (!isV3(plan) || typeof revision !== 'string' || !revision) throw new TypeError('v3 plan and revision required');

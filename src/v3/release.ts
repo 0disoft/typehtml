@@ -1,3 +1,4 @@
+import { v3Protocol } from '../form/action-protocol.ts';
 import { knownRuleAddress } from '../v2/rules.ts';
 import { canonicalJson } from '../contract/canonical-json.ts';
 import type { Graph } from './graph.ts';
@@ -103,7 +104,7 @@ export async function collectEvidence(
         receipts: probe.receipts?.bind(probe),
         checkHttp: (response) => probe.checkHttp?.(response) ?? false,
         send: async (t) => {
-          const response = await probe.send({ ...t, protocol: 'typehtml-transport/3' });
+          const response = await probe.send({ ...t, protocol: v3Protocol.transport });
           if (response.headers.get('TypeHTML-Forward') !== (expected?.digest ?? null))
             throw new TypeError('unexpected route');
           return response;

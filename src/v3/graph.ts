@@ -1,3 +1,4 @@
+import { actionSuffix, v3Protocol } from '../form/action-protocol.ts';
 import * as wire from '../v2/graph.ts';
 import { fieldPath } from '../form/fields.ts';
 import { canonicalJson } from '../contract/canonical-json.ts';
@@ -40,7 +41,7 @@ export type ActionInput<D extends Definition, K extends keyof D['actions']> = D[
   ? unknown
   : Input<Selected<D, K>>;
 export interface Plan extends wire.Plan {
-  readonly protocol: 'typehtml-transport/3';
+  readonly protocol: typeof v3Protocol.transport;
   readonly formId: string;
   readonly schema: Fields;
   readonly validationDigest: string;
@@ -125,11 +126,11 @@ export async function defineForm<const D extends Definition>(source: D, previous
       a.ruleReuse ?? null,
       a.validationVersion ?? null,
     ]);
-    const digest = await wire.hash(['typehtml-transport/3', plan.digest, validationDigest, a.executionVersion]);
-    const url = plan.action.path.replace(/\/$/, '') + '/_th/v3/' + plan.id + '/' + digest;
+    const digest = await wire.hash([v3Protocol.transport, plan.digest, validationDigest, a.executionVersion]);
+    const url = plan.action.path.replace(/\/$/, '') + actionSuffix(v3Protocol, plan.id, digest);
     plans[plan.id] = {
       ...plan,
-      protocol: 'typehtml-transport/3',
+      protocol: v3Protocol.transport,
       schema,
       formId: d.id,
       executionVersion: a.executionVersion,
