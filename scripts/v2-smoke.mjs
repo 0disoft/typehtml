@@ -93,6 +93,7 @@ defineActions(form,{allowedOrigins:['https://x.test'],authenticate:()=>({id:1}),
   assert.deepEqual(JSON.parse(await readFile(join(cwd,'rollback.json'),'utf8')),
     JSON.parse(await readFile(join(cwd,'modern.json'),'utf8')));
   const args3 = ['manifest','v3','--contract','modern.json','--build','web1'];
+  run('node', ['node_modules/@0disoft/typehtml/dist/cli.js', ...args3, '--enforce'], 2);
   const modern = JSON.parse(cli(...args3,'--to','v3manifest.json'));
   assert.equal(modern.format,'typehtml-manifest/2');
   assert.equal(JSON.parse(cli(...args3,'--inventory','v3manifest.json','--enforce')).matches,true);
@@ -100,6 +101,7 @@ defineActions(form,{allowedOrigins:['https://x.test'],authenticate:()=>({id:1}),
   assert.equal(JSON.parse(cli('doctor','v3','--contract','modern.json','--html','modern.html')).format,'typehtml-html-check/4');
   const manifestArgs = ['manifest', 'v2', '--contract', 'form.json', '--build', 'web1'];
   const manifest = JSON.parse(cli(...manifestArgs, '--to', 'manifest.json'));
+  assert.equal(migrated.sourcePlans.save, manifest.actions.find(action => action.id === 'save').digest);
   assert.equal(JSON.parse(cli(...manifestArgs, '--inventory', 'manifest.json', '--enforce')).matches, true);
   await write('partial.json', {build: 'web1', routes: []});
   run('node', ['node_modules/@0disoft/typehtml/dist/cli.js', ...manifestArgs, '--inventory', 'partial.json', '--enforce'], 2);

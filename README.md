@@ -17,6 +17,8 @@ const form = await defineForm({
 const quantity = bindFields(form, 'save').qty.props(); // HTML name is f17
 ```
 
+Use the [migration guide](docs/MIGRATING_V3.md) to review ID history, move drafts, validate rule reuse and verify older tabs before retiring routes. For enhanced submissions, submitDetailed returns `protocol-error` for an invalid target or `cancelled` if already aborted. Neither outcome sends that invalid request.
+
 ## Retained v2 starter and v1 examples
 
 To start a v2 project using the CLI from this version:

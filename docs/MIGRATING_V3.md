@@ -1,4 +1,4 @@
-# TypeHTML 3.0 migration and rollback
+# TypeHTML 3.0 through 3.4 migration and rollback
 
 The package root, /v3 and the v3 namespace compile typehtml-form/4. Use /v3/browser for the browser subset. Existing v2 applications must import their form APIs from @0disoft/typehtml/v2. Keep shared utilities such as escapeHtml and createTemporaryUploadStore at the root. The /v1 entry and root defineWireForm remain available. The v2 starter still generates v2 forms.
 
@@ -14,7 +14,7 @@ typehtml manifest v3 --contract form.json --build app-1 --to expected.json
 typehtml manifest v3 --contract form.json --build app-1 --inventory observed.json --enforce
 ```
 
-Save the migration stdout, including the source digest and ID map. The first command allocates IDs for this baseline only. Review past name reuse and versions manually. Commit the mapping and declaration together. Do not regenerate IDs after changes. Use a new ID when a field changes meaning. Retire deleted IDs including descendants in retired. Pass the previous compiled graph to defineForm(next, previous) or run impact against the last release in CI. A single declaration cannot prove history.
+Save the migration stdout, including sourceDigest (the v2 graph), sourcePlans (per-action digests) and the ID map. For a save draft, check its trusted original plan metadata against sourcePlans.save. Never substitute the graph digest or stamp an unknown draft with a guessed plan. The first command allocates IDs for this baseline only. Review past name reuse and versions manually. Commit the mapping and declaration together. Do not regenerate IDs after changes. Use a new ID when a field changes meaning. Retire deleted IDs including descendants in retired. Pass the previous compiled graph to defineForm(next, previous) or run impact against the last release in CI. A single declaration cannot prove history.
 
 ## Bind and submit
 
@@ -46,6 +46,8 @@ const original = bridge.exportSnapshot(current);
 Require trusted source metadata matching oldGraph.plans.save.digest. Never guess the origin from field names. The bridge supports matching generated text plans, including nested rows. Preserve unknown, manually remapped or irreversible data and uploaded files separately. Use snapshot(plan, revision, entries) for new drafts. Send JSON.stringify(result.patch) in _bc_patch when inspectPatch or session.prepare returns kind patch. Keep _bc_revision equal to the base revision. Only trusted server snapshots validated under the current plan may carry validatedVersion equal to plan.validationDigest.
 
 ## Release and recovery
+
+The manifest command requires --inventory with --enforce. Use buildManifest and compareManifest for direct routes. Supply the complete deployed route list, including older URLs, to releaseMatrix.
 
 Compare a live typehtml-manifest/2 inventory with buildManifest. Require all features, action metadata and routes. Collect new typehtml-evidence/2 records and typehtml-verify-checkpoint/3 checks. Retain older evidence for audit. Never relabel it.
 
@@ -138,7 +140,7 @@ const route = createRouter(graph, {
 Only mark a rule deterministic if the declared dependency paths and scope cover every input. Use stable, nonempty server-derived scopes. Include all relevant principal, permission and business context. Leave rules reading the clock, databases or other mutable state unlisted. Never depend on side effects. Bump the rule version when its meaning changes, even if field IDs stay the same. Keep action validationVersion and executionVersion accurate.
 
 1. Start with shadow (default). Rules run normally. Two successful checks of the same key establish agreement. Inspect cache.stats() for comparisons, hits and disabled names. A mismatch against a prior pass blocks that rule name and clears the shared cache.
-2. After review, rebuild the router with mode 'reuse' and the same cache. Confirmed hits skip only that rule. Unseen keys still require two checks. A skipped rule cannot detect its own drift. Return to shadow to audit it. Disable reuse by removing the option and call cache.clear(). A disabled name requires a fresh cache after investigation.
+2. After review, rebuild the router with mode 'reuse' and the same cache. Confirmed hits skip only that rule. Unseen keys still require two checks. A skipped rule cannot detect its own drift. Return to shadow to audit it. Disable reuse by removing the option and call cache.clear(). Clearing also prevents validation already in flight from repopulating the cache with later rule results. A disabled name requires a fresh cache after investigation.
 3. Use source 'direct' only for known direct inputs. For a merged draft supply the trusted server-side reconcileVersions result as source. Return null for ambiguous provenance. Conflicts, invalid or lossy conversions, a mismatched revision, target or decoded input, missing scopes, external validator bindings and multipart plans all force full evaluation. An enabled policy also bypasses older validated snapshot shortcuts. Parsing, authentication, authorization and receipt processing retain their normal checks.
 
 Ordinary rules match ID paths, field ownership and schema, decoded values, repeated order, nested row identities, versions and scope. Prefer rowRule for expensive independent checks on one top-level collection. Declare that entire collection as its sole dependency. Return issue addresses relative to the row. Row identities and order participate in every row key, so insertion, deletion or reordering prevents matching the previous layout. A different row value invalidates that row. For cross-row constraints use an ordinary rule.
@@ -173,5 +175,5 @@ The current router executes once and returns the original plan digest for struct
 
 - Supply forwards as an array of { serverBuild, approval } in both the deployment used by collectEvidence and the fleet used by releaseMatrix. Include each actually served old URL in that server's observed routes alongside its direct URLs. An enabled reverse transition needs its own review. Supply the original compiled graphs for all participating builds.
 - Collect with isolated set to true against disposable test handlers and stores. Never mirror live writes. Name each scenario, send once with redirects disabled and provide check for structured responses and checkHttp for native 303 and expected 409. Verify exact error addresses and redirect locations. For keyed scenarios provide receipts that checks actual execution counts and replay state. Test the same key across both URLs and rollback. Empty receipt attestations are insufficient.
-- Inspect the paths array for direct and forward entries. Each forwarded pair needs verified 200, 303 and structured 422 responses, plus 409 for keyed or patch actions. Each listed scenario must pass. A mismatched response header, missing evidence or unserved route cannot certify a transition. Preserve the header through your proxy.
+- Inspect the paths array for direct and forward entries. Each forwarded pair needs verified 200, 303 and structured 422 responses, plus 409 for keyed or patch actions. For 422, collect fresh evidence with fieldError set by the verifier from a field issue addressed to the original client contract. A form-only error cannot establish field mapping. Each listed scenario must pass. A mismatched response header, missing evidence or unserved route cannot certify a transition. Preserve the header through your proxy.
 - Disable the mapping before reverting. A disabled route uses the supplied fallback or returns 404. A failed active request never falls through to a second handler. Retain receipts and pending records, drain old tabs and recollect evidence for the actual route configuration.

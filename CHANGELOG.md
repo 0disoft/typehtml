@@ -2,6 +2,8 @@
 
 ## 3.4.0
 
+- Report source plan digests and version impact, reject invalid CLI modes, verify original field addresses in forwarding evidence, classify malformed submission targets and fence cache clears across in-flight rules.
+
 - Added reviewed v3 action forwarding for older tabs, with original response envelopes, current authorization and a single execution path.
 - Separate direct and forwarded release evidence, require isolated transition checks and report missing HTTP outcomes in releaseMatrix.
 - See [the migration guide](docs/MIGRATING_V3.md) for eligibility and rollback.
