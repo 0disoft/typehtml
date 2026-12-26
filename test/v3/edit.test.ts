@@ -2,7 +2,7 @@ import { test, expect } from 'bun:test';
 import { defineForm as legacy } from '../../src/v2/graph.ts';
 import { defineForm } from '../../src/v3/graph.ts';
 import { migrateV2, snapshotConverter } from '../../src/v3/migration.ts';
-import { createEditSession, applyPatch } from '../../src/v3/edit.ts';
+import { createEditSession, applyPatch, inspectPatch, reconcileDetailed } from '../../src/v3/edit.ts';
 import { snapshot } from '../../src/v3/protocol.ts';
 test('v2 baseline migration preserves nested row order, repeated values and dependency IDs', async () => {
   const id = { type: 'string', required: true } as const;
@@ -68,4 +68,25 @@ test('v2 baseline migration preserves nested row order, repeated values and depe
   expect(() => edit.commit({ ...next, actionId: 'wrong' })).toThrow();
   edit.commit(snapshot(plan, 'two', next.entries));
   expect(edit.getSnapshot().draft.revision).toBe('two');
+});
+
+test('merged patches retain standalone diagnostics for unchanged, valid and oversized edits', async () => {
+  const graph = await defineForm({
+    format: 'typehtml-form/4',
+    id: 'notes',
+    retired: [],
+    fields: { f: { type: 'string', name: 'note' } },
+    actions: { save: { path: '/save', executionVersion: '1', output: 'opaque', patch: true, limits: { maxValueBytes: 512 } } },
+  });
+  const plan = graph.plans.save!;
+  const saved = snapshot(plan, '1', [{ key: 'f', value: 'original' }]);
+  const remote = snapshot(plan, '2', saved.entries);
+  for (const [value, kind] of [['original', 'unchanged'], ['edited', 'patch'], ['x'.repeat(500), 'invalid']] as const) {
+    const local = snapshot(plan, '1', [{ key: 'f', value }]);
+    const result = reconcileDetailed(plan, saved, local, remote);
+    if (result.kind !== 'resolved') throw Error(result.kind);
+    expect(result.patch.kind).toBe(kind);
+    expect(result.patch).toEqual(inspectPatch(plan, remote, result.preview));
+    if (result.patch.kind === 'invalid') expect(result.patch.reason).toBe('VALUE_TOO_LARGE');
+  }
 });

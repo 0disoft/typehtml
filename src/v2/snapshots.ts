@@ -100,7 +100,9 @@ interface Diagnostic {
 }
 export function inspectPatch(plan: Plan, base: Snapshot, edited: Snapshot, tokens: PatchTokens = {}) {
   const report: Diagnostic = {};
-  const result = analyze(plan, base, edited, tokens, report);
+  return diagnosed(analyze(plan, base, edited, tokens, report), report);
+}
+function diagnosed(result: ReturnType<typeof analyze>, report: Diagnostic) {
   if (result.kind === 'patch' || result.kind === 'unchanged') return { ...report, ...result, ok: true } as const;
   return {
     ...report,
@@ -257,6 +259,18 @@ export function reconcileDetailed(
   choices: Readonly<Record<string, 'local' | 'remote'>> = {},
   options?: { combineDisjointMoves?: boolean },
 ) {
+  return reconcile({}, plan, base, local, remote, choices, options);
+}
+
+// The v3 envelope needs the size and limits computed while merging the existing trees.
+export function reconcileInspected(...args: Parameters<typeof reconcileDetailed>) {
+  const report: Diagnostic = {};
+  const result = reconcile(report, ...args);
+  return result.kind === 'resolved' ? { ...result, patch: diagnosed(result.patch, report) } : result;
+}
+
+function reconcile(report: Diagnostic, ...args: Parameters<typeof reconcileDetailed>) {
+  const [plan, base, local, remote, choices = {}, options] = args;
   if (base.revision !== local.revision) return { kind: 'stale' } as const;
   const conflicts: string[] = [];
   const analysis = new Analysis(plan);
@@ -331,7 +345,7 @@ export function reconcileDetailed(
       : ({
           kind: 'resolved',
           preview,
-          patch: analyze(plan, remote, preview, {}, {}, analysis, [server, result]),
+          patch: analyze(plan, remote, preview, {}, report, analysis, [server, result]),
         } as const);
   } catch {
     return { kind: 'invalid' } as const;

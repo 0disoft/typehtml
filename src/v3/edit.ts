@@ -26,11 +26,11 @@ export function reconcileDetailed(
   options?: Parameters<typeof delta.reconcileDetailed>[5],
 ) {
   for (const s of [base, local, remote]) checkSnapshot(plan, s);
-  const r = delta.reconcileDetailed(plan, base, local, remote, choices, options);
+  const r = delta.reconcileInspected(plan, base, local, remote, choices, options);
   if (r.kind !== 'resolved' && r.kind !== 'conflict') return r;
   const preview = snapshot(plan, r.preview.revision, r.preview.entries);
   if (r.kind === 'conflict') return { ...r, preview };
-  return { ...r, preview, patch: inspectPatch(plan, remote, preview) };
+  return { ...r, preview, patch: prepared(plan, r.patch) };
 }
 export function createEditSession(plan: Plan, initial: Snapshot, options?: { historyLimit?: number }) {
   checkSnapshot(plan, initial);

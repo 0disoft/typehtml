@@ -5,7 +5,7 @@ export type { Receipts, AsyncReceipts } from './receipt.ts';
 export { InMemoryIdempotencyStore } from '../form/idempotency-memory.ts';
 export * from './native.ts';
 export * from './patch.ts';
-export * from './snapshots.ts';
+export { diffSnapshots, inspectPatch, reconcileDetailed, reconcileSnapshots, type ConflictDetail, type PatchTokens } from './snapshots.ts';
 export { compileRules, type Rule, type RuleDispatch } from './rules.ts';
 export * from './impact.ts';
 export * from './verify.ts';
