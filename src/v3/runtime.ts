@@ -16,6 +16,10 @@ export interface Hooks<P extends object>
   invalid?(issues: readonly Issue[], plan: Plan): string;
 }
 export function createRouter<P extends object>(graph: Graph, hooks: Hooks<P>) {
+  return routerFor(graph, hooks);
+}
+
+export function routerFor<P extends object>(graph: Graph, hooks: Hooks<P>, incoming?: engine.IncomingPlan) {
   if (graph.format !== 'typehtml-compiled-form/2') throw new TypeError('expected v3 graph');
   function plan(p: engine.Context<P>['plan']) {
     if (!isV3(p) || graph.plans[p.id] !== p) throw new TypeError('unknown source plan');
@@ -23,7 +27,7 @@ export function createRouter<P extends object>(graph: Graph, hooks: Hooks<P>) {
   }
   const context = (ctx: engine.Context<P>) => Object.freeze({ ...ctx, plan: plan(ctx.plan) });
   const { snapshot, invalid, validationReuse, ...common } = hooks;
-  const dispatch = validationReuse && prepareReuse(graph, validationReuse);
+  const dispatch = incoming ? undefined : validationReuse && prepareReuse(graph, validationReuse);
   return engine.buildRouter<P>(
     graph.wire,
     {
@@ -50,6 +54,7 @@ export function createRouter<P extends object>(graph: Graph, hooks: Hooks<P>) {
       success: (out, ctx) => hooks.success(out, context(ctx)),
     },
     dispatch && ((ctx, value) => dispatch(context(ctx), value)),
+    incoming,
   );
 }
 export function actionInput<D extends Definition, K extends keyof D['actions'] & string>(

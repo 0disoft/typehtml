@@ -49,14 +49,25 @@ export function createRouter<P extends object>(graph: Graph, hooks: Hooks<P>) {
   return buildRouter(graph, hooks);
 }
 
+export interface IncomingPlan {
+  plan: Plan;
+  validate(entries: readonly import('../runtime/wire.ts').FormEntry[], request: Request): Promise<readonly Issue[]>;
+  invalid?: (issues: readonly Issue[], plan: Plan) => string;
+  checkSnapshot?(s: Snapshot): void;
+}
+
 export function buildRouter<P extends object>(
   graph: Graph,
   hooks: Hooks<P>,
   dispatch?: (ctx: Context<P>, value: Record<string, unknown>) => import('./rules.ts').RuleDispatch | undefined,
+  incoming?: IncomingPlan,
 ) {
   const routes = new Map<string, (request: Request) => Promise<Response>>();
   for (const plan of Object.values(graph.plans)) {
-    const { limits, url, multipart, action } = plan;
+    if (incoming && incoming.plan.id !== plan.id) continue;
+    const source = incoming?.plan ?? plan;
+    const { limits, url, multipart } = source;
+    const { action } = plan;
     if (action.requestKey && (!hooks.receipts || (multipart && !hooks.receipts.identify)))
       throw new TypeError('request key requires receipts and explicit file identity for multipart');
     if (action.patch && !hooks.snapshot) throw new TypeError('patch requires snapshot');
@@ -66,7 +77,7 @@ export function buildRouter<P extends object>(
     const validator = action.binding ? hooks.validators?.[action.binding] : undefined;
     if (action.binding && !validator) throw new TypeError('missing runtime binding');
     const evaluate = compileRules(plan, hooks.rules);
-    const { read, policy } = prepareTransport(plan, store);
+    const { read, policy } = prepareTransport(source, store);
     routes.set(
       url,
       createBoundaryRequestHandler<P>(
@@ -95,18 +106,28 @@ export function buildRouter<P extends object>(
           let validated = false;
           let business = entries.filter((e) => !policy.names.includes(e.key));
           const changes = action.patch
-            ? isV3(plan) ? parseEnvelope(plan, revision, token('_bc_patch') ?? '') : parsePatch(token('_bc_patch') ?? '')
+            ? isV3(source)
+              ? parseEnvelope(source, revision, token('_bc_patch') ?? '')
+              : parsePatch(token('_bc_patch') ?? '')
             : undefined;
           if (action.patch) {
             if (business.length || !Array.isArray(changes)) throw new WireError(400, 'INVALID_PATCH');
             const snapshot = await hooks.snapshot!(principal, plan, request);
-            validated = snapshot.validatedDigest === plan.digest;
+            incoming?.checkSnapshot?.(snapshot);
+            validated = !incoming && snapshot.validatedDigest === plan.digest;
             try {
-              business = applyPatch(plan, snapshot, revision, changes);
+              business = applyPatch(source, snapshot, revision, changes);
             } catch (error) {
               if (error instanceof FormHttpError || error instanceof WireError) throw error;
               throw new WireError(400, 'INVALID_PATCH');
             }
+          }
+          const reply = respond(graph, source, request, revision, target);
+          const render = incoming ? incoming.invalid : hooks.invalid;
+          if (incoming) {
+            const original = await incoming.validate(business, request);
+            if (original.length) return reply.invalid(original, render);
+            request.signal.throwIfAborted();
           }
           const { input, issues, wireValue } = await validateRequest(
             plan,
@@ -116,10 +137,10 @@ export function buildRouter<P extends object>(
             validator,
             evaluate,
             validated ? changes : undefined,
-            dispatch && ((input, value) => dispatch({ request, principal, input, requestKey, plan, revision, changes }, value)),
+            dispatch &&
+              ((input, value) => dispatch({ request, principal, input, requestKey, plan, revision, changes }, value)),
           );
-          const reply = respond(graph, plan, request, revision, target);
-          if (issues.length) return reply.invalid(issues, hooks.invalid);
+          if (issues.length) return reply.invalid(issues, render);
           const ctx = Object.freeze({ request, principal, input, requestKey, plan, revision, changes });
           if ((await hooks.authorize(ctx)) !== true) throw new FormHttpError(404, 'NOT_FOUND');
           request.signal.throwIfAborted();

@@ -61,7 +61,7 @@ function codec(node: Node): string {
   return node.type;
 }
 
-function describe(graph: Graph, plan: Plan) {
+export function describe(graph: Graph, plan: Plan) {
   const index = new Map<string, { owner: string; codec: string; key?: string }>();
   function visit(fields: Fields) {
     for (const [id, node] of Object.entries(fields)) {
