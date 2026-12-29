@@ -1,5 +1,14 @@
 # TypeHTML
 
+> **TypeHTML development has moved to [Mensor](https://github.com/0disoft/mensor/tree/main/packages/typehtml).**
+> Use [Mensor issues](https://github.com/0disoft/mensor/issues) for bugs and questions, and
+> [private reporting](https://github.com/0disoft/mensor/security/advisories/new) for security concerns.
+> Open pull requests in [Mensor](https://github.com/0disoft/mensor) against `packages/typehtml`.
+> This repository preserves the original source, release tags and research records.
+
+The standalone package name is unchanged. Install it with `npm install @0disoft/typehtml`.
+If upgrading from an earlier major version, review the [migration guide](https://github.com/0disoft/mensor/blob/main/packages/typehtml/docs/MIGRATING_V4.md) before updating your lockfile.
+
 Typed contracts for native HTML forms and server boundaries.
 
 `@0disoft/typehtml` connects typed input schemas, native forms, and server handlers. Use a flat JSON contract or a Standard Schema validator with explicit transport fields. It provides bounded URL-encoded and opt-in multipart parsing, typed decoded input, public output validation, and a Doctor CLI that finds form/contract mismatches. It uses ordinary HTML and standard `Request`/`Response` routes.
@@ -368,9 +377,9 @@ bun run package:smoke
 bun run generate:check
 ```
 
-The [source repository](https://github.com/0disoft/typehtml) retains the immutable v0.5 design snapshot under `docs/design/v0.5/` and the implementation audit and P0 decision under `docs/acceptance/`. These research records are not included in the npm tarball. Reference tests are not evidence of product fit or of an unimplemented adapter.
+The [original repository](https://github.com/0disoft/typehtml) retains the immutable v0.5 design snapshot under `docs/design/v0.5/` and the implementation audit and P0 decision under `docs/acceptance/`. These research records are not included in the npm tarball. Reference tests are not evidence of product fit or of an unimplemented adapter.
 
-Maintainers: see [release instructions](https://github.com/0disoft/typehtml/blob/main/docs/RELEASING.md) for local packaging, npm channels and registry verification. The VS Code extension is not published to the Marketplace or bundled in the npm core package.
+Maintainers: see [release instructions](https://github.com/0disoft/mensor/blob/main/docs/releasing/3.9.0-review.md#unified-npm-release) for publication from Mensor. The VS Code extension is not published to the Marketplace or bundled in the npm core package.
 
 ## License
 

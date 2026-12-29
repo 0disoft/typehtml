@@ -1,5 +1,8 @@
 # Releasing TypeHTML
 
+> **Historical instructions.** Publish TypeHTML from [Mensor](https://github.com/0disoft/mensor/blob/main/docs/releasing/3.9.0-review.md#unified-npm-release).
+> Do not run the publishing steps below from this checkout. They document the original release process.
+
 The public package is `@0disoft/typehtml`. Stable releases use the `latest` dist-tag and prereleases use `alpha`. npm core publication, Git push/tags, GitHub release assets and Marketplace publication are separate actions. This guide does not configure automatic publishing or CI jobs.
 
 For the initial registry entry, npm may initialize `latest` to the same prerelease as `alpha`. Record the actual tags; `latest` does not turn that version into a stable API. Use an exact version in examples tied to one release.
