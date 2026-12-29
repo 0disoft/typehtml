@@ -1,5 +1,10 @@
 # Changelog
 
+TypeHTML is now maintained in [Mensor](https://github.com/0disoft/mensor/tree/main/packages/typehtml).
+Follow the [current changelog](https://github.com/0disoft/mensor/blob/main/packages/typehtml/CHANGELOG.md)
+for updates. The original v4.9.0 Git tag records this repository's tree.
+The public 4.9.0 npm package was built from Mensor.
+
 ## 4.9.0
 
 - Added [optional edit recovery verification](docs/MIGRATING_V4.md#verifying-edit-recovery-49) across baseline, forward, rollback and candidate builds. Collect reproducible evidence with the SDK or CLI and opt into a required gate after observation.
